@@ -1,5 +1,7 @@
 //! cdr-source: a plugin that lets OpenLDR CE copy a laboratory source database.
 
+pub mod audit;
+pub mod audit_vocab;
 pub mod codebook;
 pub mod collate;
 pub mod dates;
