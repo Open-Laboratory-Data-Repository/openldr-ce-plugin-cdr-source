@@ -142,19 +142,27 @@ pub fn is_microscopy_count_param(description: &str) -> bool {
     })
 }
 
-/// The ends reached from `starts` by a run of zero or more characters that pass `ok`.
+/// The ends reached from `starts` by a run of zero or more characters that pass `ok`, in order.
+/// A start inside a run already scanned adds nothing new, so it is skipped. That keeps the work
+/// linear in the text, however many starts sit in one run.
 fn star(d: &[char], starts: &[usize], ok: impl Fn(char) -> bool) -> Vec<usize> {
+    let mut starts = starts.to_vec();
+    starts.sort_unstable();
+    starts.dedup();
     let mut out = Vec::new();
-    for &s in starts {
+    let mut scanned_to: Option<usize> = None;
+    for s in starts {
+        if scanned_to.is_some_and(|end| s <= end) {
+            continue;
+        }
         let mut i = s;
         out.push(i);
         while d.get(i).is_some_and(|&c| ok(c)) {
             i += 1;
             out.push(i);
         }
+        scanned_to = Some(i);
     }
-    out.sort_unstable();
-    out.dedup();
     out
 }
 
@@ -223,14 +231,17 @@ pub fn is_valid_microscopy_count(value: &str) -> bool {
         &["nil", "none", "occ", "occasional", "few", "many", "moderate", "plenty", "scanty", "rare", "abundant", "positive", "negative", "seen"],
     );
     word_ends.extend(words(d, &plus(d, &words(d, &lead, &["not"]), is_space), &["seen"]));
-    let mut seen = word_ends.clone();
+    // One flag a position, so a long text does not rescan a growing list.
+    let mut seen = vec![false; d.len() + 1];
+    for &e in &word_ends {
+        seen[e] = true;
+    }
     let mut frontier = word_ends;
     while !frontier.is_empty() {
+        ends.extend(frontier.iter().copied());
         let next = plus(d, &plus(d, &frontier, is_space), |c| is_word(Some(&c)));
-        frontier = next.into_iter().filter(|e| !seen.contains(e)).collect();
-        seen.extend(frontier.iter().copied());
+        frontier = next.into_iter().filter(|&e| !std::mem::replace(&mut seen[e], true)).collect();
     }
-    ends.extend(seen);
 
     // \s*$
     star(d, &ends, is_space).contains(&d.len())
@@ -329,6 +340,17 @@ pub fn escape_control_bytes_for_display(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_run_of_spaces_is_not_quadratic() {
+        // A digit, 32,000 spaces, then a letter: the shape a NUL-padded text record gives.
+        let value = format!("5{}x", " ".repeat(32_000));
+        let started = std::time::Instant::now();
+        assert!(!is_valid_microscopy_count(&value));
+        // Loose: the old code took 13 s natively. Linear work takes milliseconds.
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+        assert!(is_valid_microscopy_count(&format!("5{}", " ".repeat(32_000))));
+    }
 
     #[test]
     fn kinds_come_out_in_the_tables_order_not_the_texts() {
