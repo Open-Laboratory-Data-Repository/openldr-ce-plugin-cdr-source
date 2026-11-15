@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn the_classifier_agrees_with_the_toolchains_golden_file() {
-        // Made by Task 3's generator from the toolchain's own classify over its
+        // Made by tests/generate-fixtures.mts from the toolchain's own classify over its
         // commdict-context50 fixture. The overrides list the 16 answers the stem fix moves.
         let golden: Value = serde_json::from_str(include_str!("../tests/data/classify-golden.json")).unwrap();
         let overrides: Value = serde_json::from_str(include_str!("../tests/data/classify-overrides.json")).unwrap();

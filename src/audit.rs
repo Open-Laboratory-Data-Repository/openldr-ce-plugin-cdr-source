@@ -2,7 +2,8 @@
 //! the decision to hold the request back.
 //!
 //! Ported from cdr-toolchain `apps/cli/src/audit/detector.ts` and `apps/cli/src/audit/types.ts`.
-//! Message texts are copied from the TypeScript character for character.
+//! Message texts are copied from the TypeScript character for character, except four that named
+//! the source system (fault 8). `tests/overrides/` lists them.
 
 use crate::audit_vocab::{
     contains_control_chars, escape_control_bytes_for_display, extract_kinds, has_inline_units, is_coded_type_char,
