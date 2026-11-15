@@ -1265,12 +1265,12 @@ mod tests {
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
             let fixture: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let input = &fixture["input"];
-            let (Ok(options), Ok(dict)) = (parse_decode_options(&input["options"]), Dictionaries::from_rows(&input["dictionaries"])) else {
-                continue;
-            };
-            let Ok(cb) = Codebook::from_rows(&input["dictionaries"], options.site.limits) else { continue };
-            let (Some(key), Some(now)) = (input["key"].as_str(), input["now"].as_str().and_then(parse_now)) else { continue };
-            let Ok(req) = decode_request(key, &PageRows::new(&input["rows"]), &dict) else { continue };
+            let options = parse_decode_options(&input["options"]).unwrap_or_else(|e| panic!("{name}: options: {e:?}"));
+            let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap_or_else(|e| panic!("{name}: dictionaries: {e:?}"));
+            let cb = Codebook::from_rows(&input["dictionaries"], options.site.limits).unwrap_or_else(|e| panic!("{name}: code book: {e:?}"));
+            let key = input["key"].as_str().unwrap_or_else(|| panic!("{name}: no key"));
+            let now = input["now"].as_str().and_then(parse_now).unwrap_or_else(|| panic!("{name}: no clock"));
+            let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).unwrap_or_else(|e| panic!("{name}: request: {e:?}"));
             fixtures += 1;
             for a in audit(&req, &options.prefix, &cb, options.site.doc_panels, now).anomalies {
                 messages += 1;
@@ -1281,7 +1281,7 @@ mod tests {
                 }
             }
         }
-        assert!(fixtures >= 36, "fixtures went missing: {fixtures}");
+        assert_eq!(fixtures, 46, "every fixture is checked");
         assert!(messages > 0, "no finding was checked");
         for class in ["panel_specimen_mismatch", "result_format_invalid_decoded", "result_unrealistic_numeric"] {
             assert!(classes.contains(class), "no fixture produced {class}");
