@@ -239,7 +239,7 @@ mod tests {
         let out = source_decode(&page(&["no-ordered-panels"])).unwrap();
         let g = &groups(&out)[0];
         assert_eq!(g["held"], json!(false));
-        assert!(g["error"].is_string());
+        assert_eq!(g["error"], json!("NO_LAB_REQUESTS"));
         assert!(g.as_object().unwrap().get("resources").is_none());
         assert_eq!(g["findings"], f["expected"]["audit"]["anomalies"]);
     }
