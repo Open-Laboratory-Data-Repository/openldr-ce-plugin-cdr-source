@@ -613,6 +613,23 @@ const cases: Case[] = [
     name: 'numeric-tie-in-printing', lab: 'ZZFIX00043', reg: base({ name: 'TESTCASE,,NUN' }),
     tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 578.46)] }],
   },
+  {
+    // An unset date field filled with FF. The collected text is `11/10/65556 15:15`, a year of
+    // five digits, and the birth date worked out from it is in the same year.
+    name: 'collected-date-all-ff', lab: 'ZZFIX00044',
+    reg: base({ name: 'TESTCASE,,SAMEKH', collected: [0xff, 0xff, 0xff, 0xff], collectedTime: [0xff, 0xff] }),
+  },
+  {
+    // A collected year of 219, printed with no padding: `06/15/219 10:30`.
+    name: 'collected-year-219', lab: 'ZZFIX00045',
+    reg: base({ name: 'TESTCASE,,AYIN', collected: [0x0f, 0x06, 0xdb, 0x00], collectedTime: [0x1e, 0x0a] }),
+    births: ['1990-05-05T00:00:00'],
+  },
+  {
+    // A numeric result whose four value bytes are the float Infinity.
+    name: 'numeric-infinite', lab: 'ZZFIX00046', reg: base({ name: 'TESTCASE,,PE' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [{ code: 'FXN01', type: 1, entered: true, result: [0, 0, 0x80, 0x7f, 0] }] }],
+  },
 ];
 
 // ---- run ----
