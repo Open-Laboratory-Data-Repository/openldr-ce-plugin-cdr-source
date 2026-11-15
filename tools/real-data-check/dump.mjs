@@ -9,16 +9,19 @@
 // This file only reads. Every statement it sends is one SELECT. It prints counts only: never a
 // row value, a lab number, a name, an error message or the connection.
 //
-// Output in <dir>:
+// Output in <dir>, written under a `.partial` name and renamed only when the run has succeeded.
+// A failed run removes them and exits 1, so no half-written file is left to be compared.
 //   dict.json    the six dictionaries, whole, as CE hands them to the plugin
 //   raw.ndjson   per request, the six detail row sets, as CE hands them to the plugin
 //   ts.ndjson    per request, the toolchain's JSON (a fixture's "expected")
 import { execFileSync } from 'node:child_process';
-import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { asPluginRow, fill, loadToolchain, toolchainRequest } from '../../tests/plugin-rows.mts';
+import { openOutputs } from './outputs.mjs';
+import { makePicker } from './sample.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const crate = dirname(dirname(here));
@@ -68,17 +71,19 @@ const sqlKey = (s) => String(s ?? '').replace(/ +$/, '').toUpperCase();
 const started = Date.now();
 const tc = await loadToolchain();
 const counts = { total: 0, sampled: 0, decoded: 0, failed: 0 };
+let outputs = null;
+let short = null;
 const errorNames = {};
 
 try {
+  mkdirSync(dir, { recursive: true });
+  outputs = openOutputs(dir); // also removes any file an earlier run left here
   const copy = JSON.parse(execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { cwd: crate, encoding: 'utf8' }));
   const pool = await tc.getPool(config);
   const run = async (sql) => (await pool.request().query(sql)).recordset.map(asPluginRow);
 
   const requests = copy.sets.find((s) => s.name === 'requests');
   const dictSets = copy.sets.filter((s) => s.name !== 'requests');
-
-  mkdirSync(dir, { recursive: true });
 
   // Dictionaries, whole, a page at a time until a page comes back empty.
   const dictionaries = {};
@@ -93,12 +98,13 @@ try {
     }
     dictionaries[set.name] = all;
   }
-  writeFileSync(join(dir, 'dict.json'), JSON.stringify(dictionaries));
+  outputs.writeDict(dictionaries);
 
-  // Every n-th lab number, in key order, so the sample spans the whole table.
+  // Rows spread across the whole table in key order: exactly the sample size when the table is
+  // bigger, every row when it is not.
   const countRow = (await pool.request().query('SELECT COUNT(*) AS [n] FROM [DisalabData].[dbo].[REGDAT4]')).recordset[0];
   counts.total = Number(countRow.n);
-  const step = Math.max(1, Math.ceil(counts.total / sampleSize));
+  const pick = makePicker(counts.total, sampleSize);
   const keys = [];
   let seen = 0;
   let after = '';
@@ -106,15 +112,18 @@ try {
     const page = await run(fill(requests.keyQuery.sql, { limit: KEY_PAGE, after }));
     if (page.length === 0) break;
     for (const row of page) {
-      if (seen % step === 0) keys.push(String(row.LabNo));
+      if (pick(seen)) keys.push(String(row.LabNo));
       seen++;
     }
     after = String(page[page.length - 1].LabNo);
   }
   counts.sampled = keys.length;
+  if (counts.total <= sampleSize) short = `the table has ${counts.total} requests, no more than the sample size, so all were taken`;
+  if (keys.length < Math.min(sampleSize, counts.total)) {
+    short = `WARNING: sampled ${keys.length}, fewer than the ${Math.min(sampleSize, counts.total)} wanted (the table changed while it was read?)`;
+  }
 
-  const raw = createWriteStream(join(dir, 'raw.ndjson'));
-  const ts = createWriteStream(join(dir, 'ts.ndjson'));
+  const { raw, ts } = outputs;
 
   for (let at = 0; at < keys.length; at += DETAIL_PAGE) {
     const pageKeys = keys.slice(at, at + DETAIL_PAGE);
@@ -154,15 +163,18 @@ try {
       }
     });
   }
-  await Promise.all([raw, ts].map((s) => new Promise((resolve) => s.end(resolve))));
+  await outputs.commit();
 } catch (err) {
   console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);
   process.exitCode = 1;
+  if (outputs) await outputs.discard();
 }
 
 await tc.closeAllPools();
 console.log(`requests in the table: ${counts.total}`);
 console.log(`sampled: ${counts.sampled}`);
+if (short) console.log(short);
+if (process.exitCode) console.log('the run failed: no output files were kept');
 console.log(`decoded by the toolchain: ${counts.decoded}`);
 console.log(`failed in the toolchain: ${counts.failed}`);
 for (const [name, n] of Object.entries(errorNames)) console.log(`  error ${name}: ${n}`);

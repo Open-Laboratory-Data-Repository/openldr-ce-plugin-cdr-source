@@ -16,9 +16,10 @@ give the same value for every field.
 
 ## The three programs
 
-1. `dump.mjs` reads a source database. It samples every n-th lab number, fetches each
+1. `dump.mjs` reads a source database. It samples lab numbers spread across the whole table (exactly the sample size when the table is bigger, every request when it is not), fetches each
    request's rows and the dictionaries with the plugin's own statements, and runs the toolchain
-   on the same request. It only sends SELECT statements.
+   on the same request. It only sends SELECT statements. It writes its files under a `.partial`
+   name and renames them when the run has succeeded. A failed run removes them and exits 1.
 2. `examples/decode_file.rs` decodes the dumped rows with the Rust.
 3. `compare.py` compares the two outputs, field by field.
 
@@ -63,7 +64,9 @@ rm -rf <cdr-source>/tools/real-data-check/data
 that differs it prints a count out of how many, and the two value types. List positions are
 written `[]`. A list's length is its own field, written `[#len]`.
 
-A Rust error line in `rs.ndjson` counts as a request missing in the Rust output.
+A Rust error line in `rs.ndjson` counts as a request missing in the Rust output, and the count of
+error and bad-line entries is printed. A line in `ts.ndjson` or `rs.ndjson` that cannot be read
+is counted and fails the run. A run that compared no request fails.
 
 One known case is counted apart. A request that has two or more rows in `births` and differs
 only in `.DobAge` is "known, two birth rows". The toolchain reads those rows in no fixed order,

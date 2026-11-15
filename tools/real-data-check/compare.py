@@ -14,19 +14,34 @@ import sys
 
 
 def load(path):
-    """key -> the line's object. A line that is not an object with a string key is skipped."""
+    """Reads one ndjson file. Returns (key -> the line's object, unreadable lines, error entries).
+
+    A line that is not JSON, or not an object with a string key, is unreadable, unless it is an
+    object with an `error` field: that is an error entry, as `decode_file` writes for a bad line.
+    A missing file is one unreadable line.
+    """
     out = {}
-    with open(path, encoding='utf-8') as f:
+    unreadable = errors = 0
+    try:
+        f = open(path, encoding='utf-8')
+    except OSError:
+        return out, 1, 0
+    with f:
         for line in f:
             if not line.strip():
                 continue
             try:
                 obj = json.loads(line)
             except ValueError:
+                unreadable += 1
                 continue
+            if isinstance(obj, dict) and 'error' in obj:
+                errors += 1
             if isinstance(obj, dict) and isinstance(obj.get('key'), str):
                 out[obj['key']] = obj
-    return out
+            elif not (isinstance(obj, dict) and 'error' in obj):
+                unreadable += 1
+    return out, unreadable, errors
 
 
 def birth_counts(path):
@@ -54,8 +69,11 @@ KNOWN_PATH = '.DobAge'
 
 
 def flatten(value, path, out):
-    """Every leaf as path -> value. A list also gets a `[#len]` leaf, so an empty list counts."""
+    """Every leaf as path -> value. A list gets a [#len] leaf and an empty object a {#len} leaf, so
+    an empty list or object counts and cannot pass for a missing field."""
     if isinstance(value, dict):
+        if not value:
+            out[path + '{#len}'] = 0
         for k, v in value.items():
             flatten(v, path + '.' + k, out)
     elif isinstance(value, list):
@@ -95,8 +113,8 @@ def main():
         print('usage: compare.py <dir>', file=sys.stderr)
         return 2
     d = sys.argv[1]
-    ts = load(d + '/ts.ndjson')
-    rs = load(d + '/rs.ndjson')
+    ts, ts_unreadable, _ = load(d + '/ts.ndjson')
+    rs, rs_unreadable, rs_errors = load(d + '/rs.ndjson')
     births = birth_counts(d + '/raw.ndjson')
 
     identical_fields = collections.Counter()
@@ -139,6 +157,10 @@ def main():
     print(f'requests known, two birth rows: {known}')
     print(f'requests missing in the Rust output: {missing_in_rust} (of which Rust errors: {rust_errors})')
     print(f'requests missing in the toolchain output: {missing_in_ts}')
+    print(f'rs.ndjson error or bad-line entries: {rs_errors}')
+    print(f'lines that could not be read: ts.ndjson {ts_unreadable}, rs.ndjson {rs_unreadable}')
+    if compared == 0:
+        print('NOTHING WAS COMPARED: no request is in both files, so this is not a pass')
     print(f'fields compared: {n_ident + n_diff + known_fields}')
     print(f'fields identical: {n_ident}')
     print(f'fields known, two birth rows: {known_fields}')
@@ -146,7 +168,16 @@ def main():
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
-    return 0 if identical + known == compared and not missing_in_rust and not missing_in_ts else 1
+    clean = (
+        compared > 0
+        and identical + known == compared
+        and not missing_in_rust
+        and not missing_in_ts
+        and not ts_unreadable
+        and not rs_unreadable
+        and not rs_errors
+    )
+    return 0 if clean else 1
 
 
 if __name__ == '__main__':

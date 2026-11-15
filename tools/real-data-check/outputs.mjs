@@ -1,0 +1,37 @@
+// The three files `dump.mjs` writes. They are written under a `.partial` name and renamed to the
+// final name only when the whole run has succeeded, so a failed run leaves nothing for
+// `compare.py` or `decode_file` to read as if it were complete.
+import { createWriteStream, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const FINAL = ['dict.json', 'raw.ndjson', 'ts.ndjson'];
+
+const ended = (stream) => new Promise((resolve) => (stream.closed ? resolve() : stream.end(resolve)));
+
+export function openOutputs(dir) {
+  const path = (name) => join(dir, name);
+  const remove = () => {
+    for (const name of FINAL) {
+      rmSync(path(name), { force: true });
+      rmSync(path(name) + '.partial', { force: true });
+    }
+  };
+  remove(); // a file left by an earlier run must not be mistaken for this one
+  const raw = createWriteStream(path('raw.ndjson.partial'));
+  const ts = createWriteStream(path('ts.ndjson.partial'));
+  return {
+    raw,
+    ts,
+    writeDict: (dictionaries) => writeFileSync(path('dict.json.partial'), JSON.stringify(dictionaries)),
+    /** Flushes both streams, then renames all three files. */
+    async commit() {
+      await Promise.all([ended(raw), ended(ts)]);
+      for (const name of FINAL) renameSync(path(name) + '.partial', path(name));
+    },
+    /** Closes both streams and removes every file this run made. */
+    async discard() {
+      await Promise.all([ended(raw), ended(ts)]);
+      remove();
+    },
+  };
+}
