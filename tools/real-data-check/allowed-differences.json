@@ -116,5 +116,26 @@
     "paths": [
       ".data_quality.anomalies[].message"
     ]
+  },
+  {
+    "fault": "middle-name",
+    "stage": "request",
+    "paths": [
+      ".MiddleName"
+    ]
+  },
+  {
+    "fault": "middle-name",
+    "stage": "payload",
+    "paths": [
+      ".patient.middlename"
+    ]
+  },
+  {
+    "fault": "middle-name",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].name[].given"
+    ]
   }
 ]

@@ -718,8 +718,7 @@ pub fn patient(req: &Request, ctx: &PayloadCtx, first_request: Option<&Value>) -
     let fields: Vec<(&str, Value)> = vec![
         ("patient_guid", Value::from(format!("{}{}", ctx.opts.prefix, js_trim(&req.lab_number)))),
         ("firstname", text_or_null(nz(req.first_name.as_deref()))),
-        // The toolchain's `SpecimenRecpt` always sets `MiddleName` to null.
-        ("middlename", Value::Null),
+        ("middlename", text_or_null(nz(req.middle_name.as_deref()))),
         ("surname", text_or_null(nz(req.last_name.as_deref()))),
         ("sex", text_or_null(nz(req.sex.as_deref()))),
         ("folder_no", text_or_null(nz(req.folder_no.as_deref()))),
@@ -1301,6 +1300,17 @@ mod tests {
         assert!(lab_requests(&d.req, &c, &all).is_empty());
         let p = patient(&d.req, &c, None);
         assert_eq!(p["patient_guid"], json!(format!("TZDISA{}", d.req.lab_number.trim())));
+    }
+
+    #[test]
+    fn a_middle_name_reaches_the_patient_and_none_is_null() {
+        let d = fixture("plain-numeric");
+        let c = ctx(&d, Some(&d.report));
+        for (middle, want) in [(Some("MARY"), json!("MARY")), (None, Value::Null), (Some("  "), Value::Null)] {
+            let mut req = d.req.clone();
+            req.middle_name = middle.map(str::to_string);
+            assert_eq!(patient(&req, &c, None)["middlename"], want, "{middle:?}");
+        }
     }
 
     #[test]

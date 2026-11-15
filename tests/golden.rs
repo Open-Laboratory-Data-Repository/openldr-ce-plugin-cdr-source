@@ -409,7 +409,10 @@ fn rows_of_another_key_are_not_used() {
         let f = fixture(name);
         let input = &f["input"];
         let key = input["key"].as_str().unwrap();
-        let d = check(name, key, &page, &input["dictionaries"], &f["expected"]["request"]);
+        // The fixture holds what the toolchain wrote. A fix since then moves some values.
+        let mut expected = f["expected"]["request"].clone();
+        apply_overrides(&mut expected, &overrides_for(name).unwrap(), "request").unwrap();
+        let d = check(name, key, &page, &input["dictionaries"], &expected);
         assert!(d.is_none(), "{d:?}");
     }
     // The key matches as SQL Server would: case and trailing spaces do not matter.

@@ -16,6 +16,7 @@ pub struct Registration {
     pub folder_number: String,
     pub name: String,
     pub surname: String,
+    pub middle_name: String,
     pub first_name: String,
     pub sex: String,
     pub specimen: String,
@@ -44,10 +45,14 @@ pub fn registration(bytes: &[u8]) -> Registration {
     let ft = |start: usize, end: usize| fix_text(&data, start, end);
 
     let name = ft(348, 392);
-    let (mut surname, mut first_name) = (String::new(), String::new());
+    let (mut surname, mut middle_name, mut first_name) = (String::new(), String::new(), String::new());
     if !is_empty(&name) {
         let parts: Vec<&str> = name.split(',').collect();
         surname = parts[0].to_string();
+        // The empty middle part of `A,,C` is no middle name; the caller's emptiness test sees it.
+        if parts.len() > 1 {
+            middle_name = parts[1].to_string();
+        }
         if parts.len() > 2 {
             first_name = parts[2].to_string();
         }
@@ -74,6 +79,7 @@ pub fn registration(bytes: &[u8]) -> Registration {
         ward: ft(442, 448),
         folder_number: ft(427, 442),
         surname,
+        middle_name,
         first_name,
         name,
         sex: ft(420, 421),
@@ -287,6 +293,23 @@ mod tests {
         // The parts keep their inner spaces.
         let r = registration(&rec(670, &[(348, b"A B,,C D")]));
         assert_eq!((r.surname.as_str(), r.first_name.as_str()), ("A B", "C D"));
+    }
+
+    #[test]
+    fn a_registration_name_keeps_its_middle_part() {
+        let parts = |name: &[u8]| {
+            let r = registration(&rec(670, &[(348, name)]));
+            (r.surname, r.middle_name, r.first_name)
+        };
+        let t = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(parts(b"SMITH,MARY,JANE"), t("SMITH", "MARY", "JANE"));
+        assert_eq!(parts(b"A"), t("A", "", ""));
+        assert_eq!(parts(b"A,B"), t("A", "B", ""));
+        assert_eq!(parts(b"A,,C"), t("A", "", "C"));
+        assert_eq!(parts(b"A,B,C,D"), t("A", "B", "C"));
+        // Not trimmed, like the other parts.
+        assert_eq!(parts(b"SMITH, MID ,JOHN"), t("SMITH", " MID ", "JOHN"));
+        assert_eq!(registration(&rec(670, &[])).middle_name, "");
     }
 
     #[test]

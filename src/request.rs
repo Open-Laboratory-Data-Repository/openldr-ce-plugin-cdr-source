@@ -91,8 +91,8 @@ pub struct Facility {
     pub street: String,
 }
 
-/// Every value of the toolchain's `SpecimenRecpt`. `MiddleName` and `Amount` are not held: the
-/// toolchain always sets both to null.
+/// Every value of the toolchain's `SpecimenRecpt`. `Amount` is not held: the toolchain always
+/// sets it to null.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub lab_number: String,
@@ -104,6 +104,7 @@ pub struct Request {
     pub ward_clinic: Option<String>,
     pub folder_no: Option<String>,
     pub last_name: Option<String>,
+    pub middle_name: Option<String>,
     pub first_name: Option<String>,
     pub sex: Option<String>,
     pub phone: Option<String>,
@@ -390,19 +391,20 @@ fn result_item(slot: &Slot, run: &TestRun, texts: &[TextRow], dict: &Dictionarie
 
 // ---- the join ----
 
-/// The surname and first name from the newest audit row with code WS203 and data.
-fn audit_name(mut rows: Vec<(Option<String>, AuditRow)>) -> (Option<String>, Option<String>) {
+/// The surname, middle name and first name from the newest audit row with code WS203 and data.
+/// A part the row does not hold is `None`.
+fn audit_name(mut rows: Vec<(Option<String>, AuditRow)>) -> (Option<String>, Option<String>, Option<String>) {
     // Newest DATESTAMP first. A null sorts last, as SQL Server sorts it in DESC. The sort is
     // stable, so ties keep the order the copy delivered.
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, a) in rows {
         if a.code == "WS203" && !is_empty(&a.data) {
             let names: Vec<&str> = a.data.split(',').collect();
-            let first = names.get(2).map(|s| s.to_string());
-            return (Some(names[0].to_string()), first);
+            let part = |i: usize| names.get(i).map(|s| s.to_string());
+            return (part(0), part(1), part(2));
         }
     }
-    (None, None)
+    (None, None, None)
 }
 
 fn facility(reg: &Registration, dict: &Dictionaries) -> Facility {
@@ -459,8 +461,9 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         .copied()
         .map(|r| (datetime(r, "DATESTAMP"), audit(&bytes(r, "AUDTDATA_STATUS"))))
         .collect();
-    let (audit_last, audit_first) = audit_name(audit_rows);
+    let (audit_last, audit_middle, audit_first) = audit_name(audit_rows);
     let last_name = non_empty_opt(audit_last).or_else(|| non_empty(reg.surname.clone()));
+    let middle_name = non_empty_opt(audit_middle).or_else(|| non_empty(reg.middle_name.clone()));
     let first_name = non_empty_opt(audit_first).or_else(|| non_empty(reg.first_name.clone()));
 
     let dob_age = rows
@@ -506,6 +509,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         ward_clinic,
         folder_no: non_empty(reg.folder_number.clone()),
         last_name,
+        middle_name,
         first_name,
         sex: non_empty(reg.sex.clone()),
         phone: t.phone,
@@ -619,7 +623,7 @@ impl Request {
             ("WardClinic", s(&self.ward_clinic)),
             ("FolderNo", s(&self.folder_no)),
             ("LastName", s(&self.last_name)),
-            ("MiddleName", Value::Null),
+            ("MiddleName", s(&self.middle_name)),
             ("FirstName", s(&self.first_name)),
             ("Sex", s(&self.sex)),
             ("Phone", s(&self.phone)),
@@ -681,6 +685,65 @@ mod tests {
 
     fn birth(dob: Value) -> Value {
         json!([{ "__key": "ZZFIX00012", "DOBDATE": dob, "LABNO": "ZZFIX00012" }])
+    }
+
+    /// The `audit-corrected-name` fixture's request, decoded with the registration name set to
+    /// `name` and its audit rows replaced by one name-correction row per entry of `audit`, oldest
+    /// first. The result is (last, middle, first) as the request holds them.
+    fn decoded_name(name: &str, audit: &[&str]) -> (Option<String>, Value, Option<String>) {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/audit-corrected-name.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        let mut record = bytes(rows["registration"][0].as_object().unwrap(), "REGDAT4_STATUS");
+        record[348..392].fill(0);
+        record[348..348 + name.len()].copy_from_slice(name.as_bytes());
+        rows["registration"][0]["REGDAT4_STATUS"] = json!(b64(&record));
+        let template = rows["audit"][2].clone();
+        let list: Vec<Value> = audit
+            .iter()
+            .enumerate()
+            .map(|(i, data)| {
+                let mut r = template.clone();
+                let mut b = bytes(r.as_object().unwrap(), "AUDTDATA_STATUS");
+                b[36..66].fill(0);
+                b[36..36 + data.len()].copy_from_slice(data.as_bytes());
+                r["AUDTDATA_STATUS"] = json!(b64(&b));
+                r["DATESTAMP"] = json!(format!("2019-03-{:02}T08:00:00.000", i + 1));
+                r
+            })
+            .collect();
+        rows["audit"] = Value::Array(list);
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap();
+        let j = req.to_toolchain_json();
+        assert_eq!(j["MiddleName"], json!(req.middle_name));
+        (req.last_name, j["MiddleName"].clone(), req.first_name)
+    }
+
+    #[test]
+    fn the_middle_name_follows_the_same_rule_as_first_and_last() {
+        let some = |s: &str| Some(s.to_string());
+        // No audit row: all three come from the registration.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &[]), (some("SMITH"), json!("MARY"), some("JANE")));
+        // An audit row with all three parts replaces all three.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["SMITH,ANN,JANE"]), (some("SMITH"), json!("ANN"), some("JANE")));
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["JONES,ANN,KATE"]), (some("JONES"), json!("ANN"), some("KATE")));
+        // An audit row with no middle part leaves the middle name to the registration.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["SMITH,,JANE"]), (some("SMITH"), json!("MARY"), some("JANE")));
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["JONES,,KATE"]), (some("JONES"), json!("MARY"), some("KATE")));
+        // A middle part of spaces is no middle name, on either side.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["SMITH,  ,JANE"]), (some("SMITH"), json!("MARY"), some("JANE")));
+        assert_eq!(decoded_name("SMITH,  ,JANE", &[]), (some("SMITH"), Value::Null, some("JANE")));
+        assert_eq!(decoded_name("SMITH,,JANE", &["SMITH,  ,JANE"]), (some("SMITH"), Value::Null, some("JANE")));
+        // The newest row wins.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["A,B,C", "D,E,F"]), (some("D"), json!("E"), some("F")));
+        // Short and long names.
+        assert_eq!(decoded_name("A", &[]), (some("A"), Value::Null, None));
+        assert_eq!(decoded_name("A,B", &[]), (some("A"), json!("B"), None));
+        assert_eq!(decoded_name("A,,C", &[]), (some("A"), Value::Null, some("C")));
+        assert_eq!(decoded_name("A,B,C,D", &[]), (some("A"), json!("B"), some("C")));
+        assert_eq!(decoded_name("X", &["A,B"]), (some("A"), json!("B"), None));
+        assert_eq!(decoded_name("X", &["A,B,C,D"]), (some("A"), json!("B"), some("C")));
     }
 
     #[test]
@@ -756,10 +819,10 @@ mod tests {
             (Some("2019-01-02T00:00:00.000".into()), row("WS203", "")),
             (Some("2019-01-03T00:00:00.000".into()), row("WS100", "OTHER,,C")),
         ];
-        assert_eq!(audit_name(rows), (Some("FIRST".into()), Some("A".into())));
+        assert_eq!(audit_name(rows), (Some("FIRST".into()), Some("".into()), Some("A".into())));
         let only_null = vec![(None, row("WS203", "NULLDATE"))];
-        assert_eq!(audit_name(only_null), (Some("NULLDATE".into()), None));
-        assert_eq!(audit_name(Vec::new()), (None, None));
+        assert_eq!(audit_name(only_null), (Some("NULLDATE".into()), None, None));
+        assert_eq!(audit_name(Vec::new()), (None, None, None));
     }
 
     fn b64(bytes: &[u8]) -> String {

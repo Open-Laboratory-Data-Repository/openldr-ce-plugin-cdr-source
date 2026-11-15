@@ -1,0 +1,23 @@
+[
+  {
+    "fault": "middle-name",
+    "stage": "request",
+    "path": ".MiddleName",
+    "was": null,
+    "now": "MID"
+  },
+  {
+    "fault": "middle-name",
+    "stage": "payload",
+    "path": ".patient.middlename",
+    "was": null,
+    "now": "MID"
+  },
+  {
+    "fault": "middle-name",
+    "stage": "fhir",
+    "path": ".resources[0].name[0].given",
+    "was": ["CORRECTED"],
+    "now": ["CORRECTED", "MID"]
+  }
+]
