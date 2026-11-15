@@ -607,6 +607,12 @@ const cases: Case[] = [
     name: 'registration-request-facts', lab: 'ZZFIX00042', reg: base({ name: 'TESTCASE,,MEM', extra: [[333, [8]], [409, [2]], [417, [0x2c, 0x01]]] }),
     tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 2)] }],
   },
+  {
+    // The float 578.46 widened to a double is exactly 578.46002197265625. Two shortest texts read
+    // back to it, ...562 and ...563, and are equally close. JavaScript takes the even one.
+    name: 'numeric-tie-in-printing', lab: 'ZZFIX00043', reg: base({ name: 'TESTCASE,,NUN' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 578.46)] }],
+  },
 ];
 
 // ---- run ----
