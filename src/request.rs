@@ -533,7 +533,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
 // ---- the toolchain's JSON ----
 
 /// A number as `JSON.stringify` writes it: NaN and infinities become null.
-fn js_number(f: f64) -> Value {
+pub(crate) fn js_number(f: f64) -> Value {
     if !f.is_finite() {
         Value::Null
     } else if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {

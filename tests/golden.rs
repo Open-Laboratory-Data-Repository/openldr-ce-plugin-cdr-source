@@ -13,6 +13,7 @@
 //! CE's copy around it, and real rows.
 
 use cdr_source::dict::Dictionaries;
+use cdr_source::observations::observations_json;
 use cdr_source::request::{decode_request, PageRows};
 use serde_json::{json, Value};
 use std::fs;
@@ -109,9 +110,11 @@ fn request(input: &Value) -> Option<Value> {
     decode_request(key, &PageRows::new(&input["rows"]), &dict).ok().map(|r| r.to_toolchain_json())
 }
 
-/// Task 4 builds this: `{ "kept", "superseded", "all" }`.
-fn observations(_input: &Value) -> Option<Value> {
-    None
+/// `{ "kept", "superseded", "all" }`.
+fn observations(input: &Value) -> Option<Value> {
+    let dict = Dictionaries::from_rows(&input["dictionaries"]).ok()?;
+    let key = input["key"].as_str()?;
+    decode_request(key, &PageRows::new(&input["rows"]), &dict).ok().map(|r| observations_json(&r))
 }
 
 /// Task 5 builds this: the toolchain's `AuditReport`.
@@ -161,7 +164,6 @@ fn request_stage() {
 }
 
 #[test]
-#[ignore = "stage not built: Task 4"]
 fn observations_stage() {
     check_stage("observations", observations);
 }

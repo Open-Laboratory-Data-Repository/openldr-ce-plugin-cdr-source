@@ -1,0 +1,677 @@
+//! The observation set: a request's results flattened into one list, with older runs of a panel
+//! dropped. This is the toolchain's `flattenDisa`, `supersedePanelIterations` and
+//! `detectDisaRejection` (`apps/cli/src/compare/result-mapping.ts`).
+
+use crate::collate::js_locale_compare;
+use crate::request::{js_number, ItemValue, Request};
+use crate::text::js_trim;
+use serde_json::{json, Value};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObsValue {
+    Text(String),
+    Number(f64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Obs {
+    pub panel_code: String,
+    pub panel_index: f64,
+    pub datestamp: Option<String>,
+    pub order_index: usize,
+    pub param_code: String,
+    pub param_desc: Option<String>,
+    pub value: ObsValue,
+    pub value_str: String,
+    pub raw_value: String,
+    pub type_char: char,
+    pub resulted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Superseded {
+    pub panel_code: String,
+    pub panel_index: f64,
+    pub superseded_by: f64,
+    pub observation_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rejection {
+    pub rejected: bool,
+    pub reason: Option<String>,
+}
+
+// ---- numbers ----
+
+fn digits_value(digits: &str, radix: u32) -> Option<f64> {
+    if digits.is_empty() {
+        return Option::None;
+    }
+    // Exact while it fits 128 bits, then rounded once to a double, as JavaScript rounds.
+    let mut exact: Option<u128> = Some(0);
+    let mut approx = 0f64;
+    for c in digits.chars() {
+        let d = c.to_digit(radix)?;
+        exact = exact.and_then(|v| v.checked_mul(radix as u128)).and_then(|v| v.checked_add(d as u128));
+        approx = approx * radix as f64 + d as f64;
+    }
+    Some(exact.map_or(approx, |v| v as f64))
+}
+
+/// True for JavaScript's `StrDecimalLiteral` without the sign and without `Infinity`:
+/// `1`, `1.`, `.5`, `1.5`, each with an optional exponent.
+fn is_unsigned_decimal(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let int = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    i += int;
+    let mut frac = 0;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        frac = b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+        i += frac;
+    }
+    if int + frac == 0 {
+        return false;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let exp = b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if exp == 0 {
+            return false;
+        }
+        i += exp;
+    }
+    i == b.len()
+}
+
+/// `parseNumber` at `result-mapping.ts:155-162`: JavaScript's `Number()` of the trimmed text,
+/// finite only. Empty text is none.
+pub fn parse_number(s: &str) -> Option<f64> {
+    let t = js_trim(s);
+    if t.is_empty() {
+        return Option::None;
+    }
+    let lower = t.get(..2).map(str::to_ascii_lowercase);
+    let n = match lower.as_deref() {
+        Some("0x") => digits_value(&t[2..], 16)?,
+        Some("0o") => digits_value(&t[2..], 8)?,
+        Some("0b") => digits_value(&t[2..], 2)?,
+        _ => {
+            let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+            if unsigned == "Infinity" {
+                return Option::None;
+            }
+            if !is_unsigned_decimal(unsigned) {
+                return Option::None;
+            }
+            t.parse::<f64>().ok()?
+        }
+    };
+    if n.is_finite() {
+        Some(n)
+    } else {
+        Option::None
+    }
+}
+
+/// JavaScript's `String(n)`.
+fn js_string(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    if n == 0.0 {
+        return "0".into();
+    }
+    let abs = n.abs();
+    if abs >= 1e21 || abs < 1e-6 {
+        // JavaScript writes an exponent here, with a sign on a positive one.
+        let s = format!("{n:e}");
+        return match s.split_once('e') {
+            Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
+            _ => s,
+        };
+    }
+    format!("{n}")
+}
+
+/// `stringifyNum` at `result-mapping.ts:138-143`: `String(n)`, then `/\.?0+$/` removed when the
+/// text has a dot. That also eats the zeros of an exponent (`1.5e+100` gives `1.5e+1`). A known
+/// fault, kept.
+pub fn stringify_num(n: f64) -> String {
+    let s = js_string(n);
+    if !n.is_finite() || !s.contains('.') {
+        return s;
+    }
+    let kept = s.trim_end_matches('0');
+    if kept.len() == s.len() {
+        return s;
+    }
+    kept.strip_suffix('.').unwrap_or(kept).to_string()
+}
+
+// ---- flatten ----
+
+/// The type bytes whose value is a code, from `result-mapping.ts:94` and `:593`.
+fn is_coded_type(t: u32) -> bool {
+    matches!(t, 0 | 3 | 4 | 11 | 12)
+}
+
+/// `isDisaValueEmpty` at `result-mapping.ts:42-51`.
+fn is_value_empty(v: &ObsValue) -> bool {
+    match v {
+        ObsValue::Number(n) => !n.is_finite(),
+        ObsValue::Text(s) => s.chars().all(|c| (c as u32) <= 32 || c == '\u{7f}'),
+    }
+}
+
+/// `^\d{2}\/\d{2}\/\d{4}$`, from `result-mapping.ts:89`.
+fn is_date_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| if i == 2 || i == 5 { *c == b'/' } else { c.is_ascii_digit() })
+}
+
+/// `^\d{2}(?::\d{2}(?::\d{2})?)?$`, from `result-mapping.ts:89`.
+fn is_time_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    matches!(b.len(), 2 | 5 | 8)
+        && b.iter().enumerate().all(|(i, c)| if i == 2 || i == 5 { *c == b':' } else { c.is_ascii_digit() })
+}
+
+/// `isObservationStructurallyEmpty` at `result-mapping.ts:71-98`.
+fn is_structurally_empty(t: u32, value: &ObsValue, raw_value: &str) -> bool {
+    let value_empty = is_value_empty(value);
+    if t == 7 || t == 8 {
+        if value_empty {
+            return true;
+        }
+        if let ObsValue::Text(s) = value {
+            if s.chars().any(|c| (c as u32) < 0x20) {
+                return true;
+            }
+            let trimmed = js_trim(s);
+            let shaped = if t == 7 { is_date_shape(trimmed) } else { is_time_shape(trimmed) };
+            if !shaped {
+                return true;
+            }
+        }
+        return false;
+    }
+    if is_coded_type(t) {
+        return value_empty && is_value_empty(&ObsValue::Text(raw_value.to_string()));
+    }
+    value_empty
+}
+
+/// `isStrayStatusFlag` at `result-mapping.ts:114-125`. Length counts UTF-16 units.
+fn is_stray_status_flag(t: u32, value: &ObsValue, raw_value: &str) -> bool {
+    let ObsValue::Text(s) = value else { return false };
+    let trimmed = js_trim(s);
+    if trimmed.encode_utf16().count() > 1 {
+        return false;
+    }
+    (t == 5 || t == 6) && trimmed == js_trim(raw_value)
+}
+
+/// `isInformationMissingSentinel` at `result-mapping.ts:133-136`.
+fn is_information_missing(value: &ObsValue) -> bool {
+    matches!(value, ObsValue::Text(s) if js_trim(s).to_lowercase() == "information missing")
+}
+
+/// The two rejection codes, from `result-mapping.ts:601` and `:675-678`.
+const REJECTION_REASON: &str = "RJREA";
+const REJECTION_MEMO: &str = "RJREM";
+
+/// `flattenDisa` at `result-mapping.ts:567-619`: one observation per result item, in run order.
+/// Unless `include_empty`, the items the toolchain drops are left out.
+pub fn flatten(req: &Request, include_empty: bool) -> Vec<Obs> {
+    let mut out = Vec::new();
+    for run in &req.test_runs {
+        let panel_code = js_trim(&run.test_code).to_string();
+        let panel_index = if run.test_index.is_finite() { run.test_index } else { 0.0 };
+        for (order_index, item) in run.items.iter().enumerate() {
+            let param_code = js_trim(&item.code).to_string();
+            if param_code.is_empty() {
+                continue;
+            }
+            let value = match &item.value {
+                ItemValue::Text(s) => ObsValue::Text(s.clone()),
+                ItemValue::Number(n) => ObsValue::Number(*n),
+                ItemValue::NotANumber => ObsValue::Number(f64::NAN),
+            };
+            let t = item.type_byte;
+            if !include_empty {
+                if is_structurally_empty(t, &value, &item.raw_value) {
+                    continue;
+                }
+                let coded_fallback = is_coded_type(t) && !js_trim(&item.raw_value).is_empty();
+                if !item.resulted && !coded_fallback {
+                    continue;
+                }
+                if is_stray_status_flag(t, &value, &item.raw_value) || is_information_missing(&value) {
+                    continue;
+                }
+                if param_code == REJECTION_REASON || param_code == REJECTION_MEMO {
+                    continue;
+                }
+            }
+            let value_str = match &value {
+                ObsValue::Number(n) => stringify_num(*n),
+                ObsValue::Text(s) => js_trim(s).to_string(),
+            };
+            out.push(Obs {
+                panel_code: panel_code.clone(),
+                panel_index,
+                datestamp: run.datestamp.clone(),
+                order_index,
+                param_code,
+                param_desc: item.description.clone(),
+                value,
+                value_str,
+                raw_value: item.raw_value.clone(),
+                // A type byte is below 256, so it is always a char.
+                type_char: char::from_u32(t).unwrap_or('\0'),
+                resulted: item.resulted,
+            });
+        }
+    }
+    out
+}
+
+// ---- supersede ----
+
+/// One run of a panel: its index and its datestamp. The datestamps are texts of one shape, so
+/// they order as their instants do. None is earliest.
+#[derive(Clone, PartialEq)]
+struct RunKey {
+    panel_index: f64,
+    datestamp: Option<String>,
+}
+
+impl RunKey {
+    fn of(o: &Obs) -> RunKey {
+        RunKey { panel_index: o.panel_index, datestamp: o.datestamp.clone() }
+    }
+
+    /// `isLater` at `result-mapping.ts:495-500`: the later datestamp, then the higher index.
+    fn is_later(&self, other: &RunKey) -> bool {
+        if self.datestamp != other.datestamp {
+            return self.datestamp > other.datestamp;
+        }
+        self.panel_index > other.panel_index
+    }
+}
+
+/// `supersedePanelIterations` at `result-mapping.ts:487-552`: per panel code, only the latest run
+/// is kept. The dropped runs are listed in Node's order of panel codes, then by index.
+pub fn supersede(obs: Vec<Obs>) -> (Vec<Obs>, Vec<Superseded>) {
+    let mut winner: HashMap<String, RunKey> = HashMap::new();
+    for o in &obs {
+        let k = RunKey::of(o);
+        match winner.get(&o.panel_code) {
+            Some(cur) if !k.is_later(cur) => {}
+            _ => {
+                winner.insert(o.panel_code.clone(), k);
+            }
+        }
+    }
+
+    let mut kept = Vec::new();
+    // Each dropped run in the order first seen, with its count. The order reaches the output.
+    let mut dropped: Vec<(String, RunKey, usize)> = Vec::new();
+    for o in obs {
+        let k = RunKey::of(&o);
+        if winner.get(&o.panel_code) == Some(&k) {
+            kept.push(o);
+            continue;
+        }
+        match dropped.iter_mut().find(|(code, key, _)| *code == o.panel_code && *key == k) {
+            Some(entry) => entry.2 += 1,
+            Option::None => dropped.push((o.panel_code, k, 1)),
+        }
+    }
+
+    let mut superseded: Vec<Superseded> = dropped
+        .into_iter()
+        .map(|(panel_code, k, count)| Superseded {
+            superseded_by: winner.get(&panel_code).map_or(0.0, |w| w.panel_index),
+            panel_code,
+            panel_index: k.panel_index,
+            observation_count: count,
+        })
+        .collect();
+    // A stable sort, as Node's is.
+    superseded.sort_by(|a, b| {
+        js_locale_compare(&a.panel_code, &b.panel_code)
+            .then(a.panel_index.partial_cmp(&b.panel_index).unwrap_or(Ordering::Equal))
+    });
+    (kept, superseded)
+}
+
+// ---- rejection ----
+
+/// `detectDisaRejection` at `result-mapping.ts:660-712`: rejected when any run holds an RJREA or
+/// RJREM value. The reason is the distinct RJREA values joined by `; `, else the RJREM ones.
+pub fn rejection(req: &Request) -> Rejection {
+    let mut reasons: Vec<String> = Vec::new();
+    let mut memos: Vec<String> = Vec::new();
+    for o in flatten(req, true) {
+        let list = match o.param_code.as_str() {
+            REJECTION_REASON => &mut reasons,
+            REJECTION_MEMO => &mut memos,
+            _ => continue,
+        };
+        let v = js_trim(&o.value_str);
+        if !v.is_empty() && !list.iter().any(|x| x == v) {
+            list.push(v.to_string());
+        }
+    }
+    let rejected = !reasons.is_empty() || !memos.is_empty();
+    let reason = if !reasons.is_empty() {
+        Some(reasons.join("; "))
+    } else if !memos.is_empty() {
+        Some(memos.join("; "))
+    } else {
+        Option::None
+    };
+    Rejection { rejected, reason }
+}
+
+// ---- the toolchain's JSON ----
+
+impl Obs {
+    /// `JSON.stringify` of the toolchain's `DisaObs`.
+    pub fn to_toolchain_json(&self) -> Value {
+        let value = match &self.value {
+            ObsValue::Text(s) => Value::String(s.clone()),
+            ObsValue::Number(n) => js_number(*n),
+        };
+        json!({
+            "panelCode": self.panel_code,
+            "panelIndex": js_number(self.panel_index),
+            "datestamp": self.datestamp,
+            "orderIndex": self.order_index,
+            "paramCode": self.param_code,
+            "paramDesc": self.param_desc,
+            "value": value,
+            "valueStr": self.value_str,
+            "rawValue": self.raw_value,
+            "type": self.type_char.to_string(),
+            "isResulted": self.resulted,
+        })
+    }
+}
+
+impl Superseded {
+    /// `JSON.stringify` of the toolchain's `SupersededPanelIteration`.
+    pub fn to_toolchain_json(&self) -> Value {
+        json!({
+            "panelCode": self.panel_code,
+            "panelIndex": js_number(self.panel_index),
+            "supersededBy": js_number(self.superseded_by),
+            "observationCount": self.observation_count,
+        })
+    }
+}
+
+/// The `observations` stage: `kept` and `superseded` from `supersede(flatten(req, false))`, and
+/// `all` from `flatten(req, true)`.
+pub fn observations_json(req: &Request) -> Value {
+    let (kept, superseded) = supersede(flatten(req, false));
+    let list = |o: &[Obs]| Value::Array(o.iter().map(Obs::to_toolchain_json).collect());
+    json!({
+        "kept": list(&kept),
+        "superseded": Value::Array(superseded.iter().map(Superseded::to_toolchain_json).collect()),
+        "all": list(&flatten(req, true)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::Dictionaries;
+    use crate::request::{decode_request, PageRows, ResultItem, TestRun};
+    use serde_json::json;
+
+    #[test]
+    fn parse_number_reads_what_javascript_reads() {
+        assert_eq!(parse_number("0x10"), Some(16.0));
+        assert_eq!(parse_number("1e3"), Some(1000.0));
+        assert_eq!(parse_number(" 5 "), Some(5.0));
+        assert_eq!(parse_number(""), None);
+        assert_eq!(parse_number("   "), None);
+        assert_eq!(parse_number("Infinity"), None);
+        assert_eq!(parse_number("5 mg"), None);
+    }
+
+    #[test]
+    fn parse_number_follows_the_rest_of_javascripts_grammar() {
+        for (s, want) in [
+            ("-1.5", Some(-1.5)),
+            ("+2", Some(2.0)),
+            (".5", Some(0.5)),
+            ("5.", Some(5.0)),
+            ("1E-2", Some(0.01)),
+            ("1e+2", Some(100.0)),
+            ("0X1f", Some(31.0)),
+            ("0o17", Some(15.0)),
+            ("0B101", Some(5.0)),
+            ("007", Some(7.0)),
+            ("\u{a0}\t4\n", Some(4.0)),
+            ("-Infinity", None),
+            ("+Infinity", None),
+            ("1e400", None),
+            ("-0x10", None),
+            ("0x", None),
+            ("0b2", None),
+            (".", None),
+            ("e5", None),
+            ("1e", None),
+            ("1_000", None),
+            ("inf", None),
+            ("NaN", None),
+            ("1,5", None),
+            ("--1", None),
+        ] {
+            assert_eq!(parse_number(s), want, "{s:?}");
+        }
+        assert!(parse_number("-0").unwrap().is_sign_negative());
+    }
+
+    #[test]
+    fn stringify_num_strips_trailing_zeros_after_a_dot() {
+        assert_eq!(stringify_num(4.5), "4.5");
+        assert_eq!(stringify_num(40.0), "40");
+        assert_eq!(stringify_num(1e21), "1e+21");
+        // The toolchain's zero-stripping also eats the zeros of an exponent. A fault, kept for now.
+        assert_eq!(stringify_num(1.5e100), "1.5e+1");
+        assert_eq!(stringify_num(f64::INFINITY), "Infinity");
+    }
+
+    #[test]
+    fn stringify_num_prints_as_javascript_prints() {
+        assert_eq!(stringify_num(f64::NAN), "NaN");
+        assert_eq!(stringify_num(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(stringify_num(-0.0), "0");
+        assert_eq!(stringify_num(1e-7), "1e-7");
+        assert_eq!(stringify_num(1.2e-10), "1.2e-1");
+        assert_eq!(stringify_num(0.000001), "0.000001");
+        assert_eq!(stringify_num(1e20), "100000000000000000000");
+        assert_eq!(stringify_num(0.1 + 0.2), "0.30000000000000004");
+        assert_eq!(stringify_num(12.5f32 as f64), "12.5");
+        assert_eq!(stringify_num(0.1f32 as f64), "0.10000000149011612");
+        assert_eq!(stringify_num(-3.25), "-3.25");
+    }
+
+    fn obs(panel: &str, index: f64, datestamp: Option<&str>) -> Obs {
+        Obs {
+            panel_code: panel.into(),
+            panel_index: index,
+            datestamp: datestamp.map(str::to_string),
+            order_index: 0,
+            param_code: "X".into(),
+            param_desc: Option::None,
+            value: ObsValue::Text("v".into()),
+            value_str: "v".into(),
+            raw_value: "v".into(),
+            type_char: '\u{5}',
+            resulted: true,
+        }
+    }
+
+    fn sup(panel: &str, index: f64, by: f64, count: usize) -> Superseded {
+        Superseded { panel_code: panel.into(), panel_index: index, superseded_by: by, observation_count: count }
+    }
+
+    const DAY1: &str = "2019-01-01T08:00:00.000Z";
+    const DAY2: &str = "2019-01-02T08:00:00.000Z";
+
+    #[test]
+    fn the_latest_run_of_a_panel_wins_and_a_tie_goes_to_the_higher_index() {
+        let input = vec![
+            obs("P1", 1.0, Some(DAY2)),
+            obs("P1", 2.0, Some(DAY1)),
+            obs("P2", 5.0, Option::None),
+            obs("P1", 3.0, Some(DAY2)),
+            obs("P1", 1.0, Some(DAY2)),
+            obs("P2", 4.0, Option::None),
+            obs("P3", 1.0, Option::None),
+            obs("P3", 0.0, Some(DAY1)),
+            obs("P4", 7.0, Some(DAY1)),
+        ];
+        let (kept, superseded) = supersede(input.clone());
+        // Kept observations keep their order.
+        assert_eq!(kept, vec![input[2].clone(), input[3].clone(), input[7].clone(), input[8].clone()]);
+        assert_eq!(superseded, vec![sup("P1", 1.0, 3.0, 2), sup("P1", 2.0, 3.0, 1), sup("P2", 4.0, 5.0, 1), sup("P3", 1.0, 0.0, 1)]);
+
+        // Same index, different dates: the later date wins and the other is its own dropped run.
+        let (kept, superseded) = supersede(vec![obs("P", 1.0, Some(DAY1)), obs("P", 1.0, Some(DAY2)), obs("P", 1.0, Option::None)]);
+        assert_eq!(kept, vec![obs("P", 1.0, Some(DAY2))]);
+        assert_eq!(superseded, vec![sup("P", 1.0, 1.0, 1), sup("P", 1.0, 1.0, 1)]);
+
+        assert_eq!(supersede(Vec::new()), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn superseded_runs_are_sorted_as_node_sorts_panel_codes() {
+        let mut input = Vec::new();
+        for code in ["b", "A1", "B", "a", "A-1"] {
+            input.push(obs(code, 3.0, Option::None));
+            input.push(obs(code, 9.0, Option::None));
+        }
+        input.push(obs("A1", 2.0, Option::None));
+        let (_, superseded) = supersede(input);
+        let order: Vec<(&str, f64)> = superseded.iter().map(|s| (s.panel_code.as_str(), s.panel_index)).collect();
+        assert_eq!(order, vec![("a", 3.0), ("A-1", 3.0), ("A1", 2.0), ("A1", 3.0), ("b", 3.0), ("B", 3.0)]);
+    }
+
+    /// A made-up request: the `two-runs` fixture with its runs replaced.
+    fn request_with(runs: Vec<TestRun>) -> Request {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/two-runs.json")).unwrap();
+        let input = &f["input"];
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let mut r = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        r.test_runs = runs;
+        r
+    }
+
+    fn item(code: &str, ty: u32, value: ItemValue, raw: &str, resulted: bool) -> ResultItem {
+        ResultItem { code: code.into(), type_byte: ty, value, raw_value: raw.into(), description: Some(format!("{code} desc")), resulted }
+    }
+
+    fn text(s: &str) -> ItemValue {
+        ItemValue::Text(s.into())
+    }
+
+    fn run(code: &str, index: f64, datestamp: Option<&str>, items: Vec<ResultItem>) -> TestRun {
+        TestRun { datestamp: datestamp.map(str::to_string), lab_no: "L".into(), test_code: code.into(), test_index: index, header: Vec::new(), items }
+    }
+
+    fn codes(o: &[Obs]) -> Vec<&str> {
+        o.iter().map(|o| o.param_code.as_str()).collect()
+    }
+
+    #[test]
+    fn flatten_drops_what_the_toolchain_drops() {
+        let items = vec![
+            item("  ", 1, ItemValue::Number(1.0), "", true),
+            item(" A ", 1, ItemValue::Number(4.5), "\u{1}", true),
+            item("B", 1, ItemValue::NotANumber, "", true),
+            item("C", 5, text("F"), " F ", true),
+            item("C2", 5, text("C"), "\u{a}", true),
+            item("D", 3, text(""), "CC", false),
+            item("E", 2, text(" Information MISSING "), "x", true),
+            item("RJREA", 3, text("Unsuitable"), "U", true),
+            item("RJREM", 5, text("memo"), "memo", true),
+            item("T1", 7, text("01/02/2019"), "\u{1}\u{2}\u{3}\u{4}", true),
+            item("T2", 7, text("1/2/2019"), "", true),
+            item("U1", 8, text("12:3"), "", true),
+            item("U2", 8, text("12:30"), "", true),
+            item("U3", 8, text("12\u{1}"), "", true),
+            item("V", 4, text("Yes"), "Y", false),
+            item("W", 5, text("text"), "text", false),
+            item("X", 0, text(" "), "\u{1e}", true),
+        ];
+        let req = request_with(vec![run(" P1 ", f64::NAN, Option::None, items)]);
+        let kept = flatten(&req, false);
+        assert_eq!(codes(&kept), vec!["A", "C2", "D", "T1", "U2", "V"]);
+        let a = &kept[0];
+        assert_eq!((a.panel_code.as_str(), a.panel_index, a.order_index), ("P1", 0.0, 1));
+        assert_eq!((a.value.clone(), a.value_str.as_str(), a.raw_value.as_str()), (ObsValue::Number(4.5), "4.5", "\u{1}"));
+        assert_eq!((a.type_char, a.resulted, a.param_desc.as_deref()), ('\u{1}', true, Some(" A  desc")));
+        assert_eq!(kept[2].order_index, 5);
+
+        let all = flatten(&req, true);
+        assert_eq!(all.len(), 16);
+        let b = &all[1];
+        assert_eq!(b.param_code, "B");
+        assert!(matches!(b.value, ObsValue::Number(n) if n.is_nan()));
+        assert_eq!(b.value_str, "NaN");
+        assert_eq!(all[5].value_str, "Information MISSING");
+    }
+
+    #[test]
+    fn rejection_reads_rjrea_first_then_rjrem() {
+        let rej = |items: Vec<ResultItem>| rejection(&request_with(vec![run("P", 1.0, Option::None, items)]));
+        let r = rej(vec![
+            item("RJREM", 5, text(" F "), "F", false),
+            item("RJREA", 3, text(" Unsuitable "), "U", true),
+            item("RJREA", 3, text("Unsuitable"), "U", true),
+            item("RJREA", 3, text("Clotted"), "C", true),
+            item("RJREA", 3, text("  "), "", false),
+        ]);
+        assert_eq!(r, Rejection { rejected: true, reason: Some("Unsuitable; Clotted".into()) });
+        let r = rej(vec![item("RJREM", 5, text(" F "), "F", false), item("RJREM", 5, text("G"), "G", false)]);
+        assert_eq!(r, Rejection { rejected: true, reason: Some("F; G".into()) });
+        let r = rej(vec![item("RJREA", 3, text(""), "", false), item("A", 1, ItemValue::Number(1.0), "", true)]);
+        assert_eq!(r, Rejection { rejected: false, reason: Option::None });
+    }
+
+    #[test]
+    fn observations_json_writes_the_toolchains_field_names() {
+        let req = request_with(vec![
+            run("P", 1.0, Option::None, vec![item("B", 1, ItemValue::NotANumber, "", true)]),
+            run("P", 2.0, Some(DAY1), vec![item("A", 1, ItemValue::Number(2.0), "r", true)]),
+        ]);
+        let v = observations_json(&req);
+        assert_eq!(v["kept"], json!([{
+            "panelCode": "P", "panelIndex": 2, "datestamp": DAY1, "orderIndex": 0, "paramCode": "A",
+            "paramDesc": "A desc", "value": 2, "valueStr": "2", "rawValue": "r", "type": "\u{1}", "isResulted": true,
+        }]));
+        assert_eq!(v["superseded"], json!([]));
+        assert_eq!(v["all"][0]["value"], Value::Null);
+        assert_eq!(v["all"][0]["valueStr"], "NaN");
+        assert_eq!(v["all"][0]["datestamp"], Value::Null);
+        assert_eq!(v["all"].as_array().unwrap().len(), 2);
+    }
+}

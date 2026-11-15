@@ -43,7 +43,7 @@ const ANY_FACILITY: &str = "@@@@@";
 const WARD_DESCRIPTION_LENGTH_AT: usize = 14;
 
 /// The rows of one set. A missing or null set is empty. Anything else must be a list of objects.
-fn rows<'a>(v: &'a Value, set: &str) -> Result<Vec<&'a Map<String, Value>>, String> {
+pub(crate) fn rows<'a>(v: &'a Value, set: &str) -> Result<Vec<&'a Map<String, Value>>, String> {
     let bad = || format!("{set} must be a list of rows");
     match v.get(set) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -53,7 +53,7 @@ fn rows<'a>(v: &'a Value, set: &str) -> Result<Vec<&'a Map<String, Value>>, Stri
 }
 
 /// A text column. Null, missing and other types read as empty text. A number reads as its digits.
-fn column(row: &Map<String, Value>, name: &str) -> String {
+pub(crate) fn column(row: &Map<String, Value>, name: &str) -> String {
     match row.get(name) {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
@@ -62,14 +62,14 @@ fn column(row: &Map<String, Value>, name: &str) -> String {
 }
 
 /// A binary column, as the bytes it holds.
-fn bytes_column(row: &Map<String, Value>, name: &str) -> Vec<u8> {
+pub(crate) fn bytes_column(row: &Map<String, Value>, name: &str) -> Vec<u8> {
     match row.get(name) {
         Some(Value::String(s)) => base64_decode(s),
         _ => Vec::new(),
     }
 }
 
-fn parameter_from_bytes(bytes: &[u8]) -> Parameter {
+pub(crate) fn parameter_from_bytes(bytes: &[u8]) -> Parameter {
     let raw = latin1(bytes);
     let data = fix_bytes(&raw);
     // A known fault, kept on purpose: the toolchain reads context through a JavaScript trim, so
