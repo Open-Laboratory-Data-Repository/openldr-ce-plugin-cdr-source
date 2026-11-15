@@ -10,29 +10,43 @@ use crate::records::{audit, registration, slots, test_header, text_value, AuditR
 use crate::sqlcmp::sql_key;
 use crate::text::{base64_decode, is_empty, js_trim, Chars};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
-/// The detail rows of one page, as `import_map` receives them.
+/// One detail's rows, grouped by `sql_key(__key)`, each group in arrival order.
+type KeyGroups<'a> = HashMap<String, Vec<&'a Map<String, Value>>>;
+
+/// The detail rows of one page, as `import_map` receives them, grouped by key once.
 pub struct PageRows<'a> {
-    rows: &'a Value,
+    /// Per detail: the rows of each key, keyed by `sql_key(__key)`, in arrival order.
+    /// Lookup order never reaches the output, because each key's rows stay in a `Vec`.
+    groups: HashMap<&'a str, KeyGroups<'a>>,
 }
 
 impl<'a> PageRows<'a> {
     pub fn new(rows: &'a Value) -> PageRows<'a> {
-        PageRows { rows }
+        let mut groups = HashMap::new();
+        if let Value::Object(details) = rows {
+            for (name, list) in details {
+                let Value::Array(list) = list else { continue };
+                let mut by_key: KeyGroups<'a> = HashMap::new();
+                for row in list.iter().filter_map(Value::as_object) {
+                    if row.contains_key("__key") {
+                        by_key.entry(sql_key(&text(row, "__key"))).or_default().push(row);
+                    }
+                }
+                groups.insert(name.as_str(), by_key);
+            }
+        }
+        PageRows { groups }
     }
 
     /// The rows of `detail` whose `__key` SQL Server would call equal to `key`, in the order
     /// they arrived. A missing detail, or a row that is not an object, gives nothing.
-    pub fn of(&self, detail: &str, key: &str) -> Vec<&'a Map<String, Value>> {
-        let key = sql_key(key);
-        match self.rows.get(detail) {
-            Some(Value::Array(list)) => list
-                .iter()
-                .filter_map(Value::as_object)
-                .filter(|row| sql_key(&text(row, "__key")) == key)
-                .collect(),
-            _ => Vec::new(),
-        }
+    pub fn of(&self, detail: &str, key: &str) -> &[&'a Map<String, Value>] {
+        self.groups
+            .get(detail)
+            .and_then(|by_key| by_key.get(&sql_key(key)))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -410,7 +424,8 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
 
     let texts: Vec<TextRow> = rows
         .of("texts", key)
-        .into_iter()
+        .iter()
+        .copied()
         .map(|r| TextRow {
             test_code: text(r, "TESTCODE"),
             test_index: number(r, "TESTINDEX"),
@@ -422,7 +437,8 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
 
     let audit_rows = rows
         .of("audit", key)
-        .into_iter()
+        .iter()
+        .copied()
         .map(|r| (datetime(r, "DATESTAMP"), audit(&bytes(r, "AUDTDATA_STATUS"))))
         .collect();
     let (audit_last, audit_first) = audit_name(audit_rows);
@@ -441,7 +457,8 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
 
     let test_runs = rows
         .of("tests", key)
-        .into_iter()
+        .iter()
+        .copied()
         .map(|r| {
             let record = bytes(r, "TESTDATA_STATUS");
             let mut run = TestRun {
@@ -684,6 +701,52 @@ mod tests {
         assert!(rows.of("texts", "A").is_empty());
         let not_object = json!([1, 2]);
         assert!(PageRows::new(&not_object).of("tests", "A").is_empty());
+    }
+
+    #[test]
+    fn of_returns_rows_in_arrival_order_for_each_key() {
+        let v = json!({ "tests": [
+            { "__key": "A", "n": 0 }, { "__key": "B", "n": 1 }, { "__key": "A", "n": 2 } ] });
+        let rows = PageRows::new(&v);
+        let a: Vec<i64> = rows.of("tests", "A").iter().map(|r| r["n"].as_i64().unwrap()).collect();
+        assert_eq!(a, vec![0, 2]);
+        let b: Vec<i64> = rows.of("tests", "B").iter().map(|r| r["n"].as_i64().unwrap()).collect();
+        assert_eq!(b, vec![1]);
+    }
+
+    #[test]
+    fn of_matches_a_key_the_sql_server_way() {
+        let v = json!({ "tests": [{ "__key": "zzfix1  ", "n": 7 }] });
+        let rows = PageRows::new(&v);
+        assert_eq!(rows.of("tests", "ZZFIX1").len(), 1);
+        assert_eq!(rows.of("tests", "zzfix1").len(), 1);
+    }
+
+    #[test]
+    fn a_page_of_500_requests_is_grouped_once() {
+        let list: Vec<Value> = (0..500)
+            .flat_map(|k| (0..20).map(move |n| json!({ "__key": format!("K{k:04}"), "n": n })))
+            .collect();
+        let v = json!({ "texts": list });
+        let rows = PageRows::new(&v);
+        let mut total = 0;
+        for k in 0..500 {
+            let got = rows.of("texts", &format!("K{k:04}"));
+            assert_eq!(got.len(), 20);
+            let ns: Vec<i64> = got.iter().map(|r| r["n"].as_i64().unwrap()).collect();
+            assert_eq!(ns, (0..20).collect::<Vec<i64>>());
+            total += got.len();
+        }
+        assert_eq!(total, 10_000);
+    }
+
+    #[test]
+    fn of_an_unknown_detail_or_key_is_empty() {
+        let v = json!({ "tests": [{ "__key": "A" }] });
+        let rows = PageRows::new(&v);
+        let none: &[&Map<String, Value>] = rows.of("nope", "A");
+        assert!(none.is_empty());
+        assert!(rows.of("tests", "Z").is_empty());
     }
 
     #[test]
