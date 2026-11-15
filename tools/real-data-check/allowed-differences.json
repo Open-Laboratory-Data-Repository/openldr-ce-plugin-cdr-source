@@ -102,5 +102,19 @@
     "paths": [
       ".resources[].birthDate"
     ]
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[].message"
+    ]
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[].message"
+    ]
   }
 ]

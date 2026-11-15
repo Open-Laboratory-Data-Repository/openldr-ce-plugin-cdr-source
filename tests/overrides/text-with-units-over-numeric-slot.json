@@ -1,0 +1,16 @@
+[
+  {
+    "fault": "neutral-messages",
+    "stage": "audit",
+    "path": ".anomalies[1].message",
+    "was": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside plausible range — likely uninitialised-float garbage from a misdecoded DISA blob slot.",
+    "now": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside the plausible range. The source record likely holds an unset number here."
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[1].message",
+    "was": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside plausible range — likely uninitialised-float garbage from a misdecoded DISA blob slot.",
+    "now": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside the plausible range. The source record likely holds an unset number here."
+  }
+]

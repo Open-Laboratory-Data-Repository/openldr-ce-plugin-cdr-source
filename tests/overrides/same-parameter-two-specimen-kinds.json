@@ -1,0 +1,16 @@
+[
+  {
+    "fault": "neutral-messages",
+    "stage": "audit",
+    "path": ".anomalies[0].message",
+    "was": "Panel \"Made up urine culture\" implies urine but the recorded specimen \"Made up blood sample\" is blood; the panel has 1 resulted observation(s), so the test was performed — likely DISA's single-specimen-per-request limitation. Migrating with the recorded specimen.",
+    "now": "Panel \"Made up urine culture\" implies urine but the recorded specimen \"Made up blood sample\" is blood; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen."
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[0].message",
+    "was": "Panel \"Made up urine culture\" implies urine but the recorded specimen \"Made up blood sample\" is blood; the panel has 1 resulted observation(s), so the test was performed — likely DISA's single-specimen-per-request limitation. Migrating with the recorded specimen.",
+    "now": "Panel \"Made up urine culture\" implies urine but the recorded specimen \"Made up blood sample\" is blood; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen."
+  }
+]

@@ -171,7 +171,7 @@ fn panel_specimen_mismatch(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
             let corroborated = count > 0;
             let (pk, sk) = (panel_kinds.join("/"), specimen_kinds.join("/"));
             let message = if corroborated {
-                format!("Panel \"{panel_desc}\" implies {pk} but the recorded specimen \"{specimen_desc}\" is {sk}; the panel has {count} resulted observation(s), so the test was performed \u{2014} likely DISA's single-specimen-per-request limitation. Migrating with the recorded specimen.")
+                format!("Panel \"{panel_desc}\" implies {pk} but the recorded specimen \"{specimen_desc}\" is {sk}; the panel has {count} resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.")
             } else {
                 format!("Panel \"{panel_desc}\" implies {pk}, but specimen \"{specimen_desc}\" is {sk}.")
             };
@@ -371,7 +371,7 @@ fn result_formats(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
             push(anomaly(
                 "result_format_invalid_decoded",
                 Severity::Warn,
-                format!("Observation \"{code}\" decoded as \"Invalid\" outside an AST context \u{2014} likely a COMMDICT description typo."),
+                format!("Observation \"{code}\" decoded as \"Invalid\" outside a susceptibility test. The coded-value dictionary likely holds a typing error."),
                 details(vec![("value", Value::from(value)), ("raw_value", Value::from(o.raw_value.as_str()))]),
             ));
         }
@@ -411,7 +411,7 @@ fn result_formats(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
             push(anomaly(
                 "result_unrealistic_numeric",
                 Severity::Warn,
-                format!("Numeric observation \"{code}\" has value {value} outside plausible range \u{2014} likely uninitialised-float garbage from a misdecoded DISA blob slot."),
+                format!("Numeric observation \"{code}\" has value {value} outside the plausible range. The source record likely holds an unset number here."),
                 d,
             ));
             continue;
@@ -422,7 +422,7 @@ fn result_formats(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
                 push(anomaly(
                     "result_format_units_inline",
                     Severity::Info,
-                    format!("Numeric observation \"{code}\" has units typed inline; PARMDICT already supplies \"{}\".", p.units),
+                    format!("Numeric observation \"{code}\" has units typed inline; the parameter dictionary already supplies \"{}\".", p.units),
                     details(vec![("value", Value::from(value)), ("dictionary_units", Value::from(p.units.as_str()))]),
                 ));
             }
@@ -921,7 +921,7 @@ mod tests {
         let mut i = clean();
         i.observations = vec![obs("PNO", "C01", ObsValue::Text("Invalid".into()), '\0')];
         let a = only(&i, "result_format_invalid_decoded", Severity::Warn, PANEL_AND_OBSERVATION, &["value", "raw_value"]);
-        assert_eq!(a.message, "Observation \"C01\" decoded as \"Invalid\" outside an AST context \u{2014} likely a COMMDICT description typo.");
+        assert_eq!(a.message, "Observation \"C01\" decoded as \"Invalid\" outside a susceptibility test. The coded-value dictionary likely holds a typing error.");
         // Not for an antibiotic.
         i.observations = vec![obs("PNO", "AB1", ObsValue::Text("Invalid".into()), '\0')];
         assert!(run(&i).is_empty());
@@ -944,7 +944,7 @@ mod tests {
         i.observations = vec![number("PNO", "N01", 1e13)];
         let a = only(&i, "result_unrealistic_numeric", Severity::Warn, PANEL_AND_OBSERVATION, &["value", "numeric_value", "param_description", "param_units"]);
         assert_eq!(a.details["numeric_value"], json!(10_000_000_000_000i64));
-        assert_eq!(a.message, "Numeric observation \"N01\" has value 10000000000000 outside plausible range \u{2014} likely uninitialised-float garbage from a misdecoded DISA blob slot.");
+        assert_eq!(a.message, "Numeric observation \"N01\" has value 10000000000000 outside the plausible range. The source record likely holds an unset number here.");
         // A text value gives a null number. A parameter with no entry leaves its two keys out.
         i.observations = vec![obs("PNO", "ZZZ", ObsValue::Text("1e13".into()), '\u{2}')];
         let a = only(&i, "result_unrealistic_numeric", Severity::Warn, PANEL_AND_OBSERVATION, &["value", "numeric_value"]);
@@ -958,7 +958,7 @@ mod tests {
         i.observations = vec![obs("PNO", "N01", ObsValue::Text("5 g/L".into()), '\u{1}')];
         let a = only(&i, "result_format_units_inline", Severity::Info, PANEL_AND_OBSERVATION, &["value", "dictionary_units"]);
         assert_eq!(a.details["dictionary_units"], json!("g/L"));
-        assert_eq!(a.message, "Numeric observation \"N01\" has units typed inline; PARMDICT already supplies \"g/L\".");
+        assert_eq!(a.message, "Numeric observation \"N01\" has units typed inline; the parameter dictionary already supplies \"g/L\".");
         // Not when the dictionary has no units.
         i.observations = vec![obs("PNO", "T01", ObsValue::Text("5 g/L".into()), '\u{1}')];
         assert!(run(&i).is_empty());
@@ -1034,7 +1034,7 @@ mod tests {
         assert_eq!(a.severity, Severity::Warn);
         assert_eq!(a.details["corroborated"], json!(true));
         assert_eq!(a.details["observation_count"], json!(2));
-        assert_eq!(a.message, "Panel \"Urine culture\" implies urine but the recorded specimen \"Blood sample\" is blood; the panel has 2 resulted observation(s), so the test was performed \u{2014} likely DISA's single-specimen-per-request limitation. Migrating with the recorded specimen.");
+        assert_eq!(a.message, "Panel \"Urine culture\" implies urine but the recorded specimen \"Blood sample\" is blood; the panel has 2 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.");
         assert!(report_of(got).specimen_mismatch_with_results());
 
         i.observations = vec![number("PNO", "N01", 5.0)];
@@ -1232,4 +1232,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn no_finding_message_names_the_source_system() {
+        use crate::codebook::Codebook;
+        use crate::decode::parse_now;
+        use crate::dict::Dictionaries;
+        use crate::options::parse_decode_options;
+        use crate::request::{decode_request, PageRows};
+        const BANNED: [&str; 6] = ["disa", "commdict", "parmdict", "testdict", "regdat", "testdata"];
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+        let mut fixtures = 0;
+        let mut messages = 0;
+        let mut classes = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).expect("tests/fixtures exists") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let fixture: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let input = &fixture["input"];
+            let (Ok(options), Ok(dict)) = (parse_decode_options(&input["options"]), Dictionaries::from_rows(&input["dictionaries"])) else {
+                continue;
+            };
+            let Ok(cb) = Codebook::from_rows(&input["dictionaries"], options.site.limits) else { continue };
+            let (Some(key), Some(now)) = (input["key"].as_str(), input["now"].as_str().and_then(parse_now)) else { continue };
+            let Ok(req) = decode_request(key, &PageRows::new(&input["rows"]), &dict) else { continue };
+            fixtures += 1;
+            for a in audit(&req, &options.prefix, &cb, options.site.doc_panels, now).anomalies {
+                messages += 1;
+                classes.insert(a.class);
+                let lower = a.message.to_lowercase();
+                for word in BANNED {
+                    assert!(!lower.contains(word), "{name}: {} names {word}: {}", a.class, a.message);
+                }
+            }
+        }
+        assert!(fixtures >= 36, "fixtures went missing: {fixtures}");
+        assert!(messages > 0, "no finding was checked");
+        for class in ["panel_specimen_mismatch", "result_format_invalid_decoded", "result_unrealistic_numeric"] {
+            assert!(classes.contains(class), "no fixture produced {class}");
+        }
+    }
 }
