@@ -27,6 +27,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { MARKER_TABLE, refuseConnection } from './fixture-guard.mts';
+import { asPluginRow, fill, loadToolchain, quote, toolchainRequest } from './plugin-rows.mts';
 
 const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
 const refused = refuseConnection(CONNECTION);
@@ -36,9 +37,8 @@ if (refused !== null) {
 }
 if (process.env.TZ !== 'UTC') throw new Error('run with TZ=UTC');
 
-const TOOLCHAIN = '/home/fredrick/Projects/Repositories/cdr-toolchain';
-const { REGDAT4, SpecimenRecpt, getPool } = await import(join(TOOLCHAIN, 'packages/disalab/dist/index.js'));
-const { WardDictResolver } = await import(join(TOOLCHAIN, 'apps/cli/src/compare/warddict-resolver.ts'));
+const tc = await loadToolchain();
+const { getPool } = tc;
 
 const MASTER = CONNECTION.replace(/Database=[^;]*/i, 'Database=master');
 
@@ -426,22 +426,6 @@ for (const c of cases) {
   for (const t of c.taken ?? []) await q('RTKNIDX5', { TAKENDATE: dt(t), INVOICENO: c.lab });
 }
 
-/** A row as CE hands it to a plugin: binary as base64, datetime as text with no zone. */
-function asPluginRow(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(row)) {
-    if (Buffer.isBuffer(v)) out[k] = v.toString('base64');
-    else if (v instanceof Date) out[k] = v.toISOString().slice(0, -1);
-    else out[k] = v;
-  }
-  return out;
-}
-const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-const fill = (sql: string, t: { limit?: number; after?: string; keys?: string[] }) =>
-  sql
-    .replace('{{limit}}', String(t.limit ?? 0))
-    .replace('{{after}}', quote(t.after ?? ''))
-    .replace('{{keys}}', (t.keys ?? []).map(quote).join(', '));
 const run = async (sql: string) => ((await master.request().query(sql)).recordset as Record<string, unknown>[]).map(asPluginRow);
 
 const dictionaries: Record<string, unknown[]> = {};
@@ -460,10 +444,7 @@ for (const c of cases) {
   const rows: Record<string, unknown[]> = {};
   for (const d of requests.detailQueries) rows[d.name] = await run(fill(d.sql, { keys: [c.lab] }));
 
-  const regs = await REGDAT4.All(`WHERE [LabNo] = ${quote(c.lab)}`, server);
-  const recpt = await SpecimenRecpt.Fetch(regs[0], server);
-  const WardClinicResolved = await new WardDictResolver().resolve(recpt.Facility?.Code, recpt.WardClinic, server);
-  const expected = JSON.parse(JSON.stringify({ ...recpt, WardClinicResolved }));
+  const expected = await toolchainRequest(tc, c.lab, server);
 
   const fixture = { input: { key: c.lab, rows, dictionaries }, expected };
   writeFileSync(join(outDir, `${c.name}.json`), JSON.stringify(fixture, null, 1) + '\n');
