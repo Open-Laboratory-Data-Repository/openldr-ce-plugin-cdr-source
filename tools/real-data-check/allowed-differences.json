@@ -20,16 +20,21 @@
     "fault": "context-9-to-13",
     "stage": "payload",
     "paths": [
-      ".lab_results[].result_value",
-      ".lab_results[].raw_result.raw_value"
+      ".lab_results[].numeric_value",
+      ".lab_results[].raw_result.raw_value",
+      ".lab_results[].result_value"
     ]
   },
   {
     "fault": "context-9-to-13",
     "stage": "fhir",
     "paths": [
+      ".resources[].valueCodeableConcept.coding[#len]",
+      ".resources[].valueCodeableConcept.coding[].code",
       ".resources[].valueCodeableConcept.coding[].display",
-      ".resources[].valueCodeableConcept.text"
+      ".resources[].valueCodeableConcept.text",
+      ".resources[].valueQuantity.unit",
+      ".resources[].valueQuantity.value"
     ]
   },
   {

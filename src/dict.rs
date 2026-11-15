@@ -72,7 +72,8 @@ pub(crate) fn bytes_column(row: &Map<String, Value>, name: &str) -> Vec<u8> {
 pub(crate) fn parameter_from_bytes(bytes: &[u8]) -> Parameter {
     let raw = latin1(bytes);
     let data = fix_bytes(&raw);
-    // Differs on purpose from the toolchain, which reads a context byte of 9 to 13 as blank.
+    // Differs on purpose from the toolchain, which reads a context byte of 9 to 13 or 160 (0xA0) as
+    // blank, because a JavaScript trim strips those bytes.
     // Here only 0 and 32 mean no context: a NUL and a space look the same once NUL becomes a space.
     let context = match bytes.get(121) {
         Some(&c) if c != 0 && c != 32 => c as i64,
@@ -266,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_context_byte_from_9_to_13_is_a_context() {
-        for c in [9u8, 10, 11, 12, 13, 50, 97] {
+        for c in [9u8, 10, 11, 12, 13, 50, 97, 160] {
             let mut b = vec![0u8; 2017];
             b[121] = c;
             assert_eq!(parameter_from_bytes(&b).context, c as i64, "byte {c}");

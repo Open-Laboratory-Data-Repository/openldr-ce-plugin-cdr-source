@@ -776,14 +776,17 @@ mod tests {
     }
 
     /// One coded result `raw` in a slot of parameter `FXCTX` at `context`, where the only
-    /// comment row is context 10, code `POS`.
+    /// comment rows are at context 10, codes `POS` and `1`.
     fn coded_item(context: u8, raw: &str) -> ResultItem {
         let mut record = vec![0u8; 300];
         record[4..9].copy_from_slice(b"FXCTX");
         record[121] = context;
         let dict = Dictionaries::from_rows(&json!({
             "parameters": [{ "__key": "FXCTX", "CODE": "FXCTX", "PARMDICT_STATUS": b64(&record) }],
-            "comments": [{ "CONTEXT": 10, "CODE": "POS", "DESCRIPTION": "Made up ten positive" }],
+            "comments": [
+                { "CONTEXT": 10, "CODE": "POS", "DESCRIPTION": "Made up ten positive" },
+                { "CONTEXT": 10, "CODE": "1", "DESCRIPTION": "Made up reactive" },
+            ],
         }))
         .unwrap();
         let slot = Slot {
@@ -810,6 +813,18 @@ mod tests {
         let item = coded_item(10, "POS");
         assert_eq!(item.value, ItemValue::Text("Made up ten positive".into()));
         assert_eq!(item.raw_value, "POS");
+    }
+
+    #[test]
+    fn a_coded_answer_whose_code_is_a_digit_takes_its_description_at_context_10() {
+        // The slot's code is the digit 1 padded to five characters. The result is the description.
+        let item = coded_item(10, "1    ");
+        assert_eq!(item.value, ItemValue::Text("Made up reactive".into()));
+        assert_eq!(item.raw_value, "1    ");
+        // With no context the answer stays the code as text. The payload is what reads it as a number.
+        let item = coded_item(0, "1    ");
+        assert_eq!(item.value, ItemValue::Text("1".into()));
+        assert_eq!(item.raw_value, "1    ");
     }
 
     #[test]

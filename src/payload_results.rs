@@ -679,6 +679,29 @@ mod tests {
         assert_eq!(got[1]["numeric_units"], Value::Null);
     }
 
+    #[test]
+    fn a_coded_answer_whose_code_is_a_digit_is_not_a_number_once_it_has_a_description() {
+        let (opts, cb) = (options(&BLANK), book());
+        let c = ctx(&opts, &cb);
+        let l = linker_for(&[("P", 1.0)]);
+        // Described: the value is the description, so no number is read from it.
+        let got = lab_results(&[coded("P", 1.0, 0, "N01", "Made up reactive", "1    ")], &c, &[], &l);
+        let r = &got[0];
+        assert_eq!(r["result_value"], json!("Made up reactive"));
+        assert_eq!(r["numeric_value"], Value::Null);
+        assert_eq!(r["coded_value"], json!("1"));
+        assert_eq!(r["result_type"], json!("CE"));
+        assert_eq!(r["text_value"], Value::Null);
+        assert_eq!(r["raw_result"], json!({ "disa_type_code": 3, "raw_value": "1    " }));
+        // Not described (a parameter with no context): the code is read as the number 1.
+        let got = lab_results(&[coded("P", 1.0, 0, "N01", "1", "1    ")], &c, &[], &l);
+        let r = &got[0];
+        assert_eq!(r["result_value"], json!("1"));
+        assert_eq!(r["numeric_value"], json!(1));
+        assert_eq!(r["coded_value"], json!("1"));
+        assert_eq!(r["raw_result"], json!({ "disa_type_code": 3, "raw_value": "1    " }));
+    }
+
     // ---- isolates and susceptibility tests ----
 
     #[test]
