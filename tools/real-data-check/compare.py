@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Compares the toolchain's stages with the Rust stages, request by request, field by field.
 
-    python3 compare.py <dir>
+    python3 compare.py <dir> [--allowed <file>]
 
 Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key, and <dir>/run.json. Each line holds a `stages` object with
 one value per stage. Each stage is compared apart and gets its own block of counts. Prints
 counts, field paths and value types. Never a value and never a key. Exit code 0 when every
-stage of every request is identical or a known case, 1 otherwise. A stage that no Rust line
+stage of every request is identical, a known case or an allowed difference, 1 otherwise. A stage that no Rust line
 carries is reported as not produced by the Rust side, and fails the run. A request the toolchain
 failed on is in neither file, so run.json must give `failed`, the count of them, and the run fails
 when it is above 0 or missing.
+
+--allowed <file> names a JSON list of { fault, stage, paths }, where each path is a compare path
+with every [n] written []. A request whose differing paths in that stage are all listed counts as
+allowed. Without the argument nothing is allowed. A file that is not such a list exits with 2.
 """
 import collections
 import json
@@ -128,12 +132,33 @@ def generic(path):
     return re.sub(r'\[\d+\]', '[]', path)
 
 
+def load_allowed(path):
+    """The allowed-differences list, or None when the file is not a list of { fault, stage, paths }."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entries, list):
+        return None
+    for e in entries:
+        if not (
+            isinstance(e, dict)
+            and isinstance(e.get('fault'), str)
+            and isinstance(e.get('stage'), str)
+            and isinstance(e.get('paths'), list)
+            and all(isinstance(p, str) for p in e['paths'])
+        ):
+            return None
+    return entries
+
+
 def stages_of(line):
     s = line.get('stages')
     return s if isinstance(s, dict) else {}
 
 
-def compare_stage(stage, ts, rs, births):
+def compare_stage(stage, ts, rs, births, allowed):
     """Prints one stage's block. Returns True when the stage is clean."""
     print(f'== stage {stage} ==')
     if not any(stage in stages_of(line) for line in rs.values()):
@@ -143,7 +168,9 @@ def compare_stage(stage, ts, rs, births):
     identical_fields = collections.Counter()
     different_fields = collections.Counter()
     kinds = collections.defaultdict(collections.Counter)
-    compared = identical = known = known_fields = 0
+    compared = identical = known = known_fields = allowed_requests = allowed_fields = 0
+    here = [e for e in allowed if e['stage'] == stage]
+    matched = {i: [0, 0] for i in range(len(here))}
     missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
 
     for key, line in ts.items():
@@ -169,6 +196,19 @@ def compare_stage(stage, ts, rs, births):
             known_fields += 1
             identical_fields.update(generic(p) for p in set(a) | set(b) if p != KNOWN_PATH)
             continue
+        listed = set()
+        for e in here:
+            listed.update(e['paths'])
+        if differing and all(generic(p) in listed for p in differing):
+            allowed_requests += 1
+            allowed_fields += len(differing)
+            for i, e in enumerate(here):
+                hits = [p for p in differing if generic(p) in e['paths']]
+                if hits:
+                    matched[i][0] += 1
+                    matched[i][1] += len(hits)
+            identical_fields.update(generic(p) for p in set(a) | set(b) if p not in differing)
+            continue
         for path in set(a) | set(b):
             g = generic(path)
             if path in differing:
@@ -191,17 +231,20 @@ def compare_stage(stage, ts, rs, births):
     print(f'requests missing in the toolchain output: {missing_in_ts}')
     if compared == 0:
         print('NOTHING WAS COMPARED: no request is in both files, so this is not a pass')
-    print(f'fields compared: {n_ident + n_diff + known_fields}')
+    print(f'fields compared: {n_ident + n_diff + known_fields + allowed_fields}')
     print(f'fields identical: {n_ident}')
     if stage == KNOWN_STAGE:
         print(f'fields known, two birth rows: {known_fields}')
+    for i, e in enumerate(here):
+        if matched[i][0]:
+            print(f"allowed {e['fault']}: requests {matched[i][0]}, fields {matched[i][1]}")
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
     return (
         compared > 0
-        and identical + known == compared
+        and identical + known + allowed_requests == compared
         and not missing_in_rust
         and not not_in_rust_line
         and not missing_in_ts
@@ -209,10 +252,18 @@ def compare_stage(stage, ts, rs, births):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print('usage: compare.py <dir>', file=sys.stderr)
+    args = sys.argv[1:]
+    allowed = []
+    if len(args) == 3 and args[1] == '--allowed':
+        allowed = load_allowed(args[2])
+        if allowed is None:
+            print('the --allowed file is not a list of { fault, stage, paths }', file=sys.stderr)
+            return 2
+        args = args[:1]
+    if len(args) != 1:
+        print('usage: compare.py <dir> [--allowed <file>]', file=sys.stderr)
         return 2
-    d = sys.argv[1]
+    d = args[0]
     ts, ts_unreadable, _ = load(d + '/ts.ndjson')
     rs, rs_unreadable, rs_errors = load(d + '/rs.ndjson')
     births = birth_counts(d + '/raw.ndjson')
@@ -228,7 +279,7 @@ def main():
         print(f'failed in the toolchain: {failed}')
     clean = not ts_unreadable and not rs_unreadable and not rs_errors and failed == 0
     for stage in STAGES:
-        clean = compare_stage(stage, ts, rs, births) and clean
+        clean = compare_stage(stage, ts, rs, births, allowed) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
     return 0 if clean else 1
 

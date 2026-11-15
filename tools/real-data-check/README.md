@@ -165,9 +165,25 @@ rows in `births` and differs only in `.DobAge` is "known, two birth rows". The t
 those rows in no fixed order, so its own answer changes between runs. Any other difference in
 such a request still counts.
 
+## After a fault is fixed
+
+A fix that changes the output on purpose writes the change down in two places.
+
+- `tests/overrides/<fixture>.json` is for the golden tests. It holds a list of
+  `{ fault, stage, path, was, now }`. The path uses `.key` and `[n]`. `was` is the value the
+  toolchain's `expected.<stage>` holds there, and the test fails when it is not. Leave `was` out
+  when the path is absent. `now` is the fixed value. Leave `now` out when the fix removes the
+  path. The file name is the fixture's name.
+- `allowed-differences.json` (this folder) is for `compare.py`. It holds a list of
+  `{ fault, stage, paths }`, where each path has every `[n]` written `[]`. Run
+  `python3 compare.py <dir> --allowed allowed-differences.json`. A request counts as allowed when
+  every path it differs at, in that stage, is listed. One path outside the list makes the whole
+  request different. Each fault prints `allowed <fault>: requests N, fields M`. Without
+  `--allowed` nothing is allowed. A file that is not such a list stops the run with exit code 2.
+
 ## Pass rule
 
 For every stage: zero differing fields, and no request missing on either side, on at least
-20,000 requests. Known cases do not count against it. Exit code 0 means pass on what was
+20,000 requests. Known cases and allowed differences do not count against it. Exit code 0 means pass on what was
 sampled, and 1 means a difference, a missing request or a stage the Rust side did not produce.
 The sample size is the pass rule's other half: read each block's "requests compared" line.

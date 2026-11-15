@@ -72,3 +72,93 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
   writeRunFile(path, { now: NOW, options: OPTIONS, failed: 3 });
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { now: NOW, options: OPTIONS, failed: 3 });
 });
+
+/**
+ * A made-up run. `requests` is a list of { key, ts, rs, births } where `ts` and `rs` are the
+ * payload stage and request stage values for that request, and `births` the number of birth rows.
+ */
+function runOf(requests, { stage = 'payload' } = {}) {
+  const d = temp();
+  const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
+  const lines = (side) =>
+    requests.map((r) => JSON.stringify({ key: r.key, stages: { ...base, [stage]: r[side] } }) + '\n').join('');
+  writeFileSync(join(d, 'ts.ndjson'), lines('ts'));
+  writeFileSync(join(d, 'rs.ndjson'), lines('rs'));
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: Array(r.births ?? 0).fill({}) } }) + '\n').join('');
+  writeFileSync(join(d, 'raw.ndjson'), raw);
+  return d;
+}
+
+const allowedFile = (entries) => {
+  const f = join(temp(), 'allowed-differences.json');
+  writeFileSync(f, JSON.stringify(entries));
+  return f;
+};
+
+const compareWith = (d, allowed) => spawnSync('python3', [program, d, ...(allowed ? ['--allowed', allowed] : [])], { encoding: 'utf8' });
+
+test('a difference listed in the allowed file counts as allowed and the run passes', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { p: 'x' }, rs: { p: 'y' } }]);
+  const r = compareWith(d, allowedFile([{ fault: 'x', stage: 'payload', paths: ['.p'] }]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /allowed x: requests 1, fields 1/);
+  assert.match(r.stdout, /result: pass/);
+});
+
+test('a request that also differs at a path that is not allowed is different', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { p: 'x', q: 1 }, rs: { p: 'y', q: 2 } }]);
+  const r = compareWith(d, allowedFile([{ fault: 'x', stage: 'payload', paths: ['.p'] }]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /allowed x:/);
+  assert.match(r.stdout, /fields different: 2/);
+  assert.match(r.stdout, /differs 1 of 1  \.q /);
+  assert.match(r.stdout, /result: FAIL/);
+});
+
+test('with no allowed file the same difference fails', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { p: 'x' }, rs: { p: 'y' } }]);
+  const r = compareWith(d, null);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /allowed x:/);
+  assert.match(r.stdout, /result: FAIL/);
+});
+
+test('a list index in a differing path matches the generic path in the allowed file', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { l: [{ v: 1 }, { v: 1 }] }, rs: { l: [{ v: 1 }, { v: 2 }] } }]);
+  const r = compareWith(d, allowedFile([{ fault: 'x', stage: 'payload', paths: ['.l[].v'] }]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /allowed x: requests 1, fields 1/);
+});
+
+test('an allowed entry for another stage does not apply', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { p: 'x' }, rs: { p: 'y' } }]);
+  const r = compareWith(d, allowedFile([{ fault: 'x', stage: 'audit', paths: ['.p'] }]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+});
+
+test('an allowed file that is not a list of entries is an error', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { p: 'x' }, rs: { p: 'x' } }]);
+  for (const bad of [{}, [{ fault: 'x' }], [{ fault: 'x', stage: 'payload', paths: 'p' }], [{ fault: 1, stage: 'payload', paths: [] }]]) {
+    const r = compareWith(d, allowedFile(bad));
+    assert.equal(r.status, 2, JSON.stringify(bad) + r.stdout + r.stderr);
+  }
+  assert.equal(compareWith(d, join(temp(), 'missing.json')).status, 2);
+  const f = join(temp(), 'a.json');
+  writeFileSync(f, 'not json');
+  assert.equal(compareWith(d, f).status, 2);
+});
+
+test('the known two-birth-rows case is counted apart and the other request still fails the run', () => {
+  const d = runOf(
+    [
+      { key: 'ZZFIX00001', ts: { DobAge: 1 }, rs: { DobAge: 2 }, births: 2 },
+      { key: 'ZZFIX00002', ts: { DobAge: 1 }, rs: { DobAge: 2 }, births: 1 },
+    ],
+    { stage: 'request' },
+  );
+  const r = compareWith(d, null);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /requests known, two birth rows: 1/);
+  assert.match(r.stdout, /fields different: 1/);
+});
