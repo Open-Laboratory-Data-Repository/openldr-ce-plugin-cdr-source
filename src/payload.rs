@@ -6,7 +6,7 @@
 
 use crate::audit::AuditReport;
 use crate::codebook::Codebook;
-use crate::dates::{days_from_civil, js_date, js_set, long_date, short_datetime, Civil};
+use crate::dates::{civil_of, date_parse, dob_text, js_date, long_date, short_datetime, Civil, DAY_MS};
 use crate::observations::{flatten, js_string, Obs, ObsValue};
 use crate::options::DecodeOptions;
 use crate::request::{Request, TestRun};
@@ -460,110 +460,10 @@ pub fn dob_to_iso(s: Option<&str>) -> Option<String> {
     Some(format!("{yyyy}-{mm}-{dd}"))
 }
 
-const MS_PER_DAY: i128 = 86_400_000;
-
-/// V8's parse of the ECMAScript date time string format, `YYYY[-MM[-DD]][THH:MM[:SS[.sss]]][Z|+HH:MM]`,
-/// as milliseconds. A date alone is UTC and a time with no zone is local, which is UTC here. Like
-/// V8, it refuses month 13 and day 0 but rolls 30 February into March, and takes hour 24 only as
-/// 24:00:00. HONEST NON-PROOF: text outside this format goes to V8's legacy parser, which accepts
-/// much more (`01/01/999 10:00`, `2020-1-01`). This gives none for it.
-fn es_date_ms(s: &str) -> Option<i64> {
-    let c: Vec<char> = s.chars().collect();
-    let num = |from: usize, n: usize| -> Option<i128> { digits(c.get(from..)?, n)?.parse().ok() };
-    let mut i;
-    let year = match c.first() {
-        Some(&sign @ ('+' | '-')) => {
-            let y = num(1, 6)?;
-            i = 7;
-            if sign == '-' {
-                if y == 0 {
-                    return None;
-                }
-                -y
-            } else {
-                y
-            }
-        }
-        _ => {
-            i = 4;
-            num(0, 4)?
-        }
-    };
-    let (mut month, mut day) = (1, 1);
-    if c.get(i) == Some(&'-') {
-        month = num(i + 1, 2)?;
-        i += 3;
-        if c.get(i) == Some(&'-') {
-            day = num(i + 1, 2)?;
-            i += 3;
-        }
-    }
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let (mut hour, mut minute, mut second, mut ms) = (0, 0, 0, 0);
-    if c.get(i) == Some(&'T') {
-        hour = num(i + 1, 2)?;
-        if c.get(i + 3) != Some(&':') {
-            return None;
-        }
-        minute = num(i + 4, 2)?;
-        i += 6;
-        if c.get(i) == Some(&':') {
-            second = num(i + 1, 2)?;
-            i += 3;
-            if c.get(i) == Some(&'.') {
-                let n = c[i + 1..].iter().take_while(|ch| ch.is_ascii_digit()).count();
-                if n == 0 {
-                    return None;
-                }
-                let frac: String = c[i + 1..i + 1 + n.min(3)].iter().collect();
-                ms = format!("{frac:0<3}").parse().ok()?;
-                i += 1 + n;
-            }
-        }
-        if hour > 24 || minute > 59 || second > 59 || (hour == 24 && (minute, second, ms) != (0, 0, 0)) {
-            return None;
-        }
-    }
-    let mut offset_min = 0;
-    match c.get(i) {
-        None => {}
-        Some('Z') => i += 1,
-        Some(&sign @ ('+' | '-')) => {
-            let (h, m) = (num(i + 1, 2)?, num(i + 4, 2)?);
-            if c.get(i + 3) != Some(&':') || h > 23 || m > 59 {
-                return None;
-            }
-            offset_min = if sign == '+' { h * 60 + m } else { -(h * 60 + m) };
-            i += 6;
-        }
-        _ => return None,
-    }
-    if i != c.len() {
-        return None;
-    }
-    let days = days_from_civil(year, month, 1) + day - 1;
-    let t = days * MS_PER_DAY + ((hour * 60 + minute - offset_min) * 60 + second) * 1000 + ms;
-    // A JavaScript time value is at most 8.64e15 ms either side of 1970.
-    if t.abs() > 8_640_000_000_000_000 {
-        return None;
-    }
-    Some(t as i64)
-}
-
-/// The calendar fields of a time value, as the local (here UTC) getters read them.
-fn civil_of(ms: i64) -> Civil {
-    let ms = ms as i128;
-    let days = ms.div_euclid(MS_PER_DAY) as i64;
-    let secs = (ms.rem_euclid(MS_PER_DAY) / 1000) as i64;
-    js_set(1970, 0, 1 + days, 0, 0, secs)
-}
-
 /// `ageYearsBetween` at `v2-transform.ts:123-132`: calendar years, none when negative or unparseable.
 pub fn age_years_between(birth_iso: &str, ref_iso: &str) -> Option<i64> {
-    let b = civil_of(es_date_ms(birth_iso)?);
-    let r = civil_of(es_date_ms(ref_iso)?);
+    let b = civil_of(date_parse(birth_iso)?);
+    let r = civil_of(date_parse(ref_iso)?);
     let mut years = r.year - b.year;
     let month_delta = r.month0 - b.month0;
     if month_delta < 0 || (month_delta == 0 && r.day < b.day) {
@@ -574,32 +474,9 @@ pub fn age_years_between(birth_iso: &str, ref_iso: &str) -> Option<i64> {
 
 /// `ageDaysBetween` at `v2-transform.ts:134-140`: whole days, none when negative or unparseable.
 pub fn age_days_between(birth_iso: &str, ref_iso: &str) -> Option<i64> {
-    let b = es_date_ms(birth_iso)? as i128;
-    let r = es_date_ms(ref_iso)? as i128;
-    (r >= b).then(|| ((r - b) / MS_PER_DAY) as i64)
-}
-
-/// The text `nz(s.DobAge)` sees. A birth row's date is a JavaScript `Date` in the toolchain, which
-/// the decoded request writes as `YYYY-MM-DDTHH:MM:SS.sssZ`; `String(date)` prints it as
-/// `Mon Jun 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)`. Registration text stays as it
-/// is. The same rule as `dob_text` in `src/audit.rs`, which this task may not change.
-fn dob_age_text(raw: &str) -> String {
-    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let b = raw.as_bytes();
-    let date_shaped = b.len() == 24 && b[23] == b'Z' && b[10] == b'T' && b[19] == b'.';
-    let Some(ms) = date_shaped.then(|| es_date_ms(raw)).flatten() else { return raw.to_string() };
-    let c = civil_of(ms);
-    let weekday = WEEKDAYS[((ms as i128).div_euclid(MS_PER_DAY) + 4).rem_euclid(7) as usize];
-    let year = if c.year < 0 { format!("-{:04}", -c.year) } else { format!("{:04}", c.year) };
-    format!(
-        "{weekday} {} {:02} {year} {:02}:{:02}:{:02} GMT+0000 (Coordinated Universal Time)",
-        MONTHS[c.month0 as usize],
-        c.day,
-        c.hour,
-        c.minute,
-        c.second
-    )
+    let b = date_parse(birth_iso)? as i128;
+    let r = date_parse(ref_iso)? as i128;
+    (r >= b).then(|| ((r - b) / DAY_MS as i128) as i64)
 }
 
 // ---- documentation ----
@@ -819,7 +696,7 @@ pub fn patient(req: &Request, ctx: &PayloadCtx, first_request: Option<&Value>) -
         .or_else(|| from_first("taken_datetime"))
         .or_else(|| disa_to_iso(req.received_in_lab.as_deref()))
         .or_else(|| disa_to_iso(req.registered.as_deref()));
-    let dob_age = req.dob_age.as_deref().map(dob_age_text);
+    let dob_age = req.dob_age.as_deref().map(dob_text);
     let dob = dob_to_iso(dob_age.as_deref());
 
     let mut data = Map::new();
@@ -1286,6 +1163,28 @@ mod tests {
         // Hour 24 is the next midnight; hour 25 is refused.
         assert_eq!(age_days_between("2020-01-01", "2020-01-01T24:00:00"), Some(1));
         assert_eq!(age_days_between("2020-01-01", "2020-01-01T25:00:00"), None);
+    }
+
+    #[test]
+    fn a_reference_date_with_a_year_that_is_not_four_digits_gives_an_age() {
+        // `new Date(refIso)` and `Date.parse` in Node 24 with TZ=UTC.
+        let cases = [
+            ("2000-03-01", "01/01/20190", 18_189, 6_643_702),
+            ("2000-03-01", "12/31/10000 23:59", 8_000, 2_922_245),
+            ("2000-03-01", "03/12/65556 15:15", 63_556, 23_213_363),
+            ("2020-01-01", "01/01/20190 08:15", 18_170, 6_636_457),
+        ];
+        for (birth, reference, years, days) in cases {
+            assert_eq!(age_years_between(birth, reference), Some(years), "{reference}");
+            assert_eq!(age_days_between(birth, reference), Some(days), "{reference}");
+        }
+    }
+
+    #[test]
+    fn a_date_and_time_with_a_space_or_a_lower_case_t_gives_an_age() {
+        // Shapes the audit's reader read and this one did not. V8 reads both.
+        assert_eq!(age_days_between("2019-03-03", "2019-03-04 07:00"), Some(1));
+        assert_eq!(age_days_between("2019-03-03", "2019-03-04t07:00"), Some(1));
     }
 
     // ---- documentation ----

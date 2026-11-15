@@ -10,6 +10,7 @@ use crate::audit_vocab::{
     is_valid_microscopy_count, kinds_compatible, list_control_chars,
 };
 use crate::codebook::Codebook;
+use crate::dates::{date_parse, dob_text, fixed_digits, time_value, DAY_MS};
 use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
 use crate::request::{js_number, Request};
 use crate::text::js_trim;
@@ -430,15 +431,13 @@ fn result_formats(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
     out
 }
 
-const ONE_DAY_MS: i64 = 86_400_000;
-
 /// `detectPatientAnomalies` at `detector.ts:210-272`: rules 16, 17 and 18.
 fn patient(input: &Inputs) -> Vec<Anomaly> {
     let mut out = Vec::new();
     let dob = input.dob_raw.as_deref();
     if let Some(dob_ms) = parse_disa_date(dob) {
         let shown = dob.unwrap_or_default();
-        if dob_ms.saturating_sub(input.now_ms) > ONE_DAY_MS {
+        if dob_ms.saturating_sub(input.now_ms) > DAY_MS {
             out.push(anomaly(
                 "dob_future_dated",
                 Severity::Error,
@@ -448,7 +447,7 @@ fn patient(input: &Inputs) -> Vec<Anomaly> {
         }
         let events = [&input.taken_at_raw, &input.collected_at_raw, &input.received_at_raw];
         if let Some(earliest) = events.iter().filter_map(|e| parse_disa_date(e.as_deref())).min() {
-            if dob_ms.saturating_sub(earliest) > ONE_DAY_MS {
+            if dob_ms.saturating_sub(earliest) > DAY_MS {
                 out.push(anomaly(
                     "dob_after_specimen_date",
                     Severity::Error,
@@ -492,36 +491,11 @@ fn detect(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
 
 // ---- dates ----
 
-/// Days from 1970-01-01 to a civil date. `m` is 1 to 12.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// `MakeDate(MakeDay(y, m0, d), MakeTime(h, mi, s, ms))`: every field may roll over.
-fn make_date(y: i64, m0: i64, d: i64, h: i64, mi: i64, s: i64, ms: i64) -> i64 {
-    let days = days_from_civil(y + m0.div_euclid(12), m0.rem_euclid(12) + 1, 1) + d - 1;
-    days * ONE_DAY_MS + h * 3_600_000 + mi * 60_000 + s * 1000 + ms
-}
-
-/// Fixed-width ASCII digits at `at`.
-fn digits(b: &[u8], at: usize, n: usize) -> Option<i64> {
-    let part = b.get(at..at.checked_add(n)?)?;
-    if !part.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    part.iter().try_fold(0i64, |v, c| v.checked_mul(10)?.checked_add((c - b'0') as i64))
-}
-
 /// `^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$`, read through `Date.UTC`,
 /// which also turns years 0 to 99 into 1900 to 1999.
 fn disa_date(t: &str) -> Option<i64> {
     let b = t.as_bytes();
-    let (mm, dd, yyyy) = (digits(b, 0, 2)?, digits(b, 3, 2)?, digits(b, 6, 4)?);
+    let (mm, dd, yyyy) = (fixed_digits(b, 0, 2)?, fixed_digits(b, 3, 2)?, fixed_digits(b, 6, 4)?);
     if b.get(2) != Some(&b'/') || b.get(5) != Some(&b'/') {
         return None;
     }
@@ -536,123 +510,17 @@ fn disa_date(t: &str) -> Option<i64> {
         if !(tb.len() == 5 || tb.len() == 8) || tb[2] != b':' || (tb.len() == 8 && tb[5] != b':') {
             return None;
         }
-        h = digits(tb, 0, 2)?;
-        mi = digits(tb, 3, 2)?;
+        h = fixed_digits(tb, 0, 2)?;
+        mi = fixed_digits(tb, 3, 2)?;
         if tb.len() == 8 {
-            s = digits(tb, 6, 2)?;
+            s = fixed_digits(tb, 6, 2)?;
         }
     }
     let year = if (0..=99).contains(&yyyy) { 1900 + yyyy } else { yyyy };
-    Some(make_date(year, mm - 1, dd, h, mi, s, 0))
+    time_value(year, mm - 1, dd, h, mi, s, 0)
 }
 
-/// The part of `Date.parse` the decoded request can reach: `YYYY-MM-DD`, optionally followed by
-/// `T`, `t` or a space and `HH:MM`, `:SS`, a fraction and `Z`, read as UTC; and the
-/// `Date.prototype.toString` text of a UTC date. V8 rolls a day up to 31 over the month's end.
-/// Anything else is not a date here, though V8's fallback parser reads more.
-fn date_parse(t: &str) -> Option<i64> {
-    let b = t.as_bytes();
-    if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' {
-        let (y, m, d) = (digits(b, 0, 4)?, digits(b, 5, 2)?, digits(b, 8, 2)?);
-        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-            return None;
-        }
-        if b.len() == 10 {
-            return Some(make_date(y, m - 1, d, 0, 0, 0, 0));
-        }
-        if !matches!(b[10], b'T' | b't' | b' ') {
-            return None;
-        }
-        let mut rest = &b[11..];
-        if let Some(r) = rest.strip_suffix(b"Z").or_else(|| rest.strip_suffix(b"z")) {
-            rest = r;
-        }
-        let (h, mi) = (digits(rest, 0, 2)?, digits(rest, 3, 2)?);
-        if rest.get(2) != Some(&b':') {
-            return None;
-        }
-        let (mut s, mut ms) = (0, 0);
-        let mut i = 5;
-        if rest.len() > 5 {
-            if rest[5] != b':' {
-                return None;
-            }
-            s = digits(rest, 6, 2)?;
-            i = 8;
-            if rest.len() > 8 {
-                let frac = &rest[9..];
-                if rest[8] != b'.' || frac.is_empty() || !frac.iter().all(u8::is_ascii_digit) {
-                    return None;
-                }
-                ms = frac.iter().take(3).enumerate().map(|(k, c)| (c - b'0') as i64 * [100, 10, 1][k]).sum();
-                i = rest.len();
-            }
-        }
-        if i != rest.len() || mi > 59 || s > 59 || h > 24 || (h == 24 && (mi, s, ms) != (0, 0, 0)) {
-            return None;
-        }
-        return Some(make_date(y, m - 1, d, h, mi, s, ms));
-    }
-    date_string_parse(t)
-}
-
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DATE_STRING_ZONE: &str = " GMT+0000 (Coordinated Universal Time)";
-
-/// The text `date_string` writes, read back: `Www Mmm DD YYYY HH:MM:SS GMT+0000 (...)`.
-fn date_string_parse(t: &str) -> Option<i64> {
-    let body = t.strip_suffix(DATE_STRING_ZONE)?;
-    let mut parts = body.split(' ');
-    let (wd, mon, day, year, time) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || !WEEKDAYS.contains(&wd) || day.len() != 2 || time.len() != 8 {
-        return None;
-    }
-    let m0 = MONTHS.iter().position(|m| *m == mon)? as i64;
-    let d = digits(day.as_bytes(), 0, 2)?;
-    let (neg, y) = match year.strip_prefix('-') {
-        Some(y) => (true, y),
-        None => (false, year),
-    };
-    // JavaScript dates reach year 275760, six digits.
-    if !(4..=6).contains(&y.len()) {
-        return None;
-    }
-    let y = digits(y.as_bytes(), 0, y.len())?;
-    let tb = time.as_bytes();
-    if tb[2] != b':' || tb[5] != b':' {
-        return None;
-    }
-    let (h, mi, s) = (digits(tb, 0, 2)?, digits(tb, 3, 2)?, digits(tb, 6, 2)?);
-    Some(make_date(if neg { -y } else { y }, m0, d, h, mi, s, 0))
-}
-
-/// `String(date)` for a UTC date: `Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)`.
-fn date_string(ms: i64) -> String {
-    let days = ms.div_euclid(ONE_DAY_MS);
-    let secs = ms.rem_euclid(ONE_DAY_MS) / 1000;
-    // Civil from days, the inverse of `days_from_civil`.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    let weekday = WEEKDAYS[(days + 4).rem_euclid(7) as usize];
-    let year = if y < 0 { format!("-{:04}", -y) } else { format!("{y:04}") };
-    format!(
-        "{weekday} {} {d:02} {year} {:02}:{:02}:{:02}{DATE_STRING_ZONE}",
-        MONTHS[(m - 1) as usize],
-        secs / 3600,
-        (secs / 60) % 60,
-        secs % 60
-    )
-}
-
-/// `parseDisaDate` at `detector.ts:187-206`.
+/// `parseDisaDate` at `detector.ts:187-206`: the four-digit pattern first, then `Date.parse`.
 fn parse_disa_date(raw: Option<&str>) -> Option<i64> {
     let t = js_trim(raw?);
     if t.is_empty() {
@@ -664,18 +532,6 @@ fn parse_disa_date(raw: Option<&str>) -> Option<i64> {
         }
     }
     date_parse(t)
-}
-
-/// The text the toolchain audits for `DobAge`. A birth row's date is a JavaScript `Date` there,
-/// which the decoded request writes as `YYYY-MM-DDTHH:MM:SS.sssZ`. `nullIfEmpty` turns it into
-/// `String(date)`, which drops the milliseconds. A registration value is text and stays as it is.
-fn dob_text(raw: &str) -> String {
-    let b = raw.as_bytes();
-    let date_shaped = b.len() == 24 && b[23] == b'Z' && b[10] == b'T' && b[19] == b'.';
-    match date_shaped.then(|| date_parse(raw)).flatten() {
-        Some(ms) => date_string(ms),
-        None => raw.to_string(),
-    }
 }
 
 /// `nullIfEmpty` at `detector.ts:550-557`.
@@ -1293,9 +1149,64 @@ mod tests {
         assert_eq!(parse_disa_date(Some("03/00/2019")), Some(1_551_312_000_000));
         // Date.UTC reads years 0 to 99 as 1900 to 1999.
         assert_eq!(parse_disa_date(Some("01/01/0050")), Some(-631_152_000_000));
-        for bad in [None, Some(""), Some("  "), Some("3/4/2019"), Some("03/04/19"), Some("03/04/2019 7:00"), Some("03/04/2019T07:00")] {
+        for bad in [None, Some(""), Some("  "), Some("03/04/2019T07:00")] {
             assert_eq!(parse_disa_date(bad), None, "{bad:?}");
         }
+        // Outside the four-digit pattern, V8's own parser reads these. Values from Node, TZ=UTC.
+        assert_eq!(parse_disa_date(Some("03/04/19")), Some(1_551_657_600_000));
+        assert_eq!(parse_disa_date(Some("3/4/2019")), Some(1_551_657_600_000));
+        assert_eq!(parse_disa_date(Some("03/04/2019 7:00")), Some(1_551_682_800_000));
+    }
+
+    #[test]
+    fn a_year_that_is_not_four_digits_reads_as_v8_reads_it() {
+        // `Date.parse` in Node 24 with TZ=UTC. NaN is none.
+        let cases: [(&str, Option<i64>); 16] = [
+            ("01/01/500", Some(-46_388_678_400_000)),
+            ("01/01/219 10:30", Some(-55_256_218_200_000)),
+            ("01/01/20190", Some(574_967_721_600_000)),
+            ("01/01/20190 08:15", Some(574_967_751_300_000)),
+            ("12/31/10000 23:59", Some(253_433_923_140_000)),
+            ("01/01/65535 00:00", Some(2_005_917_609_600_000)),
+            ("11/10/65556 15:15", Some(2_006_607_482_100_000)),
+            ("01/01/100", Some(-59_011_459_200_000)),
+            ("01/01/50", Some(-631_152_000_000)),
+            ("06/15/49", Some(2_507_328_000_000)),
+            ("06/15/5", Some(1_118_793_600_000)),
+            ("02/31/20190", Some(574_972_992_000_000)),
+            ("06/15/275760", Some(8_639_992_224_000_000)),
+            ("12/15/275760", None),
+            ("06/15/999999", None),
+            ("01/01/-5", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(parse_disa_date(Some(text)), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_birth_date_with_a_long_or_short_year_is_audited_as_the_toolchain_audits_it() {
+        let mut i = clean();
+        i.dob_raw = Some("06/15/20160".into());
+        i.collected_at_raw = Some("06/15/20190 10:30".into());
+        i.received_at_raw = Some("01/05/2019 09:00".into());
+        assert_eq!(classes(&run(&i)), vec!["dob_future_dated", "dob_after_specimen_date"]);
+
+        let mut i = clean();
+        i.dob_raw = Some("11/10/65556".into());
+        i.collected_at_raw = Some("11/10/65556 15:15".into());
+        assert_eq!(classes(&run(&i)), vec!["dob_future_dated"]);
+
+        let mut i = clean();
+        i.dob_raw = Some(dob_text("1990-05-05T00:00:00.000Z"));
+        i.collected_at_raw = Some("06/15/219 10:30".into());
+        assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date"]);
+
+        let mut i = clean();
+        i.dob_raw = Some("05/05/1990".into());
+        i.collected_at_raw = Some("06/15/2019 10:30".into());
+        i.received_at_raw = Some("06/16/219 08:00".into());
+        assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date"]);
     }
 
     #[test]
@@ -1312,6 +1223,10 @@ mod tests {
             parse_disa_date(Some("Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)")),
             Some(1_801_440_000_000)
         );
+        // Shapes the payload's reader read and this one did not. V8 reads all three.
+        assert_eq!(parse_disa_date(Some("2019")), Some(1_546_300_800_000));
+        assert_eq!(parse_disa_date(Some("2019-03")), Some(1_551_398_400_000));
+        assert_eq!(parse_disa_date(Some("2019-03-04T07:00:00+03:00")), Some(1_551_672_000_000));
         for bad in ["2020-02-32", "2020-00-10", "2020-13-01", "2019-03-04T24:00:01", "2019-03-04T23:60:00", "2019-03-04T07:00:00.", "x"] {
             assert_eq!(parse_disa_date(Some(bad)), None, "{bad}");
         }
