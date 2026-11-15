@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Compares the toolchain's requests with the Rust decode, field by field.
+"""Compares the toolchain's stages with the Rust stages, request by request, field by field.
 
     python3 compare.py <dir>
 
-Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key. Prints counts, field paths and value
-types. Never a value and never a key. Exit code 0 when every request is identical or a known
-case, 1 otherwise.
+Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key. Each line holds a `stages` object with
+one value per stage. Each stage is compared apart and gets its own block of counts. Prints
+counts, field paths and value types. Never a value and never a key. Exit code 0 when every
+stage of every request is identical or a known case, 1 otherwise. A stage that no Rust line
+carries is reported as not produced by the Rust side, and fails the run.
 """
 import collections
 import json
 import re
 import sys
+
+STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
 
 
 def load(path):
@@ -61,10 +65,11 @@ def birth_counts(path):
     return out
 
 
-# Known case. The toolchain reads the two birth rows of a request in no fixed order, so its own
-# answer for `.DobAge` changes between runs. A request whose only difference is this field, and
-# which has two or more rows in `births`, is counted apart. Any other field, or a request with
-# fewer birth rows, still counts as a difference.
+# Known case, in the request stage only. The toolchain reads the two birth rows of a request in
+# no fixed order, so its own answer for `.DobAge` changes between runs. A request whose only
+# difference is this field, and which has two or more rows in `births`, is counted apart. Any
+# other field, or a request with fewer birth rows, still counts as a difference.
+KNOWN_STAGE = 'request'
 KNOWN_PATH = '.DobAge'
 
 
@@ -108,33 +113,43 @@ def generic(path):
     return re.sub(r'\[\d+\]', '[]', path)
 
 
-def main():
-    if len(sys.argv) != 2:
-        print('usage: compare.py <dir>', file=sys.stderr)
-        return 2
-    d = sys.argv[1]
-    ts, ts_unreadable, _ = load(d + '/ts.ndjson')
-    rs, rs_unreadable, rs_errors = load(d + '/rs.ndjson')
-    births = birth_counts(d + '/raw.ndjson')
+def stages_of(line):
+    s = line.get('stages')
+    return s if isinstance(s, dict) else {}
+
+
+def compare_stage(stage, ts, rs, births):
+    """Prints one stage's block. Returns True when the stage is clean."""
+    print(f'== stage {stage} ==')
+    if not any(stage in stages_of(line) for line in rs.values()):
+        print(f'{stage}: not produced by the Rust side')
+        return False
 
     identical_fields = collections.Counter()
     different_fields = collections.Counter()
     kinds = collections.defaultdict(collections.Counter)
     compared = identical = known = known_fields = 0
-    missing_in_rust = rust_errors = 0
+    missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
 
     for key, line in ts.items():
+        if stage not in stages_of(line):
+            missing_in_ts += 1
+            continue
         other = rs.get(key)
-        if other is None or 'request' not in other:
+        if other is None or 'error' in other:
             missing_in_rust += 1
             if other is not None:
                 rust_errors += 1
             continue
+        if stage not in stages_of(other):
+            # The Rust line has other stages but not this one: the request differs.
+            not_in_rust_line += 1
+            continue
         compared += 1
-        a = flatten(line.get('request'), '', {})
-        b = flatten(other['request'], '', {})
+        a = flatten(stages_of(line)[stage], '', {})
+        b = flatten(stages_of(other)[stage], '', {})
         differing = [p for p in set(a) | set(b) if not (p in a and p in b and same(a[p], b[p]))]
-        if differing == [KNOWN_PATH] and births.get(key, 0) >= 2:
+        if stage == KNOWN_STAGE and differing == [KNOWN_PATH] and births.get(key, 0) >= 2:
             known += 1
             known_fields += 1
             identical_fields.update(generic(p) for p in set(a) | set(b) if p != KNOWN_PATH)
@@ -149,34 +164,52 @@ def main():
         if not differing:
             identical += 1
 
-    missing_in_ts = sum(1 for k in rs if k not in ts)
+    missing_in_ts += sum(1 for k, line in rs.items() if k not in ts and stage in stages_of(line))
     n_ident = sum(identical_fields.values())
     n_diff = sum(different_fields.values())
     print(f'requests compared: {compared}')
     print(f'requests identical: {identical}')
-    print(f'requests known, two birth rows: {known}')
+    if stage == KNOWN_STAGE:
+        print(f'requests known, two birth rows: {known}')
     print(f'requests missing in the Rust output: {missing_in_rust} (of which Rust errors: {rust_errors})')
+    print(f'requests whose Rust line lacks this stage: {not_in_rust_line}')
     print(f'requests missing in the toolchain output: {missing_in_ts}')
-    print(f'rs.ndjson error or bad-line entries: {rs_errors}')
-    print(f'lines that could not be read: ts.ndjson {ts_unreadable}, rs.ndjson {rs_unreadable}')
     if compared == 0:
         print('NOTHING WAS COMPARED: no request is in both files, so this is not a pass')
     print(f'fields compared: {n_ident + n_diff + known_fields}')
     print(f'fields identical: {n_ident}')
-    print(f'fields known, two birth rows: {known_fields}')
+    if stage == KNOWN_STAGE:
+        print(f'fields known, two birth rows: {known_fields}')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
-    clean = (
+    return (
         compared > 0
         and identical + known == compared
         and not missing_in_rust
+        and not not_in_rust_line
         and not missing_in_ts
-        and not ts_unreadable
-        and not rs_unreadable
-        and not rs_errors
     )
+
+
+def main():
+    if len(sys.argv) != 2:
+        print('usage: compare.py <dir>', file=sys.stderr)
+        return 2
+    d = sys.argv[1]
+    ts, ts_unreadable, _ = load(d + '/ts.ndjson')
+    rs, rs_unreadable, rs_errors = load(d + '/rs.ndjson')
+    births = birth_counts(d + '/raw.ndjson')
+
+    print(f'requests in the toolchain output: {len(ts)}')
+    print(f'requests in the Rust output: {len(rs)}')
+    print(f'rs.ndjson error or bad-line entries: {rs_errors}')
+    print(f'lines that could not be read: ts.ndjson {ts_unreadable}, rs.ndjson {rs_unreadable}')
+    clean = not ts_unreadable and not rs_unreadable and not rs_errors
+    for stage in STAGES:
+        clean = compare_stage(stage, ts, rs, births) and clean
+    print('result: ' + ('pass' if clean else 'FAIL'))
     return 0 if clean else 1
 
 

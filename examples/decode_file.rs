@@ -1,9 +1,10 @@
 //! Decodes the dumped requests of the real-data check.
 //!
 //! Usage: `cargo run --release --example decode_file <dir>`. It reads `<dir>/dict.json` and
-//! `<dir>/raw.ndjson`, and writes `<dir>/rs.ndjson`: one `{ "key", "request" }` per line, or
-//! `{ "key", "error" }` when the decode gives an error. It prints counts and the time taken,
-//! never a row value.
+//! `<dir>/raw.ndjson`, and writes `<dir>/rs.ndjson`: one `{ "key", "stages": { "request" } }`
+//! per line, or `{ "key", "error" }` when the decode gives an error. Only the request stage is
+//! built so far; compare.py reports the other stages as not produced. It prints counts and the
+//! time taken, never a row value.
 
 use cdr_source::dict::Dictionaries;
 use cdr_source::request::{decode_request, PageRows};
@@ -68,7 +69,7 @@ fn line_entry(line: &str, dict: &Dictionaries) -> Value {
         _ => return json!({ "key": key, "error": "BAD_LINE" }),
     };
     match decode_request(&key, &PageRows::new(rows), dict) {
-        Ok(r) => json!({ "key": key, "request": r.to_toolchain_json() }),
+        Ok(r) => json!({ "key": key, "stages": { "request": r.to_toolchain_json() } }),
         Err(code) => json!({ "key": key, "error": code }),
     }
 }

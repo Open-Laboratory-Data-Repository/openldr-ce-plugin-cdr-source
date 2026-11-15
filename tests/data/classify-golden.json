@@ -1,0 +1,2638 @@
+[
+ {
+  "description": "Microbiology Organisms",
+  "category": "bacteria"
+ },
+ {
+  "description": "@2x1 @2x2",
+  "category": "bacteria"
+ },
+ {
+  "description": "Absidia species",
+  "category": "fungus"
+ },
+ {
+  "description": "Achromobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter anitratus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter baumanii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter calcoaceticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acidaminococcus fermentans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter haemolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter junii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter lwoffii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acinetobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Acremonium species",
+  "category": "fungus"
+ },
+ {
+  "description": "Actinobacillus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Actinomyces species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Actinomyces israelii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Actinomadura madurae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Actinomyces naeslundii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Actinomyces odontolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Actinomadura pelletieri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aeromonas caviae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aeromonas hydrophila",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aeromonas liquefaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aerococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aeromonas species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aeromonas salmonicida",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aeromonas sobria",
+  "category": "bacteria"
+ },
+ {
+  "description": "Agrobacterium radiobacter",
+  "category": "bacteria"
+ },
+ {
+  "description": "Agrobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "a-Haemolytic streptococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alcaligenes species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alcaligenes bronchoseptica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alcaligenes dispar",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alcaligenes faecalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alcaligenes odorans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alcaligenes xylosoxidans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Alternaria species",
+  "category": "fungus"
+ },
+ {
+  "description": "Anaerobic Diphtheroid",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic gram @-ve bacillus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic gram negative coccus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic gram @+ve bacillus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic gram positive coccus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aerobic organisms not isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic organisms @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic organisms @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic organisms isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "Arachnia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Arizona",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aspergillus clavatus",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus species",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus flavus",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus fumigatus",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus glaucus",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus nidulans",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus niger",
+  "category": "fungus"
+ },
+ {
+  "description": "Aspergillus terreus",
+  "category": "fungus"
+ },
+ {
+  "description": "Aureobasidium pullulans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus alvei",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus anthracis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides asaccharolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus badis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides bivius",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus brevis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus cereus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus coagulans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus circulans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides corrodens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides disiens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides distasonis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides fragilis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides intermedius",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus lentis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides melaninogenicus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides oralis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides ovatus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides ruminocola",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus sahaericus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides splanchnius",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacillus subtilis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides thetaiotaomicron",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides ureolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bacteroides vulgatus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Basidiobolus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Aerobic culture - Negative",
+  "category": "none"
+ },
+ {
+  "description": "Aerobic culture - positive",
+  "category": "bacteria"
+ },
+ {
+  "description": "Anaerobic cult - negative",
+  "category": "none"
+ },
+ {
+  "description": "Anaerobic cult - positive",
+  "category": "bacteria"
+ },
+ {
+  "description": "@staep and @bacil may reflect",
+  "category": "bacteria"
+ },
+ {
+  "description": "@bcc1 @bcc2 @bcc3 @bcc4",
+  "category": "bacteria"
+ },
+ {
+  "description": "Beauveria bassiana",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-Strep not group A,B or D",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-haemolytic Streptococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "@strpy @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-haemolytic Strept Group A",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-haemolytic Strep. group B",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-haemolytic Strep Group C",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-haemolytic Strep Group F",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-haemolytic Strep Group G",
+  "category": "bacteria"
+ },
+ {
+  "description": "á-Haemolytic Strep NOT Group A",
+  "category": "bacteria"
+ },
+ {
+  "description": "Group D non enterococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bifidobacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bipolaris species",
+  "category": "fungus"
+ },
+ {
+  "description": "á-Lactamase Negative",
+  "category": "none"
+ },
+ {
+  "description": "á-Lactamase positive",
+  "category": "bacteria"
+ },
+ {
+  "description": "Blastomyces dermatitidis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bordetella bronchoseptica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bordetella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bordatella parapertussis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Bordetella pertussis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Branhamella catarrhalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Branhamella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Brevibacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Brucella abortus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Brucella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Brucella melitensis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter coli",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter fetus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter hyointestinalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter intestinalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter jejuni",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter laridis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Campylobacter upsaliensis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Candida albicans",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida species",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida famata",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida glabrata",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida guilliermondi",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida humicola",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida inconspicua",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida kefyr",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida krusei",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida lipolytica",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida lusitaniae",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida parapsilosis",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida pseudotropicalis",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida sphaerica",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida stellatoidea",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida tropicalis",
+  "category": "fungus"
+ },
+ {
+  "description": "Candida zeylanoides",
+  "category": "fungus"
+ },
+ {
+  "description": "Capnocytophaga species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cardiobacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cardiobacterium hominis",
+  "category": "bacteria"
+ },
+ {
+  "description": "@cordi @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Chaetomium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cholera was not isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "Chryseomonas luteola",
+  "category": "bacteria"
+ },
+ {
+  "description": "Chromobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Chromobacterium violaceum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Chrysosporium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Citrobacter diversus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Citrobacter freundii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Citrobacter koserii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Citrobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cladosporium carrionii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cladosporium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium bifermentans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium butyricum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium carnis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium difficile",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium innocuum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium oedamatiens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium paraperfringens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium perfringens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium putrefaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium ramosum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium septicum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium sordellii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium sporogenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium subterminale",
+  "category": "bacteria"
+ },
+ {
+  "description": "Clostridium tetani",
+  "category": "bacteria"
+ },
+ {
+  "description": "Coagulase Neg Staphylococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Coccidioides immitis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Coliform",
+  "category": "bacteria"
+ },
+ {
+  "description": "Comomonas testosteroni",
+  "category": "bacteria"
+ },
+ {
+  "description": "Contaminating fungi only",
+  "category": "fungus"
+ },
+ {
+  "description": "Conidiobolus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium Grp ANF",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium aquaticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium bovis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium diphtheriae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium Grp 2",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium haemolyticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium hoffmanii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium JK",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium minutissimum",
+  "category": "bacteria"
+ },
+ {
+  "description": "@cor pseudodiphtheriticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "@cor pseudotuberculosis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium pyogenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium striatum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium ulcerans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium xerosis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Coryneform bacteria",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Corynebacterium zeylanoides",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cryptococcus albidis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cryptococcus laurentii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cryptococcus neoformans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Cryptococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Curvularia species",
+  "category": "fungus"
+ },
+ {
+  "description": "Organisms isolated of doubtful",
+  "category": "bacteria"
+ },
+ {
+  "description": "significance",
+  "category": "bacteria"
+ },
+ {
+  "description": "@dbt1 @dbt2 @dbt3",
+  "category": "bacteria"
+ },
+ {
+  "description": "Organisms were isolated which",
+  "category": "bacteria"
+ },
+ {
+  "description": "are of doubtful significance.",
+  "category": "bacteria"
+ },
+ {
+  "description": "@pr if clinically indicated.",
+  "category": "bacteria"
+ },
+ {
+  "description": "@cordi @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@cordi @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Diphtheroids",
+  "category": "bacteria"
+ },
+ {
+  "description": "@d1 @d2",
+  "category": "bacteria"
+ },
+ {
+  "description": "Drechslera species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Echinococcus granulosus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Echinococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Edwardsiella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Edwardsiella tarda",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enteropathogenic E coli",
+  "category": "bacteria"
+ },
+ {
+  "description": "@EEC @NISOL",
+  "category": "bacteria"
+ },
+ {
+  "description": "@eec (Pool A)",
+  "category": "bacteria"
+ },
+ {
+  "description": "@eec (Pool B)",
+  "category": "bacteria"
+ },
+ {
+  "description": "@eec (Pool C)",
+  "category": "bacteria"
+ },
+ {
+  "description": "E.coli 0157:H7",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterohaemorrhagic @escco",
+  "category": "bacteria"
+ },
+ {
+  "description": "Eikonella corrodens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Eikenella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "el tor",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter aerogenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter agglomerans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter amnigenus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterococcus bovis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter cloacae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterococcus faecalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterococcus faecium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter gergoviae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter intermedium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter sakazakii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Enterobacter taylorae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Epicoccum species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Epidermophyton floccosum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Erwinia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Erysipelothrix species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Escherichia adecarboxylata",
+  "category": "bacteria"
+ },
+ {
+  "description": "Escherichia coli",
+  "category": "bacteria"
+ },
+ {
+  "description": "Escherichia coli 0H157:H7",
+  "category": "bacteria"
+ },
+ {
+  "description": "Escherichia hermanii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Escherichia plymithica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Escherichia vulneris",
+  "category": "bacteria"
+ },
+ {
+  "description": "Eubacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Eubacterium lentum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Eubacterium limosum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Exophiala jeanselmei",
+  "category": "fungus"
+ },
+ {
+  "description": "Exophiala species",
+  "category": "fungus"
+ },
+ {
+  "description": "Flavobacterium breve",
+  "category": "bacteria"
+ },
+ {
+  "description": "Flavobacterium indologenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Flavobacterium meningosepticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Flavimonas oryzihabitans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Flavobacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fonseca pedrosi",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fonseca species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fungal elements",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fusarium species",
+  "category": "fungus"
+ },
+ {
+  "description": "Fusobacterium mortiferum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fusobacterium necroforum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fusobacterium nucleatum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fusobacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Fusobacterium varium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gaffkya anaerobius",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gardnerella vaginalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "@neigo @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@neigo @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gemella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Geotrichum candidum",
+  "category": "fungus"
+ },
+ {
+  "description": "Geotrichum species",
+  "category": "fungus"
+ },
+ {
+  "description": "Gliocladium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gram negative bacilli",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gram negative cocci",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gram negative diplococci",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gram positive bacilli",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gram positive cocci",
+  "category": "bacteria"
+ },
+ {
+  "description": "Gram positive diplococci",
+  "category": "bacteria"
+ },
+ {
+  "description": "(very scanty growth)",
+  "category": "bacteria"
+ },
+ {
+  "description": "(Light growth)",
+  "category": "bacteria"
+ },
+ {
+  "description": "(moderate growth)",
+  "category": "bacteria"
+ },
+ {
+  "description": "(abundant growth)",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nogrowth after 7days Icubation",
+  "category": "none"
+ },
+ {
+  "description": "Haemophilus aegypticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Haemophilus aphrophilus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Haemophilus ducreyi",
+  "category": "bacteria"
+ },
+ {
+  "description": "Haemophilus haemolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Haemophilus influenzae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Haemophilus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Haemophilus parainfluenzae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Hafnia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Hansenula anomala",
+  "category": "fungus"
+ },
+ {
+  "description": "Helminthosporium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "@helpy @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@helpy @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Helicobacter pylori",
+  "category": "bacteria"
+ },
+ {
+  "description": "Hendersonula toruloida",
+  "category": "bacteria"
+ },
+ {
+  "description": "Histoplasma capsulata",
+  "category": "bacteria"
+ },
+ {
+  "description": "Humicola species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Identification to follow",
+  "category": "bacteria"
+ },
+ {
+  "description": "serotype Inaba",
+  "category": "bacteria"
+ },
+ {
+  "description": "Specimen inadequate. @rep",
+  "category": "bacteria"
+ },
+ {
+  "description": "intracellulare",
+  "category": "bacteria"
+ },
+ {
+  "description": "WAS isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "Kingella denitrificans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Kingella kingae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella Grp 47",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella aerogenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella oxytoca",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella ozaenae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella pneumoniae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Klebsiella rhinoscleromatis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Kluyvera species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Lactobacillus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Specimen leaked in transit",
+  "category": "bacteria"
+ },
+ {
+  "description": "Legionella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Legionella pneumophilia",
+  "category": "bacteria"
+ },
+ {
+  "description": "Leuconostoc species",
+  "category": "bacteria"
+ },
+ {
+  "description": "LFC",
+  "category": "bacteria"
+ },
+ {
+  "description": "Listonella damsela",
+  "category": "bacteria"
+ },
+ {
+  "description": "Listeria monocytogenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Listeria species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Madurella grisea",
+  "category": "fungus"
+ },
+ {
+  "description": "Madurella mycetomatus",
+  "category": "fungus"
+ },
+ {
+  "description": "Malassezia furfur",
+  "category": "fungus"
+ },
+ {
+  "description": "Mixed coliforms",
+  "category": "bacteria"
+ },
+ {
+  "description": "Microsporum audounii",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum canis",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum cookei",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum equinum",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum fulvum",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum gallinae",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum gypseum",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum nanum",
+  "category": "fungus"
+ },
+ {
+  "description": "Microsporum persicolor",
+  "category": "fungus"
+ },
+ {
+  "description": "Micrococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Microaerophilic streptococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "@mix1 @mix2 @dbt3",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mixed bacteria - Repeat",
+  "category": "bacteria"
+ },
+ {
+  "description": "contamination.",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mononuclear Cells",
+  "category": "bacteria"
+ },
+ {
+  "description": "Monilia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella catarrhalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella lacunata",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella liquefaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Morganella morganii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella nonliquefaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella phenylpyruvica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Moraxella urethralis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Methicillin Resistant @STAAU",
+  "category": "bacteria"
+ },
+ {
+  "description": "@mrsa @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@mrsa @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Methicillin Resistant @STAEP",
+  "category": "bacteria"
+ },
+ {
+  "description": "MRSA Isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mucor species",
+  "category": "fungus"
+ },
+ {
+  "description": "@mycav @intr",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium asiaticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium avium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium chelonei",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium flavescens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium gastri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium gordonae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycoplasma hominis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium intracellulare",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium kansasii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium malmoense",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycoplasma species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycoplasma pneumoniae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium scrofulaceum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium shimoidea",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycelia sterilia",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium szulgai",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium tuberculosis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium terrae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium triviale",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium tuberculosis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium ulcerans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Mycobacterium xenopii",
+  "category": "bacteria"
+ },
+ {
+  "description": "No bacterial growth",
+  "category": "none"
+ },
+ {
+  "description": "NBG after 7days Incubation",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria cineria",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria flavescens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria gonorrhoeae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria lactamica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria meningitidis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria mucosa",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria pharyngis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria sicca",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Neisseria subflava",
+  "category": "bacteria"
+ },
+ {
+  "description": "Normal flora isolated",
+  "category": "none"
+ },
+ {
+  "description": "No fungal growth",
+  "category": "none"
+ },
+ {
+  "description": "Non fermentative @gnb",
+  "category": "bacteria"
+ },
+ {
+  "description": "No growth",
+  "category": "none"
+ },
+ {
+  "description": "No growth after 48 hours",
+  "category": "none"
+ },
+ {
+  "description": "not group D",
+  "category": "bacteria"
+ },
+ {
+  "description": "Non-haemolytic Streptococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nigrospora species",
+  "category": "bacteria"
+ },
+ {
+  "description": "NOT isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "NLFC",
+  "category": "bacteria"
+ },
+ {
+  "description": "No MRSA Isolated",
+  "category": "none"
+ },
+ {
+  "description": "Nocardia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nocardia asteroides",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nocardia brasiliensis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nocardia caviae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nocardia transvalensis",
+  "category": "bacteria"
+ },
+ {
+  "description": "@npi @nf",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nothing of significance",
+  "category": "bacteria"
+ },
+ {
+  "description": "Notifiable disease",
+  "category": "bacteria"
+ },
+ {
+  "description": "No pathogens isolated",
+  "category": "none"
+ },
+ {
+  "description": "No pathogenic bacteria",
+  "category": "none"
+ },
+ {
+  "description": "No Signf. bact. growth Repeat",
+  "category": "none"
+ },
+ {
+  "description": "No Salmonella or Shigella spec",
+  "category": "none"
+ },
+ {
+  "description": "Oligella urethralis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Paecilomyces species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pasteurella haemolyticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pasteurella multicida",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pasteurella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Penicillium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptostreptococcus anaerobius",
+  "category": "bacteria"
+ },
+ {
+  "description": "@pepst asaccharolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptostreptococcus magnus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptostreptococcus micros",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptococcus niger",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptostreptococcus prevotii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptostreptococcus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peptostreptococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Petriellidium boydii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Phialophora species",
+  "category": "fungus"
+ },
+ {
+  "description": "Phialophora richardsiae",
+  "category": "fungus"
+ },
+ {
+  "description": "Phialophora verrucosa",
+  "category": "fungus"
+ },
+ {
+  "description": "Phoma species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pichia etchellsii",
+  "category": "fungus"
+ },
+ {
+  "description": "Piedraia hortae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Plesiomonas shigelloides",
+  "category": "bacteria"
+ },
+ {
+  "description": "Plesiomonas species",
+  "category": "bacteria"
+ },
+ {
+  "description": "(predominant organism)",
+  "category": "bacteria"
+ },
+ {
+  "description": "Positive",
+  "category": "bacteria"
+ },
+ {
+  "description": "Propionebacterium acne",
+  "category": "bacteria"
+ },
+ {
+  "description": "Providencia alkalifaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Proteus mirabilis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Proteus morganii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Proteus penneri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Propionebacterium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Providencia rettgeri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Providencia stuartii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Proteus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Prototheca species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Providencia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Proteus vulgaris",
+  "category": "bacteria"
+ },
+ {
+  "description": "@pseae @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@pseae @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas aeruginosa",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas alkaligenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas aureofaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudoallescheria boydii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas cepacia",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas chlororaphis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas diminuta",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas fluorescens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas maltophilia",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas mesophilica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas paucimobilis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas putrefaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas picketii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas pseudomallei",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas pseudoalkaligenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas putida",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas putida",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas rubrum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas stutzerii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas versicularis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Pseudomonas xanthochromia",
+  "category": "bacteria"
+ },
+ {
+  "description": "Peri-urethral flora",
+  "category": "bacteria"
+ },
+ {
+  "description": "(pure growth)",
+  "category": "bacteria"
+ },
+ {
+  "description": "Rahnella aquatilis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Resistant to Cloxacillin",
+  "category": "bacteria"
+ },
+ {
+  "description": "Please repeat.",
+  "category": "bacteria"
+ },
+ {
+  "description": "reserve",
+  "category": "bacteria"
+ },
+ {
+  "description": "Rhinocladiella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Rhizomucor species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Rhizopus species",
+  "category": "fungus"
+ },
+ {
+  "description": "Rhodococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Rhodotorula species",
+  "category": "fungus"
+ },
+ {
+  "description": "Rhodococcus equi",
+  "category": "bacteria"
+ },
+ {
+  "description": "Rhodotorula glutinins",
+  "category": "fungus"
+ },
+ {
+  "description": "Rhodotorula pilimanae",
+  "category": "fungus"
+ },
+ {
+  "description": "Rhodotorula rubra",
+  "category": "fungus"
+ },
+ {
+  "description": "Resistant to Metronidazole",
+  "category": "bacteria"
+ },
+ {
+  "description": "Reactive Mononuclear Cells",
+  "category": "bacteria"
+ },
+ {
+  "description": "Resistant to Penicillin",
+  "category": "bacteria"
+ },
+ {
+  "description": "Saccharomyces cerevisiae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Saccharomyces kluverii",
+  "category": "bacteria"
+ },
+ {
+  "description": "@salmo @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella isolated. NOT",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella arizona",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella blockley",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group C1",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group C2",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group C3",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group E1",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group A",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group B",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group D",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella group K",
+  "category": "bacteria"
+ },
+ {
+  "description": "@sal1 @salty",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella paratyphi A",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella typhi-murium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella typhi",
+  "category": "bacteria"
+ },
+ {
+  "description": "Susceptible Cloxacillin",
+  "category": "bacteria"
+ },
+ {
+  "description": "Scopulariopsis brevicaulis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Scopulariopsis species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Scytalidium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Sepedonium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia ficania",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia fonticola",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia liquefaciens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia marcescens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia odorifera",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia plymuthica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Serratia rubideae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella boydii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella dysenteriae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type 1",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type 2",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type 3",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type 4",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type 5",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type 6",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type X",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella flexneri type Y",
+  "category": "bacteria"
+ },
+ {
+  "description": "@shige @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Shigella sonnei",
+  "category": "bacteria"
+ },
+ {
+  "description": "Susceptible to Metronidazole",
+  "category": "bacteria"
+ },
+ {
+  "description": "Susceptible to Penicillin",
+  "category": "bacteria"
+ },
+ {
+  "description": "Sporobolomyces species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Sporothrix schenckii",
+  "category": "fungus"
+ },
+ {
+  "description": "Salmonella and Shigella @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Staphylococcus aureus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Staphylococcus epidermidis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Staphylococcus haemolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Staphylococcus lugdenensis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Staphylococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Staphylococcus saprophyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "@staau @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@staau @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Stemphylium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "@staep @nisol",
+  "category": "bacteria"
+ },
+ {
+  "description": "@staep @isol",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus agalactiae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus anginosis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus bovis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus dysgalactiae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptobacillus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptomyces species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus equisimilis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus faecalis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus faecium",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus Group A",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus Group B",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus Group C",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus Group D",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus Group F",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus Group G",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus milleri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus milleri",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus mitis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus mitior",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus mutans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptomyces species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus pneumoniae",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus pyogenes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus sanguis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus salivarius",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptomyces somaliensis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Streptococcus viridans",
+  "category": "bacteria"
+ },
+ {
+  "description": "(on sub-culture only)",
+  "category": "bacteria"
+ },
+ {
+  "description": "Syncephelastrum species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Report to follow",
+  "category": "bacteria"
+ },
+ {
+  "description": "Torulopsis candida",
+  "category": "fungus"
+ },
+ {
+  "description": "Torulopsis glabrata",
+  "category": "fungus"
+ },
+ {
+  "description": "Torulopsis inconspicua",
+  "category": "fungus"
+ },
+ {
+  "description": "Trichosporan beigelli",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichosporan species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Tricothecium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton cutaneum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton equinum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton mentagrophytes",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichosporan pululans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton rubrum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton schoenleinii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton soudanense",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton tonsurans",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton verrucosum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton violaceum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichoderma viride",
+  "category": "bacteria"
+ },
+ {
+  "description": "Trichophyton yaoundii",
+  "category": "bacteria"
+ },
+ {
+  "description": "Please treat results with",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella isolated-possibly",
+  "category": "bacteria"
+ },
+ {
+  "description": "Salmonella typhi NOT isolated",
+  "category": "bacteria"
+ },
+ {
+  "description": "@typ1 @salty",
+  "category": "bacteria"
+ },
+ {
+  "description": "Ulocladium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Ureaplasma urealyticum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Ustilago species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio cholera 0139",
+  "category": "bacteria"
+ },
+ {
+  "description": "Veillonella alcalescens",
+  "category": "bacteria"
+ },
+ {
+  "description": "Veillonella species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Veillonella parvula",
+  "category": "bacteria"
+ },
+ {
+  "description": "Verticillium species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio aglinolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio cholera",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio cholera 01 Inaba",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio cholera 01 Ogawa",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio metchnikovii",
+  "category": "bacteria"
+ },
+ {
+  "description": "@vibch - non agglutinable",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio parahaemolyticus",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Vibrio cholera 01 Hikojima",
+  "category": "bacteria"
+ },
+ {
+  "description": "Wangiella dermatitidis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Weeksella virosa",
+  "category": "bacteria"
+ },
+ {
+  "description": "Xanthomonas maltophilia",
+  "category": "bacteria"
+ },
+ {
+  "description": "Xylohyphae bantiana",
+  "category": "bacteria"
+ },
+ {
+  "description": "Yersinia enterocolitica",
+  "category": "bacteria"
+ },
+ {
+  "description": "Yersinia pestis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Yersinia pseudotuberculosis",
+  "category": "bacteria"
+ },
+ {
+  "description": "Yersinia species",
+  "category": "bacteria"
+ },
+ {
+  "description": "Yeast not Candida albicans",
+  "category": "fungus"
+ },
+ {
+  "description": "Zygosaccharomyces",
+  "category": "bacteria"
+ },
+ {
+  "description": "",
+  "category": "bacteria"
+ },
+ {
+  "description": "No growth",
+  "category": "none"
+ },
+ {
+  "description": "NOGROWTH after 48h",
+  "category": "none"
+ },
+ {
+  "description": "Normal flora",
+  "category": "none"
+ },
+ {
+  "description": "sterile",
+  "category": "none"
+ },
+ {
+  "description": "Gram negative bacilli",
+  "category": "bacteria"
+ },
+ {
+  "description": "HIV negative",
+  "category": "none"
+ },
+ {
+  "description": "Candida albicans",
+  "category": "fungus"
+ },
+ {
+  "description": "yeast cells",
+  "category": "fungus"
+ },
+ {
+  "description": "Giardia lamblia",
+  "category": "parasite"
+ },
+ {
+  "description": "Plasmodium falciparum",
+  "category": "bacteria"
+ },
+ {
+  "description": "Nocardia",
+  "category": "bacteria"
+ }
+]

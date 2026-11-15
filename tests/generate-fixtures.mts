@@ -1,7 +1,12 @@
-// Generates the golden files in ./fixtures from the toolchain's TypeScript decoder.
+// Generates the golden files in ./fixtures from the toolchain's TypeScript.
 //
-// The Rust decode in this crate is a port of that TypeScript. tests/golden.rs asserts that the
-// Rust output equals these files, so the two cannot drift without a test failing.
+// The Rust stages in this crate are a port of that TypeScript. tests/golden.rs asserts that the
+// Rust output equals these files, so the two cannot drift without a test failing. Each file holds
+// the rows CE hands the plugin, the site options and the pinned clock (`input`), and the
+// toolchain's value for every stage (`expected`), from tests/stages.mts.
+//
+// It also writes tests/data/classify-golden.json: the toolchain's organism classifier over the
+// toolchain's own list of organism names, plus a few edge cases.
 //
 // It needs a scratch SQL Server that holds nothing else. It drops and creates the three source
 // databases there, inserts made-up rows, reads them back with the plugin's own copy statements,
@@ -22,12 +27,13 @@
 //
 // Every name, number and code below is made up. No real patient data goes into a fixture.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { MARKER_TABLE, mayDrop, refuseConnection } from './fixture-guard.mts';
-import { asPluginRow, fill, loadToolchain, quote, toolchainRequest } from './plugin-rows.mts';
+import { asPluginRow, fetchRecpt, fill, loadToolchain } from './plugin-rows.mts';
+import { FIXTURE_NOW, TANZANIA, loadStageContext, loadStageFunctions, refuseUnlessUtc, stages } from './stages.mts';
 
 const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
 const refused = refuseConnection(CONNECTION);
@@ -35,16 +41,18 @@ if (refused !== null) {
   console.error(refused);
   process.exit(2);
 }
-if (process.env.TZ !== 'UTC') throw new Error('run with TZ=UTC');
+refuseUnlessUtc();
 
 const tc = await loadToolchain();
 const { getPool } = tc;
 
+const TOOLCHAIN_DIR = '/home/fredrick/Projects/Repositories/cdr-toolchain';
 const MASTER = CONNECTION.replace(/Database=[^;]*/i, 'Database=master');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const crate = dirname(here);
 const outDir = join(here, 'fixtures');
+const dataDir = join(here, 'data');
 
 // ---- bytes ----
 
@@ -79,6 +87,8 @@ interface Reg {
   doctorCode?: string; doctor?: string; condition?: string; receipt?: string;
   registered?: Bytes; registeredTime?: Bytes; receivedInLab?: Bytes; receivedInLabTime?: Bytes;
   collected?: Bytes; collectedTime?: Bytes; taken?: Bytes;
+  /** More bytes placed at their offsets, after every field above. */
+  extra?: [number, Bytes][];
 }
 
 /** A 670-byte registration record. */
@@ -100,6 +110,7 @@ function regRecord(r: Reg): Buffer {
   raw(666, r.receivedInLab); raw(154, r.receivedInLabTime);
   raw(159, r.collected); raw(163, r.collectedTime);
   raw(615, r.taken);
+  p.push(...(r.extra ?? []));
   return rec(670, p);
 }
 
@@ -111,24 +122,35 @@ function slotBytes(s: Slot): Bytes {
   const r5 = [...result, 0, 0, 0, 0, 0].slice(0, 5);
   return [...code, s.type, s.entered ? 1 : 0, ...r5];
 }
-/** A test record: 80 header bytes (made-up initials at 77), the slots, NUL to 680 bytes. */
-function testRecord(slots: (Slot | null)[]): Buffer {
+/**
+ * A test record: 80 header bytes, the slots, NUL to 680 bytes. The header holds made-up
+ * initials at 77 unless `header` is given, which then replaces them.
+ */
+function testRecord(slots: (Slot | null)[], header?: [number, Bytes][]): Buffer {
   const payload: Bytes = [];
   for (const s of slots) payload.push(...(s === null ? new Array(12).fill(0) : slotBytes(s)));
-  return rec(680, [[0, [7, 0, 1]], [77, ascii('ZZT')], [80, payload]]);
+  return rec(680, [[0, [7, 0, 1]], ...(header ?? [[77, ascii('ZZT')]] as [number, Bytes][]), [80, payload]]);
 }
+/** A header date and time: day, month, the year as a little-endian 16-bit number, minute, hour. */
+const longDateTime = (y: number, m: number, d: number, h: number, mi: number): Bytes => [...longDate(y, m, d), mi, h];
 /** A 96-byte text record. The value starts at 16. */
 const textRecord = (value: Bytes | string): Buffer =>
   rec(96, [[0, ascii('ZZPRE')], [15, ascii('R')], [16, typeof value === 'string' ? ascii(value) : value]]);
 /** A 66-byte audit record: code at 19, user at 24, data at 36. */
 const auditRecord = (code: string, user: string, data: string): Buffer =>
   rec(66, [[19, ascii(code)], [24, ascii(user)], [36, ascii(data)]]);
-/** A 2017-byte parameter record. */
-function parmRecord(code: string, description: string, context: number): Buffer {
-  return rec(2017, [
+/**
+ * A 2017-byte parameter record. Units default to made-up ones. The reporting limits are 4-byte
+ * floats at 103 (high) and 107 (low), the Tanzania offsets.
+ */
+function parmRecord(code: string, description: string, context: number, o: { units?: string; high?: number; low?: number } = {}): Buffer {
+  const parts: [number, Bytes][] = [
     [4, pad(code, 7)], [12, ascii(description)], [43, ascii(code)], [121, [context]],
-    [126, ascii('zzunits')], [214, ascii('0 - 1 made up')],
-  ]);
+    [126, ascii(o.units ?? 'zzunits')], [214, ascii('0 - 1 made up')],
+  ];
+  if (o.high !== undefined) parts.push([103, f32(o.high)]);
+  if (o.low !== undefined) parts.push([107, f32(o.low)]);
+  return rec(2017, parts);
 }
 /** A ward record with the description as a length byte at 14 and the text after it. */
 const wardRecord = (description: string): Buffer =>
@@ -215,13 +237,63 @@ g('WARDDICT', { DATESTAMP: DS, CODE1: 'fx03', CODE2: 'FW3', DESCRIPTION: null, A
 g('TESTDICT', { DATESTAMP: DS, CODE: 'FXP01', DESCRIPTION: 'Fake panel one', ABBREV: 'FP1', SECTION: 'FXS', TESTDICT_STATUS: rec(64, [[0, ascii('ZZ')]]) });
 dictionaryRows.push(['DisalabDict', 'USERDIC6', { DATESTAMP: DS, CODE: 'ZZA', LOGIN: 'zzuser', DESCRIPTION: 'Fake user', USERDIC6_STATUS: rec(64, [[0, ascii('ZZ')]]) }]);
 
+// Rows the later stages read through the toolchain's code book. A parameter's context byte says
+// what it is: 79 an antibiotic, 60 a TB antibiotic, 50 the organism parameter (code ORGS), 77 a
+// questionnaire item. Comment rows in context 50 are organisms and in context 97 specimens.
+for (const [code, description, context, o] of [
+  ['ORGS', 'Made up organism', 50, {}],
+  ['FXAB1', 'Made up antibiotic disk', 79, { units: 'mm' }],
+  ['FXAB2', 'Made up antibiotic dilution', 79, { units: 'mg/L' }],
+  ['FXTB1', 'Made up tb drug', 60, {}],
+  ['FXQ01', 'Made up question', 77, {}],
+  ['FXLM1', 'Made up limited high', 0, { units: 'copies/mL', high: 99.9, low: 0.14 }],
+  ['FXLM2', 'Made up limited low', 0, { units: 'copies/mL', high: 99.9, low: 0.14 }],
+  ['FXUN1', 'Made up concentration', 0, { units: 'g/L' }],
+  ['FXWBC', 'Made up leucocytes', 0, {}],
+  ['FXINV', 'Made up coded check', 52, {}],
+  ['RJREA', 'Made up rejection reason', 53, {}],
+  ['RJREM', 'Made up rejection memo', 0, {}],
+] as [string, string, number, { units?: string; high?: number; low?: number }][]) {
+  g('PARMDICT', { DATESTAMP: DS, CODE: code, DESCRIPTION: 'ZZ COLUMN NOT USED', ABBREV: code, ACTIVE: 'Y', PARMDICT_STATUS: parmRecord(code, description, context, o) });
+}
+for (const [context, code, description] of [
+  [50, 'FXECO', 'Made up rod bacterium'],
+  [50, 'NBG', 'No bacterial growth'],
+  [79, 'S', 'Susceptible'],
+  [79, 'R', 'Resistant'],
+  [60, 'S', 'Susceptible'],
+  [52, 'INV', 'Invalid'],
+  [53, 'FXRJ', 'Made up unsuitable sample'],
+  [97, 'FXSBL', 'Made up blood sample'],
+  [97, 'FXSUR', 'Made up urine sample'],
+  [97, 'FXSVG', 'Made up container'],
+] as [number, string, string][]) {
+  g('COMMDICT', { DATESTAMP: DS, CONTEXT: context, CODE: code, DESCRIPTION: description, ACTIVE: 'Y', COMMDICT_STATUS: rec(64, [[0, ascii('ZZ')]]) });
+}
+// A panel's kind of specimen comes from words in its description: "blood", "urine".
+for (const [code, description, section] of [
+  ['FXPBL', 'Made up blood culture', 'M'],
+  ['FXPUR', 'Made up urine culture', 'M'],
+  ['FXPMI', 'Made up microscopy', 'M'],
+  ['FXPVL', 'Made up viral load', 'V'],
+  ['ARTID', 'Made up treatment form', 'L'],
+  ['FXPCS', 'Made up upper case panel', 'C'],
+  ['fxpcs', 'Made up lower case panel', 'H'],
+  ['FX-P1', 'Made up hyphen panel', 'S'],
+] as [string, string, string][]) {
+  g('TESTDICT', { DATESTAMP: DS, CODE: code, DESCRIPTION: description, ABBREV: code, SECTION: section, TESTDICT_STATUS: rec(64, [[0, ascii('ZZ')]]) });
+}
+for (const [code, description] of [['ZQR', 'Made up reviewer'], ['ZQT', 'Made up tester']]) {
+  dictionaryRows.push(['DisalabDict', 'USERDIC6', { DATESTAMP: DS, CODE: code, LOGIN: 'zzlogin', DESCRIPTION: description, USERDIC6_STATUS: rec(64, [[0, ascii('ZZ')]]) }]);
+}
+
 // ---- made-up requests ----
 
 interface Case {
   name: string;
   lab: string;
   reg: Reg;
-  tests?: { code: string; index: number; datestamp?: string | null; slots: (Slot | null)[] }[];
+  tests?: { code: string; index: number; datestamp?: string | null; header?: [number, Bytes][]; slots: (Slot | null)[] }[];
   texts?: { code: string; index: number; frame: number; value: Bytes | string }[];
   audit?: { at: string; occurs: number; ws: number; datestamp: string | null; code: string; user: string; data: string }[];
   births?: string[];
@@ -241,6 +313,9 @@ const base = (over: Reg): Reg => ({
   ...over,
 });
 const num = (code: string, x: number, type = 1): Slot => ({ code, type, entered: true, result: f32(x) });
+const coded = (code: string, value: string): Slot => ({ code, type: 3, entered: true, result: value });
+const text = (code: string, value: Bytes | string): Slot => ({ code, type: 5, entered: true, result: value });
+const RUN = '2019-03-06T10:11:12';
 
 const cases: Case[] = [
   {
@@ -390,6 +465,148 @@ const cases: Case[] = [
   {
     name: 'location-not-found', lab: 'ZZFIX00018', reg: base({ name: 'TESTCASEONLY', location: 'FX999', ward: 'FW09', receivedBy: '' }),
   },
+  {
+    name: 'organism-two-antibiotics', lab: 'ZZFIX00019', reg: base({ name: 'TESTCASE,,PAPA', specimen: 'FXSBL', panels: ['FXPBL'] }),
+    tests: [{ code: 'FXPBL', index: 1, datestamp: RUN, slots: [
+      coded('ORGS', 'FXECO'),
+      coded('FXAB1', 'S'), // units mm
+      coded('FXAB2', 'R'), // units mg/L
+    ] }],
+  },
+  {
+    name: 'organism-no-growth', lab: 'ZZFIX00020', reg: base({ name: 'TESTCASE,,QUEBEC', specimen: 'FXSBL', panels: ['FXPBL'] }),
+    tests: [{ code: 'FXPBL', index: 1, datestamp: RUN, slots: [coded('ORGS', 'NBG')] }],
+  },
+  {
+    name: 'result-above-and-below-limits', lab: 'ZZFIX00021', reg: base({ name: 'TESTCASE,,ROMEO' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [
+      num('FXLM1', 150), // high limit 99.9
+      num('FXLM2', 0.1), // low limit 0.14
+    ] }],
+  },
+  {
+    name: 'documentation-panel-beside-real-panel', lab: 'ZZFIX00022', reg: base({ name: 'TESTCASE,,SIERRA', specimen: 'FXSBL', panels: ['ARTID', 'FXP01'] }),
+    tests: [
+      { code: 'ARTID', index: 1, datestamp: RUN, slots: [text('FXT01', 'yes')] },
+      { code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 4), text('FXQ01', 'no')] },
+    ],
+  },
+  {
+    name: 'rejected-request', lab: 'ZZFIX00023', reg: base({ name: 'TESTCASE,,TANGO' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [coded('RJREA', 'FXRJ'), text('RJREM', 'memo')] }],
+  },
+  {
+    name: 'panel-ordered-twice-two-runs', lab: 'ZZFIX00024', reg: base({ name: 'TESTCASE,,UNIFORM', panels: ['FXP01', 'FXP01'] }),
+    tests: [
+      { code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 1)] },
+      { code: 'FXP01', index: 2, datestamp: '2019-03-07T10:11:12', slots: [num('FXN01', 2)] },
+    ],
+  },
+  {
+    name: 'panel-run-index-101', lab: 'ZZFIX00025', reg: base({ name: 'TESTCASE,,VICTOR' }),
+    tests: [
+      { code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 1)] },
+      { code: 'FXP01', index: 101, datestamp: '2019-03-07T10:11:12', slots: [num('FXN01', 5)] },
+    ],
+  },
+  {
+    name: 'ordered-panels-no-results', lab: 'ZZFIX00026', reg: base({ name: 'TESTCASE,,WHISKEY', specimen: 'FXSBL', panels: ['FXPBL', 'FXP01'] }),
+  },
+  {
+    name: 'specimen-kind-mismatch-with-results', lab: 'ZZFIX00027', reg: base({ name: 'TESTCASE,,XRAY', specimen: 'FXSUR', panels: ['FXPBL'] }),
+    tests: [{ code: 'FXPBL', index: 1, datestamp: RUN, slots: [num('FXN01', 3)] }],
+  },
+  {
+    name: 'specimen-kind-mismatch-no-results', lab: 'ZZFIX00028', reg: base({ name: 'TESTCASE,,YANKEE', specimen: 'FXSUR', panels: ['FXPBL'] }),
+  },
+  {
+    name: 'birth-after-specimen-date', lab: 'ZZFIX00029', reg: base({ name: 'TESTCASE,,ZULU' }),
+    births: ['2020-06-01T00:00:00'],
+  },
+  {
+    name: 'sex-code-x', lab: 'ZZFIX00030', reg: base({ name: 'TESTCASE,,ALEF', sex: 'X' }),
+  },
+  {
+    name: 'numeric-1e13', lab: 'ZZFIX00031', reg: base({ name: 'TESTCASE,,BET' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 1e13)] }],
+  },
+  {
+    name: 'text-control-byte', lab: 'ZZFIX00032', reg: base({ name: 'TESTCASE,,GIMEL' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [text('FXT01', [0x5a, 0x01, 0x5a])] }],
+  },
+  {
+    // A parameter with units g/L, and a text row "5.2 g/L" over its numeric slot. The toolchain
+    // reads the first four bytes of that text as a float (orderitem.ts:58-60), so the value is a
+    // number and the units-inline rule cannot fire. A non-finite number is dropped as empty
+    // (result-mapping.ts:83), so no numeric value ever holds letters. This case pins what happens.
+    name: 'text-with-units-over-numeric-slot', lab: 'ZZFIX00033', reg: base({ name: 'TESTCASE,,DALET' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXUN1', 5)] }],
+    texts: [{ code: 'FXP01', index: 1, frame: 2, value: '5.2 g/L' }],
+  },
+  {
+    name: 'reviewed-run-header', lab: 'ZZFIX00034', reg: base({ name: 'TESTCASE,,HE', panels: ['FXP01', 'FXPVL'] }),
+    tests: [
+      { code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 6)], header: [
+        [15, longDateTime(2019, 3, 6, 10, 5)], // analysis time
+        [21, longDateTime(2019, 3, 6, 14, 30)], // reviewed time
+        [56, ascii('FXAN1')], // analyser
+        [74, ascii('ZQT')], // tester
+        [77, ascii('ZQR')], // reviewer
+      ] },
+      // No initials in the header: not reviewed.
+      { code: 'FXPVL', index: 1, datestamp: RUN, slots: [num('FXN02', 7)], header: [] },
+    ],
+  },
+  {
+    // The only result is on a panel that was never ordered.
+    name: 'no-ordered-panels', lab: 'ZZFIX00035', reg: base({ name: 'TESTCASE,,VAV', panels: [] }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 2)] }],
+  },
+  {
+    name: 'panel-codes-case-and-hyphen', lab: 'ZZFIX00036', reg: base({ name: 'TESTCASE,,ZAYIN', panels: ['FXPCS', 'fxpcs', 'FX-P1'] }),
+    tests: [
+      { code: 'FXPCS', index: 1, datestamp: RUN, slots: [num('FXN01', 1)] },
+      { code: 'fxpcs', index: 2, datestamp: RUN, slots: [num('FXN01', 2)] },
+      { code: 'FX-P1', index: 1, datestamp: RUN, slots: [num('FXN02', 3)] },
+    ],
+  },
+  {
+    // Added so the vague-specimen rule fires: the specimen's description names no kind.
+    name: 'specimen-description-vague', lab: 'ZZFIX00037', reg: base({ name: 'TESTCASE,,HET', specimen: 'FXSVG', panels: ['FXPBL'] }),
+    tests: [{ code: 'FXPBL', index: 1, datestamp: RUN, slots: [num('FXN01', 2)] }],
+  },
+  {
+    // Added so the wrong-panel and microscopy-count rules fire, and to use a TB antibiotic.
+    name: 'antibiotic-on-microscopy-panel', lab: 'ZZFIX00038', reg: base({ name: 'TESTCASE,,TET', panels: ['FXPMI'] }),
+    tests: [{ code: 'FXPMI', index: 1, datestamp: RUN, slots: [
+      coded('FXAB1', 'S'),
+      coded('FXTB1', 'S'),
+      text('FXWBC', 'lots'),
+    ] }],
+  },
+  {
+    // Added so the cross-panel duplicate rule fires: one parameter under a blood and a urine panel.
+    name: 'same-parameter-two-specimen-kinds', lab: 'ZZFIX00039', reg: base({ name: 'TESTCASE,,YOD', specimen: 'FXSBL', panels: ['FXPBL', 'FXPUR'] }),
+    tests: [
+      { code: 'FXPBL', index: 1, datestamp: RUN, slots: [num('FXN01', 1)] },
+      { code: 'FXPUR', index: 1, datestamp: RUN, slots: [num('FXN01', 2)] },
+    ],
+  },
+  {
+    // Added so the invalid-decoded rule fires: a coded value whose comment reads "Invalid".
+    name: 'coded-value-invalid', lab: 'ZZFIX00040', reg: base({ name: 'TESTCASE,,KAF' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [coded('FXINV', 'INV')] }],
+  },
+  {
+    // Added so the future birth date rule fires against the pinned clock.
+    name: 'birth-date-in-future', lab: 'ZZFIX00041', reg: base({ name: 'TESTCASE,,LAMED' }),
+    births: ['2027-02-01T00:00:00'],
+  },
+  {
+    // Added for the registration bytes the payload reads: request type 8, the newborn bit, age in days.
+    name: 'registration-request-facts', lab: 'ZZFIX00042', reg: base({ name: 'TESTCASE,,MEM', extra: [[333, [8]], [409, [2]], [417, [0x2c, 0x01]]] }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 2)] }],
+  },
 ];
 
 // ---- run ----
@@ -419,7 +636,7 @@ for (const [db, table, row] of dictionaryRows) await master.request().query(inse
 for (const c of cases) {
   const q = (table: string, row: Record<string, Cell>) => master.request().query(insert('DisalabData', table, row));
   await q('REGDAT4', { LabNo: c.lab, Name: 'ZZ COLUMN NOT USED', REGDAT4_STATUS: regRecord(c.reg) });
-  for (const t of c.tests ?? []) await q('TESTDATA', { DATESTAMP: t.datestamp === undefined || t.datestamp === null ? null : dt(t.datestamp), LABNO: c.lab, TESTCODE: t.code, TESTINDEX: t.index, TESTDATA_STATUS: testRecord(t.slots) });
+  for (const t of c.tests ?? []) await q('TESTDATA', { DATESTAMP: t.datestamp === undefined || t.datestamp === null ? null : dt(t.datestamp), LABNO: c.lab, TESTCODE: t.code, TESTINDEX: t.index, TESTDATA_STATUS: testRecord(t.slots, t.header) });
   for (const t of c.texts ?? []) await q('TXT1DATA', { DATESTAMP: DS, LABNO: c.lab, TESTCODE: t.code, TESTINDEX: t.index, FRAMEREF: t.frame, TXT1DATA_STATUS: textRecord(t.value) });
   for (const a of c.audit ?? []) await q('AUDTDATA', { DATESTAMP: a.datestamp === null ? null : dt(a.datestamp), LABNO: c.lab, AUDDateTime: dt(a.at), OCCURS: a.occurs, WS: a.ws, AUDTDATA_STATUS: auditRecord(a.code, a.user, a.data) });
   for (const b of c.births ?? []) await q('RDOBIDX4', { DOBDATE: dt(b), LABNO: c.lab });
@@ -436,18 +653,39 @@ const requests = copy.sets.find((s) => s.name === 'requests')!;
 const allKeys = (await run(fill(requests.keyQuery.sql, { limit: 1000, after: '' }))).map((r) => r.LabNo as string);
 if (allKeys.length !== cases.length) throw new Error(`expected ${cases.length} keys, got ${allKeys.length}`);
 
-mkdirSync(outDir, { recursive: true });
-for (const f of readdirSync(outDir)) if (f.endsWith('.json')) rmSync(join(outDir, f));
-
 const server = { config: { database: { driver: 'mssql', connection_string: CONNECTION } } };
+// Once, now that every dictionary row is in place.
+const ctx = await loadStageContext(server, FIXTURE_NOW);
+
+const written: { name: string; fixture: unknown }[] = [];
 for (const c of cases) {
   const rows: Record<string, unknown[]> = {};
   for (const d of requests.detailQueries) rows[d.name] = await run(fill(d.sql, { keys: [c.lab] }));
 
-  const expected = await toolchainRequest(tc, c.lab, server);
+  const expected = stages(await fetchRecpt(tc, c.lab, server), ctx);
+  // The pinned clock must have taken, or the expected values hold this machine's time.
+  const dq = (expected.payload as { data_quality?: { audited_at?: string } }).data_quality;
+  if ((expected.audit as { elapsed_ms: number }).elapsed_ms !== 0 || (dq !== undefined && dq.audited_at !== FIXTURE_NOW)) {
+    throw new Error(`${c.name}: the clock was not pinned`);
+  }
 
-  const fixture = { input: { key: c.lab, rows, dictionaries }, expected };
-  writeFileSync(join(outDir, `${c.name}.json`), JSON.stringify(fixture, null, 1) + '\n');
+  written.push({ name: c.name, fixture: { input: { key: c.lab, rows, dictionaries, options: TANZANIA, now: FIXTURE_NOW }, expected } });
   console.log(`${c.name}: ${Object.entries(rows).map(([k, v]) => `${k}=${v.length}`).join(' ')}`);
 }
+
+// Written only when every case has run, so a failed run leaves the old files in place.
+mkdirSync(outDir, { recursive: true });
+for (const f of readdirSync(outDir)) if (f.endsWith('.json')) rmSync(join(outDir, f));
+for (const { name, fixture } of written) writeFileSync(join(outDir, `${name}.json`), JSON.stringify(fixture, null, 1) + '\n');
+
+// The organism classifier over the toolchain's own list of organism names (no patient data),
+// then the edge cases by hand.
+const { classify } = await loadStageFunctions();
+const names = JSON.parse(readFileSync(join(TOOLCHAIN_DIR, 'apps/cli/src/export/__fixtures__/commdict-context50.json'), 'utf8')) as { description: string }[];
+const edges = ['', 'No growth', 'NOGROWTH after 48h', 'Normal flora', 'sterile', 'Gram negative bacilli', 'HIV negative',
+  'Candida albicans', 'yeast cells', 'Giardia lamblia', 'Plasmodium falciparum', 'Nocardia'];
+const classified = [...names.map((n) => n.description), ...edges].map((description) => ({ description, category: classify(description) }));
+mkdirSync(dataDir, { recursive: true });
+writeFileSync(join(dataDir, 'classify-golden.json'), JSON.stringify(classified, null, 1) + '\n');
+console.log(`fixtures: ${written.length}, classifier cases: ${classified.length}`);
 process.exit(0);

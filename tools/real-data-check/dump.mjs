@@ -16,13 +16,19 @@
 // A failed run removes them and exits 1, so no half-written file is left to be compared.
 //   dict.json    the six dictionaries, whole, as CE hands them to the plugin
 //   raw.ndjson   per request, the six detail row sets, as CE hands them to the plugin
-//   ts.ndjson    per request, the toolchain's JSON (a fixture's "expected")
+//   ts.ndjson    per request, `{ key, stages }`: the toolchain's value for every stage, from
+//                tests/stages.mts (a fixture's "expected")
+//   run.json     `{ now, options }`: the pinned clock and the site options of the run, so the
+//                Rust side can use the same
+//
+// The clock is pinned to one `now`, taken when the run starts, for every stage of every request.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { asPluginRow, fill, loadToolchain, toolchainRequest } from '../../tests/plugin-rows.mts';
+import { asPluginRow, fetchRecpt, fill, loadToolchain } from '../../tests/plugin-rows.mts';
+import { TANZANIA, loadStageContext, refuseUnlessUtc, stages } from '../../tests/stages.mts';
 import { checkDumpFolder } from './dump-folder.mjs';
 import { openOutputs } from './outputs.mjs';
 import { makePicker } from './sample.mjs';
@@ -46,10 +52,7 @@ if (folder.problem) {
   process.exit(2);
 }
 const outDir = folder.path; // write to the path that was checked, never to the argument
-if (process.env.TZ !== 'UTC') {
-  console.error('run with TZ=UTC');
-  process.exit(2);
-}
+refuseUnlessUtc();
 const env = process.env;
 for (const name of ['CDR_CHECK_HOST', 'CDR_CHECK_PORT', 'CDR_CHECK_USER', 'CDR_CHECK_PASSWORD']) {
   if (!env[name]) {
@@ -80,6 +83,8 @@ const DETAIL_PAGE = 200;
 const sqlKey = (s) => String(s ?? '').replace(/ +$/, '').toUpperCase();
 
 const started = Date.now();
+const now = new Date(started).toISOString();
+const runFile = join(outDir, 'run.json');
 const tc = await loadToolchain();
 const counts = { total: 0, sampled: 0, decoded: 0, failed: 0 };
 let outputs = null;
@@ -89,6 +94,9 @@ const errorNames = {};
 try {
   mkdirSync(outDir, { recursive: true });
   outputs = openOutputs(outDir); // also removes any file an earlier run left here
+  rmSync(runFile, { force: true });
+  rmSync(runFile + '.partial', { force: true });
+  writeFileSync(runFile + '.partial', JSON.stringify({ now, options: TANZANIA }) + '\n');
   const copy = JSON.parse(execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { cwd: crate, encoding: 'utf8' }));
   const pool = await tc.getPool(config);
   const run = async (sql) => (await pool.request().query(sql)).recordset.map(asPluginRow);
@@ -110,6 +118,8 @@ try {
     dictionaries[set.name] = all;
   }
   outputs.writeDict(dictionaries);
+  // The code book and the site settings, once for the run.
+  const ctx = await loadStageContext(server, now);
 
   // Rows spread across the whole table in key order: exactly the sample size when the table is
   // bigger, every row when it is not.
@@ -148,13 +158,14 @@ try {
     }
 
     // The toolchain, several requests at once. It makes up to three database calls a result.
+    // The stages themselves are synchronous, so the pinned clock never spans an await.
     const results = new Array(pageKeys.length);
     let next = 0;
     const worker = async () => {
       while (next < pageKeys.length) {
         const i = next++;
         try {
-          results[i] = { ok: await toolchainRequest(tc, pageKeys[i], server) };
+          results[i] = { ok: stages(await fetchRecpt(tc, pageKeys[i], server), ctx) };
         } catch (err) {
           results[i] = { name: String((err && (err.code || err.name)) || 'error') };
         }
@@ -166,7 +177,7 @@ try {
       const r = results[i];
       if ('ok' in r) {
         raw.write(JSON.stringify({ key, rows: grouped.get(sqlKey(key)) }) + '\n');
-        ts.write(JSON.stringify({ key, request: r.ok }) + '\n');
+        ts.write(JSON.stringify({ key, stages: r.ok }) + '\n');
         counts.decoded++;
       } else {
         counts.failed++;
@@ -175,10 +186,15 @@ try {
     });
   }
   await outputs.commit();
+  renameSync(runFile + '.partial', runFile);
 } catch (err) {
   console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);
   process.exitCode = 1;
-  if (outputs) await outputs.discard();
+  if (outputs) {
+    await outputs.discard();
+    rmSync(runFile, { force: true });
+    rmSync(runFile + '.partial', { force: true });
+  }
 }
 
 await tc.closeAllPools();

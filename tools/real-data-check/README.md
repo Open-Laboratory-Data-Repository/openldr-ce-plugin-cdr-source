@@ -1,12 +1,13 @@
 # Real-data check
 
-Checks that the Rust decode in `cdr-source` gives the same values as the toolchain, on real
-requests from one source database.
+Checks that the Rust stages in `cdr-source` give the same values as the toolchain, on real
+requests from one source database. There are five stages: `request` (the decoded request),
+`observations`, `audit`, `payload` and `fhir`. Each is compared apart.
 
 ## What it proves
 
-On the requests it sampled from one database, the Rust decode and the toolchain's TypeScript
-give the same value for every field.
+On the requests it sampled from one database, for each stage the Rust side produces, the Rust
+and the toolchain's TypeScript give the same value for every field.
 
 ## What it does not prove
 
@@ -18,10 +19,14 @@ give the same value for every field.
 
 1. `dump.mjs` reads a source database. It samples lab numbers spread across the whole table (exactly the sample size when the table is bigger, every request when it is not), fetches each
    request's rows and the dictionaries with the plugin's own statements, and runs the toolchain
-   on the same request. It only sends SELECT statements. It writes its files under a `.partial`
-   name and renames them when the run has succeeded. A failed run removes them and exits 1.
-2. `examples/decode_file.rs` decodes the dumped rows with the Rust.
-3. `compare.py` compares the two outputs, field by field.
+   on the same request, every stage of it, through `tests/stages.mts`. It pins the toolchain's
+   clock to one time for the whole run and writes that time and the site options to `run.json`,
+   so the Rust side can use the same. It only sends SELECT statements. It writes its files under
+   a `.partial` name and renames them when the run has succeeded. A failed run removes them and
+   exits 1.
+2. `examples/decode_file.rs` decodes the dumped rows with the Rust. For now it writes the
+   `request` stage only.
+3. `compare.py` compares the two outputs, stage by stage and field by field.
 
 The first program needs the toolchain's `tsx`, so run it from the toolchain's CLI folder. Give
 `<dir>` as an absolute path, as the example does.
@@ -74,21 +79,25 @@ rm -rf <cdr-source>/tools/real-data-check/data
 
 ## Reading the result
 
-`compare.py` prints requests and fields compared, identical and different. For each field path
-that differs it prints a count out of how many, and the two value types. List positions are
-written `[]`. A list's length is its own field, written `[#len]`.
+`compare.py` prints one block per stage. Each block gives requests and fields compared,
+identical and different. For each field path that differs it prints a count out of how many,
+and the two value types. List positions are written `[]`. A list's length is its own field,
+written `[#len]`.
 
+A stage that no line of `rs.ndjson` carries is reported as `not produced by the Rust side`, and
+fails the run. A Rust line that carries other stages but not this one counts against this stage.
 A Rust error line in `rs.ndjson` counts as a request missing in the Rust output, and the count of
 error and bad-line entries is printed. A line in `ts.ndjson` or `rs.ndjson` that cannot be read
-is counted and fails the run. A run that compared no request fails.
+is counted and fails the run. A stage that compared no request fails.
 
-One known case is counted apart. A request that has two or more rows in `births` and differs
-only in `.DobAge` is "known, two birth rows". The toolchain reads those rows in no fixed order,
-so its own answer changes between runs. Any other difference in such a request still counts.
+One known case is counted apart, in the `request` stage only. A request that has two or more
+rows in `births` and differs only in `.DobAge` is "known, two birth rows". The toolchain reads
+those rows in no fixed order, so its own answer changes between runs. Any other difference in
+such a request still counts.
 
 ## Pass rule
 
-Zero differing fields, and no request missing on either side, on at least 20,000 requests.
-Known cases do not count against it. Exit code 0 means pass on what was sampled, and 1 means
-a difference or a missing request. The sample size is the pass rule's other half: read the
-"requests compared" line.
+For every stage: zero differing fields, and no request missing on either side, on at least
+20,000 requests. Known cases do not count against it. Exit code 0 means pass on what was
+sampled, and 1 means a difference, a missing request or a stage the Rust side did not produce.
+The sample size is the pass rule's other half: read each block's "requests compared" line.

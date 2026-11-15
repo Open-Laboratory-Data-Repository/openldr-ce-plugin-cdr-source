@@ -1,7 +1,7 @@
 // Helpers shared by tests/generate-fixtures.mts and tools/real-data-check/dump.mjs.
 //
 // Both read rows back with the plugin's own copy statements, turn them into the form CE hands a
-// plugin, and run the toolchain's TypeScript decoder for one request.
+// plugin, and fetch one request with the toolchain's TypeScript decoder.
 import { join } from 'node:path';
 
 const TOOLCHAIN = '/home/fredrick/Projects/Repositories/cdr-toolchain';
@@ -33,14 +33,19 @@ export const fill = (sql: string, t: { limit?: number; after?: string; keys?: st
     .replace('{{after}}', quote(t.after ?? ''))
     .replace('{{keys}}', (t.keys ?? []).map(quote).join(', '));
 
-/** The toolchain's JSON for one request: what each fixture holds as `expected`. */
-export async function toolchainRequest(
+/**
+ * The toolchain's live object for one request, as SpecimenRecpt.Fetch returns it. Its
+ * WardClinicResolved is set when the ward resolves, as the export batch does. Hand it to
+ * `stages` in tests/stages.mts; its JSON alone is not enough for the later stages.
+ */
+export async function fetchRecpt(
   tc: Awaited<ReturnType<typeof loadToolchain>>,
   lab: string,
   server: unknown,
-): Promise<unknown> {
+): Promise<any> {
   const regs = await tc.REGDAT4.All(`WHERE [LabNo] = ${quote(lab)}`, server);
   const recpt = await tc.SpecimenRecpt.Fetch(regs[0], server);
-  const WardClinicResolved = await new tc.WardDictResolver().resolve(recpt.Facility?.Code, recpt.WardClinic, server);
-  return JSON.parse(JSON.stringify({ ...recpt, WardClinicResolved }));
+  const ward = await new tc.WardDictResolver().resolve(recpt.Facility?.Code, recpt.WardClinic, server);
+  if (ward !== null) recpt.WardClinicResolved = ward;
+  return recpt;
 }
