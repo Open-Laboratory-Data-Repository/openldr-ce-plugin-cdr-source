@@ -122,7 +122,7 @@ pub fn parse_number(s: &str) -> Option<f64> {
 }
 
 /// JavaScript's `String(n)`.
-fn js_string(n: f64) -> String {
+pub(crate) fn js_string(n: f64) -> String {
     if n.is_nan() {
         return "NaN".into();
     }

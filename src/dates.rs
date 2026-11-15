@@ -17,7 +17,7 @@ pub struct Civil {
     pub second: i64,
 }
 
-fn days_from_civil(y: i128, m: i128, d: i128) -> i128 {
+pub(crate) fn days_from_civil(y: i128, m: i128, d: i128) -> i128 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
