@@ -1,10 +1,20 @@
 //! cdr-source: a plugin that lets OpenLDR CE copy a laboratory source database.
 
+pub mod audit;
+pub mod audit_vocab;
+pub mod codebook;
+pub mod collate;
 pub mod dates;
+pub mod decode;
 pub mod dict;
+pub mod fhir;
+pub mod observations;
 pub mod options;
+pub mod payload;
+pub mod payload_results;
 pub mod queries;
 pub mod records;
+pub mod site;
 pub mod request;
 pub mod sqlcmp;
 pub mod text;
@@ -16,6 +26,9 @@ pub fn import_copy(input: &Value) -> Result<Value, String> {
     let options = crate::options::parse_copy_options(input.get("options").unwrap_or(&Value::Null))?;
     Ok(queries::copy(&options))
 }
+
+/// Decodes a page of requests. See `decode::source_decode`.
+pub use decode::source_decode;
 
 // The Extism glue links wasm host imports that do not exist natively, so it is compiled only
 // for the wasm target. Native `cargo test` covers the pure functions above.
@@ -36,5 +49,10 @@ mod plugin {
     #[plugin_fn]
     pub fn import_copy(input: Vec<u8>) -> FnResult<String> {
         run(input, crate::import_copy)
+    }
+
+    #[plugin_fn]
+    pub fn source_decode(input: Vec<u8>) -> FnResult<String> {
+        run(input, crate::source_decode)
     }
 }

@@ -38,5 +38,79 @@ birth rows. The plugin always takes the earliest date.
 Also checked on 2026-11-15: a dump killed in the middle left only `.partial` files, and
 `compare.py` then exited 1.
 
-Not covered by this stage: the request payload, FHIR, the audit rules, and any site other
-than this one.
+Not covered by this stage: any site other than this one. The later stages are below.
+
+## All five stages
+
+Same source database and toolchain commit as above. Both runs on 2026-11-15 with `TZ=UTC` and
+one fixed `now`. The stages are the decoded request, the observations, the audit report, the
+payload and the FHIR resources.
+
+Run 3 read its rows straight from the source with the plugin's copy statements. Run 4 read the
+rows a test copy of CE had stored after running those same statements, turned back into the
+dump's shape by `from-copy.mjs`. The toolchain then decoded the same 3,000 keys from the source.
+
+| | Run 3, direct | Run 4, rows CE copied |
+|---|---|---|
+| Plugin commit | aa6d24e | aa6d24e |
+| Requests | 20,000, spread evenly | 3,000, the first of a copy |
+| Decoded by the toolchain | 20,000 | 3,000 |
+| Failed in the toolchain | 0 | 0 |
+| Errors in the plugin's decode | 0 | 0 |
+| Requests identical, every stage | 20,000 | 3,000 |
+| Fields compared, request | 4,497,696 | 1,033,427 |
+| Fields compared, observations | 6,270,195 | 1,610,072 |
+| Fields compared, audit | 233,051 | 50,718 |
+| Fields compared, payload | 5,590,483 | 1,047,487 |
+| Fields compared, FHIR | 5,982,827 | 979,994 |
+| Fields different, any stage | 0 | 0 |
+| Toolchain time, 6 at once | 554 s | 119 s |
+| Plugin decode time | 17.5 s | 3.1 s |
+
+Both runs were repeated on the same rows at ec44990, after the fixes from the whole-branch
+review: a date reader for years of any length, a faster count pattern, an infinite number, and
+a stricter input check. The counts in the table did not change and no field differed. Those
+fixes change answers only for rows this sample does not hold. Three made-up fixtures cover
+them.
+
+What the audit said in run 3, the same on both sides: 1,438 requests held (an error-level
+finding), 412 with a warning at most, 6,477 with a note at most, 11,673 with nothing. 278
+requests that were not held have no ordered test. The toolchain's FHIR step throws on those and
+the plugin gives the code `NO_LAB_REQUESTS`. In run 4: 1,122 held, 13 with no ordered test.
+
+### What the first pass of run 3 found
+
+At commit b0a69cc the request, audit and FHIR stages were identical, and two stages were not.
+379 of 117,302 kept observations had a different `valueStr`, and 378 of 108,681 lab results a
+different `result_value`. Run 4 showed 7 of each.
+
+Every one was a numeric result whose number was equal on both sides and whose printed text
+differed in the last digit. The source stores these as 4-byte floats. Widened to 8 bytes, some
+have two shortest texts that are equally close, such as `578.4600219726562` and
+`578.4600219726563`. JavaScript takes the one that ends in an even digit. Rust's own printing
+takes the upper one. `js_string` now follows JavaScript (70647fc), a made-up fixture holds
+such a value (aa6d24e), and both runs were repeated on the same rows to give the table above.
+No made-up fixture had held such a value before, so the golden tests could not see it.
+
+### Rows CE copied against rows read directly
+
+For run 4 the test copy of CE took all six dictionaries whole (1,547, 447, 8,754, 69, 5,619
+and 208 rows) and 13,000 requests. The stored rows of the dictionaries and of the first 3,000
+requests were exported: 103,867 rows. For 3,000 of 3,000 requests the rows CE stored equal the
+rows read directly, 87,223 rows in all. Every dictionary holds the same rows. Five of the six
+come back in a different order, which decides nothing because each dictionary key is unique.
+
+### Decode in pages
+
+`decode_file --page 500` fed run 3's rows to `source_decode` natively, 500 requests a page,
+dictionaries included in every call as CE would send them. 40 pages took 11.4 s in all. The
+slowest page took 0.44 s. Counts: 1,438 held, 278 errors, matching the table. At ec44990 the
+same run took 10.5 s, slowest page 0.41 s, same counts.
+
+### Not covered
+
+- Any site other than this one.
+- The wasm build of `source_decode`. Nothing here calls it yet, so the page timing is native.
+- Whether the toolchain's own answers are right. That is the compare with v1.
+- The copy statements on a real SQL Server 2008 R2. They ran on a newer server at
+  compatibility level 100.

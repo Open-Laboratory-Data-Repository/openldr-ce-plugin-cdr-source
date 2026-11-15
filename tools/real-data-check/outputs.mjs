@@ -35,3 +35,11 @@ export function openOutputs(dir) {
     },
   };
 }
+
+/**
+ * Writes `run.json` at `path`: the pinned clock, the site options and how many requests the
+ * toolchain failed on. `compare.py` fails a run whose count is above 0 or missing.
+ */
+export function writeRunFile(path, { now, options, failed }) {
+  writeFileSync(path, JSON.stringify({ now, options, failed }) + '\n');
+}

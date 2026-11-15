@@ -394,6 +394,21 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_collected_date_prints_its_year_with_no_padding() {
+        // The bytes at 159 to 164, and the age in years at 414.
+        let cases: [(&[u8], u8, &str, &str); 3] = [
+            (&[0x0F, 0x06, 0xDE, 0x4E, 0x1E, 0x0A], 30, "06/15/20190 10:30", "06/15/20160"),
+            (&[0xFF; 6], 0, "11/10/65556 15:15", "11/10/65556"),
+            (&[0x0F, 0x06, 0xDB, 0x00, 0x1E, 0x0A], 0, "06/15/219 10:30", "06/15/219"),
+        ];
+        for (bytes, years, collected, dob_age) in cases {
+            let r = registration(&rec(670, &[(159, bytes), (414, &[years])]));
+            assert_eq!(r.collected.as_deref(), Some(collected));
+            assert_eq!(r.dob_age, dob_age);
+        }
+    }
+
+    #[test]
     fn dob_age_is_empty_when_there_is_no_collected_time() {
         assert_eq!(registration(&rec(670, &[(414, &[5])])).dob_age, "");
     }

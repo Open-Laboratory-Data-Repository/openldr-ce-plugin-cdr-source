@@ -1,12 +1,13 @@
 # Real-data check
 
-Checks that the Rust decode in `cdr-source` gives the same values as the toolchain, on real
-requests from one source database.
+Checks that the Rust stages in `cdr-source` give the same values as the toolchain, on real
+requests from one source database. There are five stages: `request` (the decoded request),
+`observations`, `audit`, `payload` and `fhir`. Each is compared apart.
 
 ## What it proves
 
-On the requests it sampled from one database, the Rust decode and the toolchain's TypeScript
-give the same value for every field.
+On the requests it sampled from one database, for each stage the Rust side produces, the Rust
+and the toolchain's TypeScript give the same value for every field.
 
 ## What it does not prove
 
@@ -18,10 +19,17 @@ give the same value for every field.
 
 1. `dump.mjs` reads a source database. It samples lab numbers spread across the whole table (exactly the sample size when the table is bigger, every request when it is not), fetches each
    request's rows and the dictionaries with the plugin's own statements, and runs the toolchain
-   on the same request. It only sends SELECT statements. It writes its files under a `.partial`
-   name and renames them when the run has succeeded. A failed run removes them and exits 1.
-2. `examples/decode_file.rs` decodes the dumped rows with the Rust.
-3. `compare.py` compares the two outputs, field by field.
+   on the same request, every stage of it, through `tests/stages.mts`. It pins the toolchain's
+   clock to one time for the whole run and writes that time and the site options to `run.json`,
+   so the Rust side can use the same. `run.json` also gives `failed`: how many requests the
+   toolchain threw on. Those requests are in no output file, so they cannot be compared. It only sends SELECT statements. It writes its files under
+   a `.partial` name and renames them when the run has succeeded. A failed run removes them and
+   exits 1.
+2. `examples/decode_file.rs` decodes the dumped rows with the Rust. It writes all five stages.
+3. `compare.py` compares the two outputs, stage by stage and field by field.
+
+A fourth program, `from-copy.mjs`, replaces the row fetching in `dump.mjs` when the rows come from
+a CE copy. See "Rows from a CE copy" below.
 
 The first program needs the toolchain's `tsx`, so run it from the toolchain's CLI folder. Give
 `<dir>` as an absolute path, as the example does.
@@ -50,6 +58,68 @@ The database must be named `DisalabData`, and the dictionaries must be in `DisaG
 The programs print counts and field paths. They never print a row value, a lab number or a
 name. The files in the folder do hold real rows.
 
+## Rows from a CE copy
+
+`dump.mjs` fetches the rows itself and converts them the way CE does, with a hand copy of CE's
+row conversion. That leaves one thing unproven: decoding rows that CE itself copied and stored.
+`from-copy.mjs` closes it. It turns an export of a copy's stored rows into the same `dict.json`
+and `raw.ndjson`, so `decode_file` cannot tell the difference.
+
+The export is a file with one JSON object per line, in any order:
+`{ "set_name", "detail_name", "key", "seq", "row" }`. `set_name` is the plugin's set (`requests`,
+`parameters`, `panels`, `locations`, `users`, `comments` or `wards`). For `requests`, `detail_name`
+is one of `registration`, `tests`, `texts`, `audit`, `births`, `taken`, and `key` is the lab
+number. For a dictionary set, `detail_name` is the set's name and `key` is its own key. `seq` is
+the row's position within its detail and key, from 0. `row` is the row as a plugin receives it.
+
+```sh
+node <cdr-source>/tools/real-data-check/from-copy.mjs <export file> <dir>
+```
+
+It connects to nothing. It prints counts (rows read, rows per set, requests written, requests with
+no registration row) and never a key or a value. A line it cannot read stops it with exit code 1
+and a message that gives the line number and the reason, not the line. A duplicate row (same set,
+detail, key and seq) also stops it. It follows the folder rule below, and it never writes beside
+the export file. It writes both files under a `.partial` name and renames them on success, so a
+failure leaves nothing to read.
+
+It also writes `keys.txt` in `<dir>`: one request key per line, in the order of `raw.ndjson`. It
+holds real lab numbers, so it follows the same folder rule. It does not write `run.json` or
+`ts.ndjson`. Those come from `dump.mjs`.
+
+`dump.mjs` can take the keys from that file instead of sampling:
+
+```sh
+TZ=UTC node --import tsx <cdr-source>/tools/real-data-check/dump.mjs <dir> --keys-file <path> [--concurrency <n>]
+```
+
+With `--keys-file` it does not count or sample. It uses exactly the keys in the file, in the
+file's order, and gives no sample size. The path must be absolute, the file must exist, and its
+folder must pass the folder check. An empty file, or a line that is empty, over 200 characters or
+not printable ASCII, stops it with exit code 1 and the line number, never the line. A key with no
+registration row at the source is counted as `not found at the source`, printed, and left out of
+both output files. It prints `keys given: N` and never a key.
+
+A run on a copy uses two folders, A and B:
+
+1. Run `from-copy.mjs` on the export into folder A. A gets `dict.json`, `raw.ndjson` and `keys.txt`.
+2. Run `dump.mjs <B> --keys-file <A>/keys.txt`. B gets its own `dict.json`, `raw.ndjson`, `ts.ndjson`
+   and `run.json`. The toolchain still reads the source database, for exactly the lab numbers the
+   copy holds.
+3. Copy `ts.ndjson` and `run.json` from B into A.
+4. Run `decode_file` and `compare.py` on A.
+
+B's `raw.ndjson` and A's should hold the same rows (compare them as parsed JSON). That is the
+direct test that the rows CE stored equal the rows the tool builds itself. A request the source
+lacks shows up in `compare.py` as missing from the toolchain output.
+
+How a copy run differs from a direct run: the rows `decode_file` reads come from CE's store, not
+from the source database. Dictionary rows come out in byte order of the key, where a direct run has
+the order SQL Server gives (no case). The same rows are there, in a different order for keys that
+differ only by case.
+
+Test it with `node --test tools/real-data-check/*.test.mjs`. The `compare.py` tests need `python3`.
+
 ## Where the data may go
 
 `<dir>` must be an absolute path. `dump.mjs` refuses a relative one. It also refuses any folder
@@ -74,21 +144,30 @@ rm -rf <cdr-source>/tools/real-data-check/data
 
 ## Reading the result
 
-`compare.py` prints requests and fields compared, identical and different. For each field path
-that differs it prints a count out of how many, and the two value types. List positions are
-written `[]`. A list's length is its own field, written `[#len]`.
+`compare.py` prints one block per stage. Each block gives requests and fields compared,
+identical and different. For each field path that differs it prints a count out of how many,
+and the two value types. List positions are written `[]`. A list's length is its own field,
+written `[#len]`.
 
+A stage that no line of `rs.ndjson` carries is reported as `not produced by the Rust side`, and
+fails the run. A Rust line that carries other stages but not this one counts against this stage.
 A Rust error line in `rs.ndjson` counts as a request missing in the Rust output, and the count of
 error and bad-line entries is printed. A line in `ts.ndjson` or `rs.ndjson` that cannot be read
-is counted and fails the run. A run that compared no request fails.
+is counted and fails the run. A stage that compared no request fails.
 
-One known case is counted apart. A request that has two or more rows in `births` and differs
-only in `.DobAge` is "known, two birth rows". The toolchain reads those rows in no fixed order,
-so its own answer changes between runs. Any other difference in such a request still counts.
+`compare.py` also reads `run.json` and prints `failed in the toolchain: N`. A run with N above 0
+fails, because those requests were never compared. A `run.json` that is missing, cannot be read,
+or has no `failed` count fails too. A `run.json` from before this check has no count, so dump
+that run again.
+
+One known case is counted apart, in the `request` stage only. A request that has two or more
+rows in `births` and differs only in `.DobAge` is "known, two birth rows". The toolchain reads
+those rows in no fixed order, so its own answer changes between runs. Any other difference in
+such a request still counts.
 
 ## Pass rule
 
-Zero differing fields, and no request missing on either side, on at least 20,000 requests.
-Known cases do not count against it. Exit code 0 means pass on what was sampled, and 1 means
-a difference or a missing request. The sample size is the pass rule's other half: read the
-"requests compared" line.
+For every stage: zero differing fields, and no request missing on either side, on at least
+20,000 requests. Known cases do not count against it. Exit code 0 means pass on what was
+sampled, and 1 means a difference, a missing request or a stage the Rust side did not produce.
+The sample size is the pass rule's other half: read each block's "requests compared" line.
