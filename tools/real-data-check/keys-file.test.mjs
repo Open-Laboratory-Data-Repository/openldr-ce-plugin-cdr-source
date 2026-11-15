@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { checkKeysFile, parseKeys } from './keys-file.mjs';
+import { KeysFileError, checkKeysFile, parseKeys } from './keys-file.mjs';
 
 const repo = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const temps = [];
@@ -49,4 +49,8 @@ test('the file path must be absolute and its folder must pass the dump-folder ch
   const d = mkdtempSync(join(tmpdir(), 'cdr-keys-'));
   temps.push(d);
   assert.equal(checkKeysFile(join(d, 'keys.txt'), repo).problem, null);
+});
+
+test('every error parseKeys raises is a KeysFileError, so a caller can tell it from a system error', () => {
+  for (const t of ['', 'a\n\nb', 'é']) assert.throws(() => parseKeys(t), KeysFileError);
 });

@@ -254,3 +254,34 @@ test('a seq given as text, a row that is a list, and a dictionary row with the w
   assert.throws(() => parseExport(text([good, line('wards', 'parameters', 'w1', 0, {})])), /^Error: line 2: .*detail_name/);
   assert.equal(parseExport(text([line('wards', 'wards', 'w1', 0, {})])).length, 1);
 });
+
+test('a failed write removes no earlier file and leaves no .partial file of its own', () => {
+  const base = temp();
+  const exportFile = join(base, 'export.ndjson');
+  writeFileSync(exportFile, text(rows()));
+  const out = join(base, 'out');
+  mkdirSync(out);
+  const earlier = { 'dict.json': 'old dict', 'raw.ndjson': 'old raw', 'keys.txt': 'old keys' };
+  for (const [name, content] of Object.entries(earlier)) writeFileSync(join(out, name), content);
+  mkdirSync(join(out, 'raw.ndjson.partial')); // opening it for writing fails
+  const r = run(exportFile, out);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^failed: [A-Z_]+\n$/);
+  for (const [name, content] of Object.entries(earlier)) assert.equal(readFileSync(join(out, name), 'utf8'), content);
+  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'keys.txt', 'raw.ndjson', 'raw.ndjson.partial']);
+});
+
+test('a write that fails after the others were written removes the .partial files it made', () => {
+  const base = temp();
+  const exportFile = join(base, 'export.ndjson');
+  writeFileSync(exportFile, text(rows()));
+  const out = join(base, 'out');
+  mkdirSync(out);
+  writeFileSync(join(out, 'dict.json'), 'old dict');
+  writeFileSync(join(out, 'raw.ndjson'), 'old raw');
+  mkdirSync(join(out, 'keys.txt')); // the last file cannot be written over a folder
+  const r = run(exportFile, out);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^failed: [A-Z_]+\n$/);
+  assert.ok(!readdirSync(out).some((n) => n.endsWith('.partial')));
+});

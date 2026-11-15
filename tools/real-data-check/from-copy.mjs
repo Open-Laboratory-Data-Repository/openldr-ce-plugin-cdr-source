@@ -88,19 +88,31 @@ export function groupRows(entries) {
   return { dict, requests, counts: { rows: entries.length, perSet, requests: requests.length, noRegistration } };
 }
 
-/** Writes the three files under a `.partial` name, then renames them. A failure leaves neither. */
 const NAMES = ['dict.json', 'raw.ndjson', 'keys.txt'];
-const clean = (dir) => NAMES.forEach((n) => (rmSync(join(dir, n), { force: true }), rmSync(join(dir, n + '.partial'), { force: true })));
+/** Removes the `.partial` files of the three outputs. It never removes a final-named file. */
+const cleanPartials = (dir) => NAMES.forEach((n) => rmSync(join(dir, n + '.partial'), { force: true }));
 
+/**
+ * Writes the three files under a `.partial` name, in full, then renames each over its final name.
+ * A final-named file from an earlier run is not touched until its rename, which replaces it in one
+ * step. A failure before the renames removes only the `.partial` files, so the earlier files stay.
+ * If a rename fails part-way, the folder may hold new and old final files mixed. That cannot be
+ * undone safely. This is the one case where the folder is left mixed. The `.partial` files that
+ * remain are removed and the error is passed on.
+ */
 function writeFiles(dir, { dict, requests }) {
-  const names = NAMES;
   try {
+    cleanPartials(dir); // stale ones from an earlier run
     writeFileSync(join(dir, 'dict.json.partial'), JSON.stringify(dict));
     writeFileSync(join(dir, 'raw.ndjson.partial'), requests.map((r) => JSON.stringify({ key: r.key, rows: r.rows }) + '\n').join(''));
     writeFileSync(join(dir, 'keys.txt.partial'), requests.map((r) => r.key + '\n').join(''));
-    names.forEach((n) => renameSync(join(dir, n + '.partial'), join(dir, n)));
+    NAMES.forEach((n) => renameSync(join(dir, n + '.partial'), join(dir, n)));
   } catch (err) {
-    clean(dir);
+    try {
+      cleanPartials(dir);
+    } catch {
+      // the original error is the one to report
+    }
     throw err;
   }
 }
@@ -127,7 +139,6 @@ function main() {
   }
   try {
     mkdirSync(folder.path, { recursive: true });
-    clean(folder.path); // only now: an earlier run's files must not be mistaken for this one
     writeFiles(folder.path, grouped);
   } catch (err) {
     console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);

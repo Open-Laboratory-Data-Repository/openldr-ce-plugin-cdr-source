@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { asPluginRow, fetchRecpt, fill, loadToolchain } from '../../tests/plugin-rows.mts';
 import { TANZANIA, loadStageContext, refuseUnlessUtc, stages } from '../../tests/stages.mts';
 import { checkDumpFolder } from './dump-folder.mjs';
-import { parseKeys, checkKeysFile } from './keys-file.mjs';
+import { KeysFileError, parseKeys, checkKeysFile } from './keys-file.mjs';
 import { openOutputs } from './outputs.mjs';
 import { makePicker } from './sample.mjs';
 
@@ -75,7 +75,7 @@ if (keysFile !== null) {
     givenKeys = parseKeys(readFileSync(keysFile, 'utf8'));
   } catch (err) {
     // A parse error names a line number and a reason. Any other error gives only its code.
-    console.error(err && err.code ? `failed: ${err.code}` : err instanceof Error ? err.message : 'failed: error');
+    console.error(err instanceof KeysFileError ? err.message : `failed: ${String((err && err.code) || 'error')}`);
     process.exit(1);
   }
 }
