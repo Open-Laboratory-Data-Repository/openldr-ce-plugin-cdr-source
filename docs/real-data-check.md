@@ -67,6 +67,12 @@ dump's shape by `from-copy.mjs`. The toolchain then decoded the same 3,000 keys 
 | Toolchain time, 6 at once | 554 s | 119 s |
 | Plugin decode time | 17.5 s | 3.1 s |
 
+Both runs were repeated on the same rows at ec44990, after the fixes from the whole-branch
+review: a date reader for years of any length, a faster count pattern, an infinite number, and
+a stricter input check. The counts in the table did not change and no field differed. Those
+fixes change answers only for rows this sample does not hold. Three made-up fixtures cover
+them.
+
 What the audit said in run 3, the same on both sides: 1,438 requests held (an error-level
 finding), 412 with a warning at most, 6,477 with a note at most, 11,673 with nothing. 278
 requests that were not held have no ordered test. The toolchain's FHIR step throws on those and
@@ -98,7 +104,8 @@ come back in a different order, which decides nothing because each dictionary ke
 
 `decode_file --page 500` fed run 3's rows to `source_decode` natively, 500 requests a page,
 dictionaries included in every call as CE would send them. 40 pages took 11.4 s in all. The
-slowest page took 0.44 s. Counts: 1,438 held, 278 errors, matching the table.
+slowest page took 0.44 s. Counts: 1,438 held, 278 errors, matching the table. At ec44990 the
+same run took 10.5 s, slowest page 0.41 s, same counts.
 
 ### Not covered
 
