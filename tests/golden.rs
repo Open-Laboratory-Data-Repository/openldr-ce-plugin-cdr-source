@@ -91,21 +91,11 @@ fn diff(path: &str, expected: &Value, actual: &Value) -> Option<String> {
     }
 }
 
-/// `value` written as JSON text and read back, the way the fixture was read.
-///
-/// serde_json, without its `float_roundtrip` feature, can read a number's text into the double
-/// next to the right one: the fixture's `1.5092475085291999e-19` reads back as
-/// `1.5092475085292e-19`. Both sides go through the same text-to-number step, so a value equal to
-/// the toolchain's, which prints as the same text, compares equal.
-fn as_read_back(value: &Value) -> Value {
-    serde_json::from_str(&value.to_string()).expect("serde_json reads back what it wrote")
-}
-
 /// Decodes one key from `rows` and returns the first difference from `expected`, if any.
 fn check(name: &str, key: &str, rows: &Value, dictionaries: &Value, expected: &Value) -> Option<String> {
     let dict = Dictionaries::from_rows(dictionaries).unwrap_or_else(|e| panic!("{name}: dictionaries: {e}"));
     match decode_request(key, &PageRows::new(rows), &dict) {
-        Ok(r) => diff(name, expected, &as_read_back(&r.to_toolchain_json())),
+        Ok(r) => diff(name, expected, &r.to_toolchain_json()),
         Err(e) => Some(format!("{name}: decode_request failed: {e}")),
     }
 }
@@ -153,7 +143,7 @@ fn check_stage(stage: &str, build: Stage) {
         match build(&f["input"]) {
             None => failures.push(format!("{name}: the {stage} stage gave no value")),
             Some(actual) => {
-                if let Some(d) = diff(&name, expected, &as_read_back(&actual)) {
+                if let Some(d) = diff(&name, expected, &actual) {
                     failures.push(d);
                 }
             }
