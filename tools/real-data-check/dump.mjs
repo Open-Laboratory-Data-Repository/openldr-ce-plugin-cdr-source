@@ -25,12 +25,14 @@
 //   raw.ndjson   per request, the six detail row sets, as CE hands them to the plugin
 //   ts.ndjson    per request, `{ key, stages }`: the toolchain's value for every stage, from
 //                tests/stages.mts (a fixture's "expected")
-//   run.json     `{ now, options }`: the pinned clock and the site options of the run, so the
-//                Rust side can use the same
+//   run.json     `{ now, options, failed }`: the pinned clock and the site options of the run,
+//                so the Rust side can use the same, and how many requests the toolchain failed
+//                on. Those requests are in no other file, so `compare.py` fails the run when
+//                `failed` is above 0
 //
 // The clock is pinned to one `now`, taken when the run starts, for every stage of every request.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,7 +40,7 @@ import { asPluginRow, fetchRecpt, fill, loadToolchain } from '../../tests/plugin
 import { TANZANIA, loadStageContext, refuseUnlessUtc, stages } from '../../tests/stages.mts';
 import { checkDumpFolder } from './dump-folder.mjs';
 import { KeysFileError, parseKeys, checkKeysFile } from './keys-file.mjs';
-import { openOutputs } from './outputs.mjs';
+import { openOutputs, writeRunFile } from './outputs.mjs';
 import { makePicker } from './sample.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -123,7 +125,7 @@ try {
   outputs = openOutputs(outDir); // also removes any file an earlier run left here
   rmSync(runFile, { force: true });
   rmSync(runFile + '.partial', { force: true });
-  writeFileSync(runFile + '.partial', JSON.stringify({ now, options: TANZANIA }) + '\n');
+  writeRunFile(runFile + '.partial', { now, options: TANZANIA, failed: counts.failed });
   const copy = JSON.parse(execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { cwd: crate, encoding: 'utf8' }));
   const pool = await tc.getPool(config);
   const run = async (sql) => (await pool.request().query(sql)).recordset.map(asPluginRow);
@@ -225,6 +227,7 @@ try {
     });
   }
   await outputs.commit();
+  writeRunFile(runFile + '.partial', { now, options: TANZANIA, failed: counts.failed });
   renameSync(runFile + '.partial', runFile);
 } catch (err) {
   console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);

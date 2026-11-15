@@ -21,7 +21,8 @@ and the toolchain's TypeScript give the same value for every field.
    request's rows and the dictionaries with the plugin's own statements, and runs the toolchain
    on the same request, every stage of it, through `tests/stages.mts`. It pins the toolchain's
    clock to one time for the whole run and writes that time and the site options to `run.json`,
-   so the Rust side can use the same. It only sends SELECT statements. It writes its files under
+   so the Rust side can use the same. `run.json` also gives `failed`: how many requests the
+   toolchain threw on. Those requests are in no output file, so they cannot be compared. It only sends SELECT statements. It writes its files under
    a `.partial` name and renames them when the run has succeeded. A failed run removes them and
    exits 1.
 2. `examples/decode_file.rs` decodes the dumped rows with the Rust. It writes all five stages.
@@ -117,7 +118,7 @@ from the source database. Dictionary rows come out in byte order of the key, whe
 the order SQL Server gives (no case). The same rows are there, in a different order for keys that
 differ only by case.
 
-Test it with `node --test tools/real-data-check/*.test.mjs`.
+Test it with `node --test tools/real-data-check/*.test.mjs`. The `compare.py` tests need `python3`.
 
 ## Where the data may go
 
@@ -153,6 +154,11 @@ fails the run. A Rust line that carries other stages but not this one counts aga
 A Rust error line in `rs.ndjson` counts as a request missing in the Rust output, and the count of
 error and bad-line entries is printed. A line in `ts.ndjson` or `rs.ndjson` that cannot be read
 is counted and fails the run. A stage that compared no request fails.
+
+`compare.py` also reads `run.json` and prints `failed in the toolchain: N`. A run with N above 0
+fails, because those requests were never compared. A `run.json` that is missing, cannot be read,
+or has no `failed` count fails too. A `run.json` from before this check has no count, so dump
+that run again.
 
 One known case is counted apart, in the `request` stage only. A request that has two or more
 rows in `births` and differs only in `.DobAge` is "known, two birth rows". The toolchain reads

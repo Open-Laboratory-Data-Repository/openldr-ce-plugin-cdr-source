@@ -3,11 +3,13 @@
 
     python3 compare.py <dir>
 
-Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key. Each line holds a `stages` object with
+Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key, and <dir>/run.json. Each line holds a `stages` object with
 one value per stage. Each stage is compared apart and gets its own block of counts. Prints
 counts, field paths and value types. Never a value and never a key. Exit code 0 when every
 stage of every request is identical or a known case, 1 otherwise. A stage that no Rust line
-carries is reported as not produced by the Rust side, and fails the run.
+carries is reported as not produced by the Rust side, and fails the run. A request the toolchain
+failed on is in neither file, so run.json must give `failed`, the count of them, and the run fails
+when it is above 0 or missing.
 """
 import collections
 import json
@@ -46,6 +48,19 @@ def load(path):
             elif not (isinstance(obj, dict) and 'error' in obj):
                 unreadable += 1
     return out, unreadable, errors
+
+
+def toolchain_failed(path):
+    """The `failed` count run.json gives: a whole number of 0 or more, else None."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            run = json.load(f)
+    except (OSError, ValueError):
+        return None
+    failed = run.get('failed') if isinstance(run, dict) else None
+    if isinstance(failed, int) and not isinstance(failed, bool) and failed >= 0:
+        return failed
+    return None
 
 
 def birth_counts(path):
@@ -206,7 +221,12 @@ def main():
     print(f'requests in the Rust output: {len(rs)}')
     print(f'rs.ndjson error or bad-line entries: {rs_errors}')
     print(f'lines that could not be read: ts.ndjson {ts_unreadable}, rs.ndjson {rs_unreadable}')
-    clean = not ts_unreadable and not rs_unreadable and not rs_errors
+    failed = toolchain_failed(d + '/run.json')
+    if failed is None:
+        print('run.json has no failed count: the toolchain may have failed on requests that are in neither file')
+    else:
+        print(f'failed in the toolchain: {failed}')
+    clean = not ts_unreadable and not rs_unreadable and not rs_errors and failed == 0
     for stage in STAGES:
         clean = compare_stage(stage, ts, rs, births) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
