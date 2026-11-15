@@ -6,6 +6,7 @@ pub mod codebook;
 pub mod collate;
 pub mod dates;
 pub mod dict;
+pub mod fhir;
 pub mod observations;
 pub mod options;
 pub mod payload;

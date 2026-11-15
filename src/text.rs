@@ -70,6 +70,193 @@ pub fn is_empty(s: &str) -> bool {
     js_trim(s).is_empty()
 }
 
+// ---- FHIR primitives ----
+//
+// Copied from openldr_ce `wasm/openldr-v1-import/src/text.rs` (`text` :32, `fhir_id` :126,
+// `is_tz_offset` :151, `fhir_datetime` :191, `parse_range` :309), which ports cdr-toolchain
+// `packages/ce-fhir/src/fhir-primitives.ts` and the range pattern at `fhir-transform.ts:450`.
+
+/// `fhirText` at `fhir-primitives.ts:99-103`: trimmed text, with an empty string as None.
+pub fn fhir_text(raw: Option<&str>) -> Option<String> {
+    let t = js_trim(raw?);
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+/// `fhirId` at `fhir-primitives.ts:6-15`, CE's id rule `[A-Za-z0-9.-]{1,64}`. Other characters
+/// become hyphens, runs collapse, the result is cut to 64 and then stripped of leading and
+/// trailing hyphens.
+pub fn fhir_id(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut last_hyphen = false;
+    for c in js_trim(raw).chars() {
+        let c = if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' };
+        if c == '-' {
+            if last_hyphen {
+                continue;
+            }
+            last_hyphen = true;
+        } else {
+            last_hyphen = false;
+        }
+        out.push(c);
+    }
+    out.truncate(64);
+    let cleaned = out.trim_matches('-');
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+/// `TZ_RE` at `fhir-primitives.ts:18`: "Z", "+HH:MM" or "-HH:MM".
+pub fn is_tz_offset(tz: &str) -> bool {
+    if tz == "Z" {
+        return true;
+    }
+    let b = tz.as_bytes();
+    b.len() == 6
+        && (b[0] == b'+' || b[0] == b'-')
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3] == b':'
+        && b[4].is_ascii_digit()
+        && b[5].is_ascii_digit()
+}
+
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn digits(s: &str, n: usize) -> Option<u32> {
+    if s.len() == n && all_digits(s) {
+        s.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn days_in_month(y: u32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+    }
+}
+
+/// `isRealDate` at `fhir-primitives.ts:30-39`. Its `Date.UTC` round trip refuses a day past the
+/// end of its month, with the Gregorian leap rule; that is what `days_in_month` checks.
+fn is_real_date(y: u32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> bool {
+    y >= 1000 && (1..=12).contains(&mo) && d >= 1 && d <= days_in_month(y, mo) && h <= 23 && mi <= 59 && s <= 59
+}
+
+/// True for an optional ".digits" fraction (or nothing).
+fn is_fraction(s: &str) -> bool {
+    s.is_empty() || (s.starts_with('.') && all_digits(&s[1..]))
+}
+
+/// `fhirDateTime` at `fhir-primitives.ts:54-96`, without its throw: the caller has already checked
+/// `tz` with `is_tz_offset`. A real date stays a date. A real local date and time gets the
+/// offset, with a space turned into `T`. An already zoned value passes through unchecked.
+/// Anything else is None.
+pub fn fhir_datetime(raw: Option<&str>, tz: &str) -> Option<String> {
+    let s = js_trim(raw?);
+    if s.is_empty() || !s.is_ascii() {
+        return None;
+    }
+
+    // Date only: YYYY, YYYY-MM or YYYY-MM-DD.
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() <= 3 && digits(parts[0], 4).is_some() && parts[1..].iter().all(|p| digits(p, 2).is_some()) {
+        let y = digits(parts[0], 4)?;
+        let mo = parts.get(1).and_then(|p| digits(p, 2)).unwrap_or(1);
+        let d = parts.get(2).and_then(|p| digits(p, 2)).unwrap_or(1);
+        return if is_real_date(y, mo, d, 0, 0, 0) { Some(s.to_string()) } else { None };
+    }
+
+    if s.len() < 19 {
+        return None;
+    }
+    let (head, tail) = s.split_at(19);
+    let sep = &head[10..11];
+    let y = digits(&head[0..4], 4);
+    let mo = digits(&head[5..7], 2);
+    let d = digits(&head[8..10], 2);
+    let h = digits(&head[11..13], 2);
+    let mi = digits(&head[14..16], 2);
+    let sec = digits(&head[17..19], 2);
+    let shape = &head[4..5] == "-" && &head[7..8] == "-" && &head[13..14] == ":" && &head[16..17] == ":";
+    let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(sec), true) = (y, mo, d, h, mi, sec, shape) else {
+        return None;
+    };
+
+    // Already zoned: left alone, as ce-fhir does.
+    if sep == "T" {
+        if let Some(i) = tail.find(['Z', '+', '-']) {
+            if is_fraction(&tail[..i]) && is_tz_offset(&tail[i..]) {
+                return Some(s.to_string());
+            }
+        }
+    }
+
+    // Local wall clock: stamp it with the offset, if it is a real instant.
+    if (sep == "T" || sep == " ") && is_fraction(tail) {
+        if !is_real_date(y, mo, d, h, mi, sec) {
+            return None;
+        }
+        return Some(format!("{}{}", s.replacen(' ', "T", 1), tz));
+    }
+    None
+}
+
+/// Scan `-?digits(.digits)?` from the start of `s`. Returns the byte length, or None.
+fn scan_plain(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    if b.first() == Some(&b'-') {
+        i += 1;
+    }
+    let start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    Some(i)
+}
+
+/// `/^\s*(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)\s*$/` at `fhir-transform.ts:450`: "4.0-11.0"
+/// as (4, 11).
+pub fn parse_range(s: &str) -> Option<(f64, f64)> {
+    let s = js_trim(s);
+    let n1 = scan_plain(s)?;
+    let low: f64 = s[..n1].parse().ok()?;
+    let rest = s[n1..].trim_start_matches(is_js_whitespace);
+    let rest = rest.strip_prefix('-')?.trim_start_matches(is_js_whitespace);
+    let n2 = scan_plain(rest)?;
+    if n2 != rest.len() {
+        return None;
+    }
+    Some((low, rest.parse().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +275,72 @@ mod tests {
     }
     #[test] fn fix_bytes_turns_nul_into_space() { assert_eq!(fix_bytes(&latin1(&[0, 65, 0])), vec![' ', 'A', ' ']); }
     #[test] fn is_empty_follows_js_trim() { assert!(is_empty("")); assert!(is_empty(" \t\u{a0}\u{feff}")); assert!(!is_empty("\u{85}")); assert!(!is_empty(" a ")); }
+    // The next four are copied from openldr_ce `wasm/openldr-v1-import/src/text.rs`, with the
+    // calendar and range checks added.
+    #[test]
+    fn fhir_text_trims_and_drops_empty() {
+        assert_eq!(fhir_text(Some("  a b \u{feff}")), Some("a b".to_string()));
+        assert_eq!(fhir_text(Some("   ")), None);
+        assert_eq!(fhir_text(None), None);
+    }
+
+    #[test]
+    fn fhir_id_cleans_and_cuts() {
+        assert_eq!(fhir_id("MZ/2024_000 12"), Some("MZ-2024-000-12".to_string()));
+        assert_eq!(fhir_id("___"), None);
+        assert_eq!(fhir_id(&format!("{}-x", "A".repeat(64))), Some("A".repeat(64)));
+        assert_eq!(fhir_id(&format!("{}-spec", "A".repeat(63))), Some("A".repeat(63)));
+        // An astral character is two UTF-16 units in JavaScript; both become one hyphen there too.
+        assert_eq!(fhir_id("a\u{1f600}b"), Some("a-b".to_string()));
+    }
+
+    #[test]
+    fn datetime_gets_the_offset_and_refuses_what_is_not_a_date() {
+        assert_eq!(fhir_datetime(Some("2024-03-05T14:30:07"), "+02:00"), Some("2024-03-05T14:30:07+02:00".to_string()));
+        assert_eq!(fhir_datetime(Some("2024-03-05 14:30:07.120"), "Z"), Some("2024-03-05T14:30:07.120Z".to_string()));
+        assert_eq!(fhir_datetime(Some("1990-01-15"), "+02:00"), Some("1990-01-15".to_string()));
+        assert_eq!(fhir_datetime(Some("2024-03-05T14:30:07-05:00"), "+02:00"), Some("2024-03-05T14:30:07-05:00".to_string()));
+        assert_eq!(fhir_datetime(Some("2023-02-29"), "+02:00"), None);
+        assert_eq!(fhir_datetime(Some("2024-13-45T99:99:99"), "+02:00"), None);
+        assert_eq!(fhir_datetime(Some("07/20/2024"), "+02:00"), None);
+        assert_eq!(fhir_datetime(Some("0024-01-01"), "+02:00"), None);
+        assert_eq!(fhir_datetime(None, "+02:00"), None);
+        // The calendar check of `isRealDate`: leap years by the Gregorian rule, month ends.
+        assert_eq!(fhir_datetime(Some("2024-02-29"), "Z"), Some("2024-02-29".to_string()));
+        assert_eq!(fhir_datetime(Some("1900-02-29"), "Z"), None);
+        assert_eq!(fhir_datetime(Some("2000-02-29T23:59:59"), "Z"), Some("2000-02-29T23:59:59Z".to_string()));
+        assert_eq!(fhir_datetime(Some("2024-04-31T00:00:00"), "Z"), None);
+        assert_eq!(fhir_datetime(Some("2024-01-01T24:00:00"), "Z"), None);
+        assert_eq!(fhir_datetime(Some("2024"), "Z"), Some("2024".to_string()));
+        assert_eq!(fhir_datetime(Some("2024-13"), "Z"), None);
+        assert_eq!(fhir_datetime(Some("2024-"), "Z"), None);
+        // A zoned value is not checked against the calendar, as the TypeScript does not check it.
+        assert_eq!(fhir_datetime(Some("2024-02-30T10:00:00Z"), "+03:00"), Some("2024-02-30T10:00:00Z".to_string()));
+        // A space with a zone, a dot with no digits, or text after the time is nothing.
+        assert_eq!(fhir_datetime(Some("2024-03-05 14:30:07Z"), "Z"), None);
+        assert_eq!(fhir_datetime(Some("2024-03-05T14:30:07."), "Z"), None);
+        assert_eq!(fhir_datetime(Some("2024-03-05T14:30:07x"), "Z"), None);
+    }
+
+    #[test]
+    fn tz_offsets() {
+        for good in ["Z", "+02:00", "-05:30", "+99:99"] {
+            assert!(is_tz_offset(good), "{good}");
+        }
+        for bad in ["", "z", "+2:00", "02:00", "+0200", "UTC", " +03:00"] {
+            assert!(!is_tz_offset(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("4.0-11.0"), Some((4.0, 11.0)));
+        assert_eq!(parse_range(" -1.5 - 2 "), Some((-1.5, 2.0)));
+        assert_eq!(parse_range("0 - 1 made up"), None);
+        assert_eq!(parse_range("10-20-30"), None);
+        assert_eq!(parse_range("1.-2"), None);
+        assert_eq!(parse_range("see note"), None);
+    }
+
     #[test] fn base64_ignores_padding_and_unknown_characters() { assert_eq!(base64_decode(""), Vec::<u8>::new()); assert_eq!(base64_decode("QQ=="), vec![b'A']); assert_eq!(base64_decode("QU\nJD"), b"ABC".to_vec()); }
 }

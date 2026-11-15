@@ -6,8 +6,7 @@
 //! options and the pinned clock (`input`), and the toolchain's value for each stage (`expected`):
 //! `request`, `observations`, `audit`, `payload` and `fhir`.
 //!
-//! There is one test per stage. A stage that is not built yet has a stub that returns `None` and
-//! an `#[ignore]` naming the task that builds it. That task fills the stub and deletes the mark.
+//! There is one test per stage, and every stage is built.
 //!
 //! Layer proven here: each built stage, natively, on made-up rows. Not proven: the wasm build,
 //! CE's copy around it, and real rows.
@@ -15,6 +14,7 @@
 use cdr_source::audit::audit as audit_request;
 use cdr_source::codebook::Codebook;
 use cdr_source::dict::Dictionaries;
+use cdr_source::fhir::resources;
 use cdr_source::observations::observations_json;
 use cdr_source::options::parse_decode_options;
 use cdr_source::payload::PayloadCtx;
@@ -165,9 +165,22 @@ fn payload(input: &Value) -> Option<Value> {
     Some(to_payload(&req, &ctx))
 }
 
-/// Task 8 builds this: `{ "resources": [...] }`, or `{ "error": true }`.
-fn fhir(_input: &Value) -> Option<Value> {
-    None
+/// The toolchain's `buildCeResources`: `{ "resources": [...] }`, or `{ "error": true }` where it
+/// threw. Built on the payload above, as the toolchain builds it.
+fn fhir(input: &Value) -> Option<Value> {
+    let opts = parse_decode_options(&input["options"]).ok()?;
+    let dict = Dictionaries::from_rows(&input["dictionaries"]).ok()?;
+    let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).ok()?;
+    let key = input["key"].as_str()?;
+    let now = input["now"].as_str()?;
+    let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
+    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, iso_ms(now)?);
+    let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: Some(&report), now_iso: now };
+    let payload = to_payload(&req, &ctx);
+    Some(match resources(&req, &payload, &ctx) {
+        Ok(list) => json!({ "resources": list }),
+        Err(_) => json!({ "error": true }),
+    })
 }
 
 /// Runs one stage over every fixture and compares it with `expected.<stage>`.
@@ -217,7 +230,6 @@ fn payload_stage() {
 }
 
 #[test]
-#[ignore = "stage not built: Task 8"]
 fn fhir_stage() {
     check_stage("fhir", fhir);
 }
