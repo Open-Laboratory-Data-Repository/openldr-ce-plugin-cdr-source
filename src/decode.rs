@@ -54,14 +54,28 @@ pub fn parse_now(s: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
+/// The dictionary sets a decode call must be given, as the copy names them.
+const SETS: [&str; 6] = ["parameters", "panels", "locations", "users", "comments", "wards"];
+/// The details of a request a decode call must be given, as the copy names them.
+const DETAILS: [&str; 6] = ["registration", "tests", "texts", "audit", "births", "taken"];
+
+/// True when `v` is an object that holds a list under every name.
+fn holds_lists(v: Option<&Value>, names: &[&str]) -> bool {
+    v.and_then(Value::as_object).is_some_and(|m| names.iter().all(|n| m.get(*n).is_some_and(Value::is_array)))
+}
+
 /// Decodes one page. See the README for the input and the output.
 ///
-/// A bad option, dictionary set, `now` or `keys` fails the call with a fixed message. A request
-/// that fails gives its own group an `error` code. Neither holds a row value.
+/// A bad option, dictionary set, `now`, `keys` or `rows` fails the call with a fixed message. A
+/// missing set or detail fails it too, so a host that leaves one out learns of it. A request that
+/// fails gives its own group an `error` code. Neither holds a row value.
 pub fn source_decode(input: &Value) -> Result<Value, String> {
     let options = parse_decode_options(input.get("options").unwrap_or(&Value::Null))?;
     let now = input.get("now").and_then(Value::as_str).ok_or(NOW_MESSAGE)?;
     let now_ms = parse_now(now).ok_or(NOW_MESSAGE)?;
+    if !holds_lists(input.get("dictionaries"), &SETS) {
+        return Err("dictionaries must hold the six sets".into());
+    }
     let dictionaries = input.get("dictionaries").unwrap_or(&Value::Null);
     let dict = Dictionaries::from_rows(dictionaries)?;
     let cb = Codebook::from_rows(dictionaries, options.site.limits)?;
@@ -70,6 +84,9 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
         _ => None,
     }
     .ok_or("keys must be a list of texts")?;
+    if !holds_lists(input.get("rows"), &DETAILS) {
+        return Err("rows must hold the six details".into());
+    }
     let page = PageRows::new(input.get("rows").unwrap_or(&Value::Null));
 
     let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &dict, &cb, &options, now, now_ms)).collect();
@@ -263,10 +280,52 @@ mod tests {
     #[test]
     fn a_bad_dictionary_set_fails_the_call() {
         let mut input = page(&["plain-numeric"]);
-        input["dictionaries"]["parameters"] = json!("ZZ-SECRET-VALUE");
+        input["dictionaries"]["parameters"] = json!(["ZZ-SECRET-VALUE"]);
         let e = source_decode(&input).unwrap_err();
         assert_eq!(e, "parameters must be a list of rows");
         assert!(!e.contains("ZZ-SECRET"));
+    }
+
+    #[test]
+    fn a_missing_dictionary_set_fails_the_call() {
+        let want = Err("dictionaries must hold the six sets".to_string());
+        let good = page(&["plain-numeric"]);
+        for set in ["parameters", "panels", "locations", "users", "comments", "wards"] {
+            let mut input = good.clone();
+            input["dictionaries"].as_object_mut().unwrap().remove(set);
+            assert_eq!(source_decode(&input), want, "{set} missing");
+            for bad in [json!(null), json!("ZZ-SECRET-VALUE"), json!({})] {
+                input["dictionaries"][set] = bad.clone();
+                assert_eq!(source_decode(&input), want, "{set} = {bad}");
+            }
+        }
+        for bad in [json!(null), json!([]), json!("x"), json!({})] {
+            let mut input = good.clone();
+            input["dictionaries"] = bad.clone();
+            assert_eq!(source_decode(&input), want, "{bad}");
+        }
+        let mut input = good.clone();
+        input.as_object_mut().unwrap().remove("dictionaries");
+        assert_eq!(source_decode(&input), want);
+        // A set name the plugin does not use is ignored.
+        let mut input = good.clone();
+        input["dictionaries"]["extra"] = json!(5);
+        assert!(source_decode(&input).is_ok());
+    }
+
+    #[test]
+    fn a_missing_detail_fails_the_call() {
+        let want = Err("rows must hold the six details".to_string());
+        let good = page(&["plain-numeric"]);
+        for detail in ["registration", "tests", "texts", "audit", "births", "taken"] {
+            let mut input = good.clone();
+            input["rows"].as_object_mut().unwrap().remove(detail);
+            assert_eq!(source_decode(&input), want, "{detail} missing");
+            for bad in [json!(null), json!("ZZ-SECRET-VALUE"), json!({})] {
+                input["rows"][detail] = bad.clone();
+                assert_eq!(source_decode(&input), want, "{detail} = {bad}");
+            }
+        }
     }
 
     #[test]
@@ -296,6 +355,16 @@ mod tests {
             if let Some(r) = rows {
                 input["rows"] = r;
             }
+            assert_eq!(source_decode(&input), Err("rows must hold the six details".to_string()));
+        }
+        // Six lists that hold odd items, or no row for the key, give the request an error.
+        let empty = json!({ "registration": [], "tests": [], "texts": [], "audit": [], "births": [], "taken": [] });
+        let mut odd = empty.clone();
+        odd["registration"] = json!([5, null, "x", {}]);
+        odd["tests"] = json!([1, null, "x"]);
+        for rows in [empty, odd] {
+            let mut input = no_rows.clone();
+            input["rows"] = rows;
             let out = source_decode(&input).unwrap();
             assert_eq!(groups(&out)[0]["error"], json!("NO_REGISTRATION"));
         }

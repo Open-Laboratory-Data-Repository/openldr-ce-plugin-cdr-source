@@ -54,7 +54,7 @@ It is listed in the manifest's `payload.entrypoints` and nowhere else.
 {
   "options": { "site": "...", "labCode": "...", "tz": "+03:00" },
   "now": "2026-01-01T00:00:00.000Z",
-  "dictionaries": { "parameters": [], "comments": [], "locations": [], "wards": [] },
+  "dictionaries": { "parameters": [], "panels": [], "locations": [], "users": [], "comments": [], "wards": [] },
   "keys": ["..."],
   "rows": { "registration": [], "tests": [], "texts": [], "audit": [], "births": [], "taken": [] }
 }
@@ -62,7 +62,8 @@ It is listed in the manifest's `payload.entrypoints` and nowhere else.
 
 - `now` is required. It is `YYYY-MM-DDTHH:MM:SS`, an optional fraction of 1 to 9 digits, and `Z`.
   The plugin never reads the clock. The caller gives the time.
-- `dictionaries` and `rows` are the sets and details CE copied.
+- `dictionaries` and `rows` are the sets and details CE copied. `dictionaries` must hold all six
+  sets and `rows` all six details, each a list, even when it is empty. A missing one fails the call.
 - `keys` lists the requests to decode. It must be a list of texts.
 
 ### Output
@@ -90,8 +91,9 @@ An `error` is a short code. It never holds a row value.
 - `DUPLICATE_ISOLATE`: two isolates of one request share an id.
 - `BAD_TZ_OFFSET`: the `tz` option is not one the FHIR stage can use.
 
-A bad option, a bad dictionary set, a missing or unreadable `now`, or a `keys` that is not a list of
-texts fails the whole call with a fixed message. It does not name a row value.
+A bad option, a missing or bad dictionary set, a missing detail, a missing or unreadable `now`, or a
+`keys` that is not a list of texts fails the whole call with a fixed message. It does not name a row
+value.
 
 ## Tests
 
