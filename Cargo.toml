@@ -1,0 +1,22 @@
+[package]
+name = "cdr-source"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lets OpenLDR CE copy a laboratory source database"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+
+# extism-pdk links wasm host imports that do not exist natively. Keep it to the wasm
+# target so `cargo test` on this machine builds without it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+extism-pdk = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
