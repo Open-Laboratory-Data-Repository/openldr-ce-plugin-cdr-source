@@ -14,12 +14,18 @@ function setNames(run: CopyRun): string[] {
 }
 
 function totals(run: CopyRun) {
-  const out = { keys: 0, rows: 0, bytes: 0, skipped: 0 };
+  const out = { keys: 0, rows: 0, bytes: 0, skipped: 0, requests: 0, hasRequests: false };
   for (const p of Object.values(run.sets)) {
     out.keys += p.keys;
     out.rows += p.rows;
     out.bytes += p.bytes;
     out.skipped += p.skipped;
+  }
+  // Requests are the keys of the `requests` set alone. Dictionary keys are not requests.
+  const requests = run.sets['requests'];
+  if (requests) {
+    out.requests = requests.keys;
+    out.hasRequests = true;
   }
   return out;
 }
@@ -450,7 +456,9 @@ export function CopyPanel({ pollMs }: { pollMs: number }) {
               <span class="cs-row-main">
                 <span class="cs-status-line" data-testid="copy-status" ref={statusLine} tabIndex={-1}>{statusText}</span>
                 <span class="cs-muted" data-testid="copy-summary">
-                  {t(run.status === 'completed' ? 'copy.summaryDone' : 'copy.summary', { n: formatNumber(sum.keys) })}
+                  {sum.hasRequests
+                    ? t(run.status === 'completed' ? 'copy.summaryDone' : 'copy.summary', { n: formatNumber(sum.requests) })
+                    : t('copy.summaryKeys', { n: formatNumber(sum.keys) })}
                 </span>
               </span>
               <div class="cs-menu" ref={menuRef}>

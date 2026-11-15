@@ -100,8 +100,35 @@ describe('the page', () => {
     expect(byId('copy-set-older').textContent).toMatch(/Done/);
     expect(byId('copy-set-results').textContent).toContain('512 B');
     expect(byId('copy-set-results').textContent).toMatch(/Not started/);
-    // The count of requests read is the sum over the sets.
-    expect(byId('copy-summary').textContent).toContain('1,240,507');
+    // The summary counts the requests set alone. The other sets are not added to it.
+    expect(byId('copy-summary').textContent).toContain('1,240,500');
+    expect(byId('copy-summary').textContent).not.toContain('1,240,507');
+  });
+
+  it('counts requests from the requests set, not from the dictionaries', async () => {
+    const done = copy({
+      status: 'completed',
+      sets: {
+        parameters: { keys: 1547, rows: 1547, bytes: 100, skipped: 0, done: true },
+        requests: { keys: 23000, rows: 400000, bytes: 4096, skipped: 0, done: true },
+      },
+      setOrder: ['parameters', 'requests'],
+    });
+    setup({ list: async () => [done], status: async () => done });
+    await openCopy();
+    expect(byId('copy-summary').textContent).toBe('Requests copied: 23,000.');
+    expect(within(byId('copy-sets')).getAllByRole('columnheader').map((h) => h.textContent)).toContain('Keys read');
+  });
+
+  it('calls the total keys when the copy has no requests set', async () => {
+    const done = copy({
+      status: 'completed',
+      sets: { parameters: { keys: 1547, rows: 1547, bytes: 100, skipped: 0, done: true } },
+      setOrder: ['parameters'],
+    });
+    setup({ list: async () => [done], status: async () => done });
+    await openCopy();
+    expect(byId('copy-summary').textContent).toBe('Keys read: 1,547.');
   });
 
   it('shows the waiting line with the try count and the last error', async () => {
@@ -257,7 +284,7 @@ describe('the page', () => {
     const warning = byId('copy-skipped');
     expect(warning.textContent).toContain('1,236');
     expect(warning.getAttribute('role')).toBe('status');
-    // Finished with requests left out is never shown as a clean finish.
+    // Finished with keys left out is never shown as a clean finish.
     expect(byId('copy-status').textContent).toMatch(/left out/);
   });
 
@@ -266,7 +293,7 @@ describe('the page', () => {
     setup({ list: async () => [done], status: async () => done });
     await openCopy();
     expect(byId('copy-summary').textContent).toBe('Requests copied: 1.');
-    expect(byId('copy-skipped').textContent).toMatch(/^Requests left out: 1\./);
+    expect(byId('copy-skipped').textContent).toMatch(/^Keys left out: 1\./);
     click('copy-menu');
     click('copy-delete');
     expect(byId('copy-delete-dialog').textContent).toContain('Rows: 1.');
