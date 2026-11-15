@@ -24,9 +24,11 @@ and the toolchain's TypeScript give the same value for every field.
    so the Rust side can use the same. It only sends SELECT statements. It writes its files under
    a `.partial` name and renames them when the run has succeeded. A failed run removes them and
    exits 1.
-2. `examples/decode_file.rs` decodes the dumped rows with the Rust. For now it writes the
-   `request` stage only.
+2. `examples/decode_file.rs` decodes the dumped rows with the Rust. It writes all five stages.
 3. `compare.py` compares the two outputs, stage by stage and field by field.
+
+A fourth program, `from-copy.mjs`, replaces the row fetching in `dump.mjs` when the rows come from
+a CE copy. See "Rows from a CE copy" below.
 
 The first program needs the toolchain's `tsx`, so run it from the toolchain's CLI folder. Give
 `<dir>` as an absolute path, as the example does.
@@ -54,6 +56,48 @@ The database must be named `DisalabData`, and the dictionaries must be in `DisaG
 
 The programs print counts and field paths. They never print a row value, a lab number or a
 name. The files in the folder do hold real rows.
+
+## Rows from a CE copy
+
+`dump.mjs` fetches the rows itself and converts them the way CE does, with a hand copy of CE's
+row conversion. That leaves one thing unproven: decoding rows that CE itself copied and stored.
+`from-copy.mjs` closes it. It turns an export of a copy's stored rows into the same `dict.json`
+and `raw.ndjson`, so `decode_file` cannot tell the difference.
+
+The export is a file with one JSON object per line, in any order:
+`{ "set_name", "detail_name", "key", "seq", "row" }`. `set_name` is the plugin's set (`requests`,
+`parameters`, `panels`, `locations`, `users`, `comments` or `wards`). For `requests`, `detail_name`
+is one of `registration`, `tests`, `texts`, `audit`, `births`, `taken`, and `key` is the lab
+number. For a dictionary set, `detail_name` is the set's name and `key` is its own key. `seq` is
+the row's position within its detail and key, from 0. `row` is the row as a plugin receives it.
+
+```sh
+node <cdr-source>/tools/real-data-check/from-copy.mjs <export file> <dir>
+```
+
+It connects to nothing. It prints counts (rows read, rows per set, requests written, requests with
+no registration row) and never a key or a value. A line it cannot read stops it with exit code 1
+and a message that gives the line number and the reason, not the line. A duplicate row (same set,
+detail, key and seq) also stops it. It follows the folder rule below, and it never writes beside
+the export file. It writes both files under a `.partial` name and renames them on success, so a
+failure leaves nothing to read.
+
+It does not write `run.json` or `ts.ndjson`. Those come from the dump step. A run on a copy is:
+
+1. Run `dump.mjs` against the source database into `<dir>` for the same lab numbers as the copy.
+   It gives `ts.ndjson` (the toolchain still reads the source database) and `run.json`. Its own
+   `dict.json` and `raw.ndjson` are replaced in the next step.
+2. Run `from-copy.mjs` on the export into the same `<dir>`.
+3. Run `decode_file` and `compare.py` on `<dir>` as before.
+
+How it differs from a direct run: the rows `decode_file` reads come from CE's store, not from the
+source database. The toolchain side still reads the source database, so the two sides meet only if
+the dump and the copy cover the same lab numbers. A request the copy lacks, or has with a missing
+registration row, shows up in `compare.py` as a difference. Dictionary rows come out in byte order
+of the key, where a direct run has the order SQL Server gives (no case). The same rows are there,
+in a different order for keys that differ only by case.
+
+Test it with `node --test tools/real-data-check/*.test.mjs`.
 
 ## Where the data may go
 
