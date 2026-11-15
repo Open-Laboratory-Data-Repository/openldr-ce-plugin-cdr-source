@@ -45,9 +45,10 @@ export function parseExport(text) {
     if (typeof o.detail_name !== 'string') throw fail(n, 'detail_name is missing or not text');
     if (typeof o.key !== 'string') throw fail(n, 'key is missing or not text');
     if (!Number.isInteger(o.seq) || o.seq < 0) throw fail(n, 'seq is missing or not a whole number from 0');
-    if (!('row' in o) || o.row === null || typeof o.row !== 'object') throw fail(n, 'row is missing or not an object');
+    if (!('row' in o) || o.row === null || typeof o.row !== 'object' || Array.isArray(o.row)) throw fail(n, 'row is missing or not an object');
     if (o.set_name !== REQUESTS && !DICT_SETS.includes(o.set_name)) throw fail(n, 'unknown set');
     if (o.set_name === REQUESTS && !DETAILS.includes(o.detail_name)) throw fail(n, 'unknown detail');
+    if (o.set_name !== REQUESTS && o.detail_name !== o.set_name) throw fail(n, 'detail_name is not the set name');
     out.push({ set_name: o.set_name, detail_name: o.detail_name, key: o.key, seq: o.seq, row: o.row, line: n });
   });
   return out;
@@ -114,7 +115,7 @@ function main() {
     console.error(folder.problem);
     process.exit(2);
   }
-  clean(folder.path); // a file left by an earlier run must not be mistaken for this one, whatever happens next
+  // Read, parse and group everything first. A failure here leaves the folder exactly as it was.
   let grouped;
   try {
     grouped = groupRows(parseExport(readFileSync(exportFile, 'utf8')));
@@ -124,6 +125,7 @@ function main() {
   }
   try {
     mkdirSync(folder.path, { recursive: true });
+    clean(folder.path); // only now: an earlier run's files must not be mistaken for this one
     writeFiles(folder.path, grouped);
   } catch (err) {
     console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);

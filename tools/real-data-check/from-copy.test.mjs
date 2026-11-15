@@ -179,17 +179,77 @@ test('end to end, on a folder outside every work tree', () => {
   assert.deepEqual(readdirSync(base).sort(), ['export.ndjson', 'out']);
 });
 
-test('a bad line exits 1 with the line number, writes no files and removes an earlier run', () => {
+test('a bad line exits 1 with the line number and leaves the folder as it was', () => {
   const base = temp();
   const exportFile = join(base, 'export.ndjson');
   writeFileSync(exportFile, text([line('requests', 'registration', 'A1', 0, {}), 'SECRET-VALUE-9 not json']));
   const out = join(base, 'out');
   mkdirSync(out);
-  writeFileSync(join(out, 'raw.ndjson'), 'stale');
-  writeFileSync(join(out, 'dict.json'), 'stale');
+  writeFileSync(join(out, 'raw.ndjson'), 'earlier raw');
+  writeFileSync(join(out, 'dict.json'), 'earlier dict');
+  writeFileSync(join(out, 'raw.ndjson.partial'), 'earlier partial');
   const r = run(exportFile, out);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /^line 2: not JSON\n$/);
   assert.ok(!r.stdout.includes('SECRET') && !r.stderr.includes('SECRET'));
-  assert.deepEqual(readdirSync(out), []);
+  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'raw.ndjson', 'raw.ndjson.partial']);
+  assert.equal(readFileSync(join(out, 'raw.ndjson'), 'utf8'), 'earlier raw');
+  assert.equal(readFileSync(join(out, 'dict.json'), 'utf8'), 'earlier dict');
+});
+
+test('a missing export file exits 1 and leaves the folder as it was', () => {
+  const base = temp();
+  const out = join(base, 'out');
+  mkdirSync(out);
+  writeFileSync(join(out, 'raw.ndjson'), 'earlier raw');
+  writeFileSync(join(out, 'dict.json'), 'earlier dict');
+  const r = run(join(base, 'no-such-export.ndjson'), out);
+  assert.equal(r.status, 1);
+  assert.equal(r.stderr, 'failed: ENOENT\n');
+  assert.equal(readFileSync(join(out, 'raw.ndjson'), 'utf8'), 'earlier raw');
+  assert.equal(readFileSync(join(out, 'dict.json'), 'utf8'), 'earlier dict');
+});
+
+test('an unwritable folder ends with failed: <code> and no stack trace', () => {
+  const base = temp();
+  const exportFile = join(base, 'export.ndjson');
+  writeFileSync(exportFile, text(rows()));
+  writeFileSync(join(base, 'a-file'), 'x');
+  const r = run(exportFile, join(base, 'a-file', 'out'));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^failed: [A-Z]+\n$/);
+});
+
+test('a success removes stale .partial files and replaces earlier files', () => {
+  const base = temp();
+  const exportFile = join(base, 'export.ndjson');
+  writeFileSync(exportFile, text(rows()));
+  const out = join(base, 'out');
+  mkdirSync(out);
+  writeFileSync(join(out, 'raw.ndjson.partial'), 'stale');
+  writeFileSync(join(out, 'dict.json'), 'old');
+  assert.equal(run(exportFile, out).status, 0);
+  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'raw.ndjson']);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(out, 'dict.json'), 'utf8'))), DICT_SETS);
+});
+
+test('seq is ordered as a number: 2 comes before 10, in a detail and in a dictionary', () => {
+  const input = [
+    line('requests', 'tests', 'A1', 10, { n: 'ten' }),
+    line('requests', 'tests', 'A1', 2, { n: 'two' }),
+    line('requests', 'registration', 'A1', 0, {}),
+    line('users', 'users', 'u1', 10, { n: 'ten' }),
+    line('users', 'users', 'u1', 2, { n: 'two' }),
+  ];
+  const { requests, dict } = groupRows(input);
+  assert.deepEqual(requests[0].rows.tests.map((r) => r.n), ['two', 'ten']);
+  assert.deepEqual(dict.users.map((r) => r.n), ['two', 'ten']);
+});
+
+test('a seq given as text, a row that is a list, and a dictionary row with the wrong detail_name are refused', () => {
+  const good = line('requests', 'registration', 'A1', 0, {});
+  assert.throws(() => parseExport(text([good, { ...good, seq: '3' }])), /^Error: line 2: .*seq/);
+  assert.throws(() => parseExport(text([good, { ...good, row: [1] }])), /^Error: line 2: .*row/);
+  assert.throws(() => parseExport(text([good, line('wards', 'parameters', 'w1', 0, {})])), /^Error: line 2: .*detail_name/);
+  assert.equal(parseExport(text([line('wards', 'wards', 'w1', 0, {})])).length, 1);
 });
