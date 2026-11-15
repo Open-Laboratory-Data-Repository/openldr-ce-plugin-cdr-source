@@ -338,10 +338,12 @@ fn request_extensions(lr: &Value, tz: &str) -> Vec<Value> {
     for a in facts.get("attributes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
         let Some(a) = a.as_object() else { continue };
         let Some(code) = fhir_text(a.get("code").and_then(Value::as_str)) else { continue };
-        // `"valueBoolean" in a` decides which field is read; a value of the wrong type is skipped.
+        // `"valueBoolean" in a` decides which field is read (`fhir-transform.ts:240-247`). Text
+        // there is written as `valueString`, untrimmed. Any other type is skipped.
         let value = if a.contains_key("valueBoolean") {
             match a.get("valueBoolean") {
                 Some(Value::Bool(b)) => json!({ "url": "value", "valueBoolean": b }),
+                Some(Value::String(s)) => json!({ "url": "value", "valueString": s }),
                 _ => continue,
             }
         } else {
@@ -1075,7 +1077,8 @@ mod tests {
         lr["age_days"] = json!(1100);
         lr["source_payload"] = json!({ "request_facts": {
             "rejection_code": "RJ1", "rejection_reason": " Leaked ", "analyzer_code": "AN",
-            "attributes": [{ "code": "newborn", "valueBoolean": false }, { "code": "x", "valueBoolean": "no" },
+            "attributes": [{ "code": "newborn", "valueBoolean": false }, { "code": "x", "valueBoolean": " no " },
+                { "code": "y", "valueBoolean": 5 },
                 { "code": " ", "valueString": "dropped" }, { "code": "therapy", "valueString": " ART " }],
         } });
         let out = to_fhir(&p, TZ).unwrap();
@@ -1100,6 +1103,10 @@ mod tests {
             { "url": "urn:openldr:ext:request-attribute", "extension": [
                 { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "newborn" } },
                 { "url": "value", "valueBoolean": false }] },
+            // A text `valueBoolean` comes out as `valueString`, untrimmed. A number is skipped.
+            { "url": "urn:openldr:ext:request-attribute", "extension": [
+                { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "x" } },
+                { "url": "value", "valueString": " no " }] },
             { "url": "urn:openldr:ext:request-attribute", "extension": [
                 { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "therapy" } },
                 { "url": "value", "valueString": "ART" }] },
