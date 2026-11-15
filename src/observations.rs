@@ -121,6 +121,57 @@ pub fn parse_number(s: &str) -> Option<f64> {
     }
 }
 
+/// The significant digits and the power of ten of `{:e}` text: `5.78e2` gives ("578", 2).
+fn sci_parts(s: &str) -> Option<(String, i32)> {
+    let (m, e) = s.split_once('e')?;
+    Some((m.chars().filter(|c| *c != '.').collect(), e.parse().ok()?))
+}
+
+/// Adds one unit in the last place of a digit string. None when it carries past the first digit.
+fn digits_plus_one(d: &str) -> Option<String> {
+    let mut b = d.as_bytes().to_vec();
+    for i in (0..b.len()).rev() {
+        if b[i] == b'9' {
+            b[i] = b'0';
+        } else {
+            b[i] += 1;
+            return String::from_utf8(b).ok();
+        }
+    }
+    Option::None
+}
+
+/// The shortest digits JavaScript picks for a positive finite `abs`, and their power of ten.
+///
+/// Rust's shortest digits are used, except on a tie: when the exact value lies exactly halfway
+/// between two shortest digit strings, ECMAScript `Number::toString` takes the one whose last
+/// digit is even, and Rust's `Display` takes the upper one. 578.46 as a float widened to a double
+/// is exactly 578.46002197265625, so JavaScript prints ...562 and Rust ...563. The even one is
+/// used only when it reads back to the same double.
+fn js_digits(abs: f64) -> (String, i32) {
+    let shortest = sci_parts(&format!("{abs:e}"));
+    let Some((digits, exp)) = shortest else { return (String::new(), 0) };
+    // 800 places hold every double's exact expansion; the longest has 767 significant digits.
+    let Some((exact, exact_exp)) = sci_parts(&format!("{abs:.800e}")) else { return (digits, exp) };
+    let exact = exact.trim_end_matches('0');
+    let k = digits.len();
+    if exact_exp != exp || exact.len() != k + 1 || !exact.ends_with('5') {
+        return (digits, exp);
+    }
+    let lower = &exact[..k];
+    let Some(upper) = digits_plus_one(lower) else { return (digits, exp) };
+    let even = if (lower.as_bytes()[k - 1] - b'0').is_multiple_of(2) { lower.to_string() } else { upper };
+    if even == digits || even.ends_with('0') {
+        return (digits, exp);
+    }
+    let reads_back = format!("{}.{}e{exp}", &even[..1], &even[1..]).parse::<f64>().ok() == Some(abs);
+    if reads_back {
+        (even, exp)
+    } else {
+        (digits, exp)
+    }
+}
+
 /// JavaScript's `String(n)`.
 pub(crate) fn js_string(n: f64) -> String {
     if n.is_nan() {
@@ -132,16 +183,25 @@ pub(crate) fn js_string(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
+    let sign = if n < 0.0 { "-" } else { "" };
     let abs = n.abs();
+    let (d, exp) = js_digits(abs);
     if abs >= 1e21 || abs < 1e-6 {
         // JavaScript writes an exponent here, with a sign on a positive one.
-        let s = format!("{n:e}");
-        return match s.split_once('e') {
-            Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
-            _ => s,
-        };
+        let mantissa = if d.len() > 1 { format!("{}.{}", &d[..1], &d[1..]) } else { d.clone() };
+        let exp_sign = if exp >= 0 { "+" } else { "" };
+        return format!("{sign}{mantissa}e{exp_sign}{exp}");
     }
-    format!("{n}")
+    // Plain digits, the point placed by the power of ten.
+    let point = exp + 1;
+    let body = if point <= 0 {
+        format!("0.{}{d}", "0".repeat(point.unsigned_abs() as usize))
+    } else if (point as usize) >= d.len() {
+        format!("{d}{}", "0".repeat(point as usize - d.len()))
+    } else {
+        format!("{}.{}", &d[..point as usize], &d[point as usize..])
+    };
+    format!("{sign}{body}")
 }
 
 /// `stringifyNum` at `result-mapping.ts:138-143`: `String(n)`, then `/\.?0+$/` removed when the
@@ -511,6 +571,86 @@ mod tests {
         assert_eq!(stringify_num(12.5f32 as f64), "12.5");
         assert_eq!(stringify_num(0.1f32 as f64), "0.10000000149011612");
         assert_eq!(stringify_num(-3.25), "-3.25");
+    }
+
+    /// Floats widened to doubles whose two shortest texts are equally close. Toolchain text first,
+    /// then Rust's `Display`. Node's `String(Math.fround(x))` gives the first, checked 2026-11-15.
+    const TIES: [(f32, &str, &str); 12] = [
+        (578.46, "578.4600219726562", "578.4600219726563"),
+        (854.17, "854.1699829101562", "854.1699829101563"),
+        (642.96, "642.9600219726562", "642.9600219726563"),
+        (21.58815, "21.588150024414062", "21.588150024414063"),
+        (974.42, "974.4199829101562", "974.4199829101563"),
+        (709.44, "709.4400024414062", "709.4400024414063"),
+        (732.41, "732.4099731445312", "732.4099731445313"),
+        (632.43, "632.4299926757812", "632.4299926757813"),
+        (106.4147, "106.41470336914062", "106.41470336914063"),
+        (91.3085, "91.30850219726562", "91.30850219726563"),
+        (525.16, "525.1599731445312", "525.1599731445313"),
+        (22.11, "22.110000610351562", "22.110000610351563"),
+    ];
+
+    #[test]
+    fn a_tie_between_two_shortest_texts_takes_the_even_one() {
+        for (x, toolchain, rust) in TIES {
+            let n = x as f64;
+            assert_eq!(format!("{n}"), rust, "the value is built as the report gives it");
+            assert_eq!(toolchain.parse::<f64>().unwrap(), n, "both texts read back to one double");
+            assert_eq!(js_string(n), toolchain);
+            assert_eq!(js_string(-n), format!("-{toolchain}"));
+            assert_eq!(stringify_num(n), toolchain);
+        }
+    }
+
+    #[test]
+    fn a_number_with_no_tie_prints_as_before() {
+        for (n, want) in [
+            (0.1 + 0.2, "0.30000000000000004"),
+            (4.5, "4.5"),
+            (1e21, "1e+21"),
+            (1.5e100, "1.5e+100"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (0.1f32 as f64, "0.10000000149011612"),
+        ] {
+            assert_eq!(js_string(n), want, "{n:e}");
+        }
+    }
+
+    /// The first float at or above `from` whose double has two equally close shortest texts and
+    /// whose lower one ends in an odd digit. Found with Rust's `Display` and the exact expansion,
+    /// not with `js_string`.
+    fn first_tie_with_odd_lower(from: f32) -> f64 {
+        let mut bits = from.to_bits();
+        loop {
+            let n = f32::from_bits(bits) as f64;
+            bits += 1;
+            let shortest = format!("{n:e}");
+            let (m, e) = shortest.split_once('e').unwrap();
+            let digits: String = m.chars().filter(|c| *c != '.').collect();
+            let exact = format!("{n:.800e}");
+            let (xm, xe) = exact.split_once('e').unwrap();
+            let x: String = xm.chars().filter(|c| *c != '.').collect();
+            let x = x.trim_end_matches('0');
+            if xe != e || x.len() != digits.len() + 1 || !x.ends_with('5') {
+                continue;
+            }
+            let lower_last = x.as_bytes()[digits.len() - 1] - b'0';
+            if lower_last % 2 == 1 {
+                return n;
+            }
+        }
+    }
+
+    #[test]
+    fn a_tie_whose_lower_text_is_odd_keeps_the_upper_one() {
+        let n = first_tie_with_odd_lower(578.46);
+        // Exactly 578.46014404296875: the lower text ends in 7, the upper in 8.
+        assert_eq!(n, 578.4601440429688);
+        assert_eq!(format!("{n:.14}"), "578.46014404296875");
+        // Node 24: String(Math.fround(578.4601440429688)) is "578.4601440429688".
+        assert_eq!(js_string(n), "578.4601440429688");
+        assert_eq!(js_string(n), format!("{n}"));
     }
 
     fn obs(panel: &str, index: f64, datestamp: Option<&str>) -> Obs {

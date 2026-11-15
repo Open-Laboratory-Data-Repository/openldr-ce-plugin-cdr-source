@@ -10,7 +10,7 @@ use crate::audit_vocab::{
     is_valid_microscopy_count, kinds_compatible, list_control_chars,
 };
 use crate::codebook::Codebook;
-use crate::observations::{flatten, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
+use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
 use crate::request::{js_number, Request};
 use crate::text::js_trim;
 use serde_json::{Map, Value};
@@ -97,28 +97,6 @@ fn describe_specimen<'c>(cb: &'c Codebook, code: Option<&str>) -> &'c str {
         Some(c) if !c.is_empty() => cb.specimen_entry(c).map_or("", |e| e.description.as_str()),
         _ => "",
     }
-}
-
-/// JavaScript's `String(n)`, for the numbers in messages.
-fn js_string(n: f64) -> String {
-    if n.is_nan() {
-        return "NaN".into();
-    }
-    if n.is_infinite() {
-        return if n > 0.0 { "Infinity".into() } else { "-Infinity".into() };
-    }
-    if n == 0.0 {
-        return "0".into();
-    }
-    let abs = n.abs();
-    if abs >= 1e21 || abs < 1e-6 {
-        let s = format!("{n:e}");
-        return match s.split_once('e') {
-            Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
-            _ => s,
-        };
-    }
-    format!("{n}")
 }
 
 // ---- the rules ----
