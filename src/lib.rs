@@ -5,6 +5,7 @@ pub mod dict;
 pub mod options;
 pub mod queries;
 pub mod records;
+pub mod site;
 pub mod request;
 pub mod sqlcmp;
 pub mod text;
