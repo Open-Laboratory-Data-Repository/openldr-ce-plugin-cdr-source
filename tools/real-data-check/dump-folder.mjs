@@ -21,17 +21,26 @@ function inside(parent, child) {
 }
 
 /**
- * Null when the dump may go in `dir`, else a one-line reason.
- * `repo` is this repository's root. The folder must be absolute. A folder inside any git work
- * tree is refused, because git would pick up the real rows. The one exception is this
- * repository's `tools/real-data-check/data/` folder, which .gitignore covers.
+ * Decides where the dump may go. Returns `{ problem, path }`.
+ * On refusal, `problem` is a one-line reason and `path` is null. When the dump may go in `dir`,
+ * `problem` is null and `path` is the resolved path that was checked. The caller must create and
+ * write that path, not `dir`, because the operating system resolves a link in `dir` after `..`
+ * has been applied, and the check does not.
+ * `repo` is this repository's root. The folder must be absolute and must have no `..` segment.
+ * A folder inside any git work tree is refused, because git would pick up the real rows. The one
+ * exception is this repository's `tools/real-data-check/data/` folder, which .gitignore covers.
  */
 export function checkDumpFolder(dir, repo) {
-  if (!isAbsolute(dir)) return 'refused: the folder must be an absolute path';
+  if (!isAbsolute(dir)) return refuse('the folder must be an absolute path');
+  if (dir.split(/[\\/]/).includes('..')) return refuse('the folder must not contain a ".." segment');
   const real = realish(dir);
-  if (inside(realish(join(repo, 'tools', 'real-data-check', 'data')), real)) return null;
+  if (inside(realish(join(repo, 'tools', 'real-data-check', 'data')), real)) return { problem: null, path: real };
   for (let cur = real; ; cur = dirname(cur)) {
-    if (existsSync(join(cur, '.git'))) return 'refused: the folder is inside a git work tree';
-    if (dirname(cur) === cur) return null;
+    if (existsSync(join(cur, '.git'))) return refuse('the folder is inside a git work tree');
+    if (dirname(cur) === cur) return { problem: null, path: real };
   }
+}
+
+function refuse(reason) {
+  return { problem: `refused: ${reason}`, path: null };
 }

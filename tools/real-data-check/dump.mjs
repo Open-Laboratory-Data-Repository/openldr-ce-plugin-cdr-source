@@ -3,7 +3,7 @@
 //   cd <cdr-toolchain>/apps/cli
 //   TZ=UTC node --import tsx <cdr-source>/tools/real-data-check/dump.mjs <dir> <sample size> [--concurrency <n>]
 //
-// <dir> must be an absolute path. It may not be inside a git work tree, except this repository's
+// <dir> must be an absolute path with no ".." segment. It may not be inside a git work tree, except this repository's
 // tools/real-data-check/data/ folder, which .gitignore covers.
 //
 // The connection comes from the environment, as separate values:
@@ -40,11 +40,12 @@ if (!dir || !Number.isInteger(sampleSize) || sampleSize < 1 || !Number.isInteger
   process.exit(2);
 }
 // Before any connection, and before any file is made: real rows must not land where git sees them.
-const folderProblem = checkDumpFolder(dir, crate);
-if (folderProblem) {
-  console.error(folderProblem);
+const folder = checkDumpFolder(dir, crate);
+if (folder.problem) {
+  console.error(folder.problem);
   process.exit(2);
 }
+const outDir = folder.path; // write to the path that was checked, never to the argument
 if (process.env.TZ !== 'UTC') {
   console.error('run with TZ=UTC');
   process.exit(2);
@@ -86,8 +87,8 @@ let short = null;
 const errorNames = {};
 
 try {
-  mkdirSync(dir, { recursive: true });
-  outputs = openOutputs(dir); // also removes any file an earlier run left here
+  mkdirSync(outDir, { recursive: true });
+  outputs = openOutputs(outDir); // also removes any file an earlier run left here
   const copy = JSON.parse(execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { cwd: crate, encoding: 'utf8' }));
   const pool = await tc.getPool(config);
   const run = async (sql) => (await pool.request().query(sql)).recordset.map(asPluginRow);
