@@ -37,6 +37,9 @@ pub fn expected(name: &str, stage: &str, fixture: &Value) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("overrides").join(format!("{name}.json"));
     let Ok(text) = fs::read_to_string(&path) else { return out };
     let ops: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let stages = ["request", "observations", "audit", "payload", "fhir"];
+    let bad = |op: &Value| !op["stage"].as_str().is_some_and(|s| stages.contains(&s)) || !op["fault"].is_string() || !op["path"].is_string() || op.get("was") == op.get("now");
+    assert!(!ops.iter().any(bad), "{name}: an operation has a bad stage, fault or path, or was equals now");
     for op in ops.iter().filter(|op| op["stage"] == stage) {
         let p = op["path"].as_str().unwrap_or_else(|| panic!("{name}: an operation has no path"));
         let all = steps(p);

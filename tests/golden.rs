@@ -273,11 +273,36 @@ fn overrides_for(name: &str) -> Result<Vec<Value>, String> {
         return Ok(Vec::new());
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("{name}: cannot read the override file: {e}"))?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Array(ops)) => Ok(ops),
-        Ok(_) => Err(format!("{name}: the override file is not a list")),
-        Err(e) => Err(format!("{name}: the override file is not JSON: {e}")),
+    let ops = match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Array(ops)) => ops,
+        Ok(_) => return Err(format!("{name}: the override file is not a list")),
+        Err(e) => return Err(format!("{name}: the override file is not JSON: {e}")),
+    };
+    check_operations(name, &ops)?;
+    Ok(ops)
+}
+
+const STAGES: [&str; 5] = ["request", "observations", "audit", "payload", "fhir"];
+
+/// Every operation of a file names one of the five stages, has a text `fault` and `path`, and
+/// changes something: `was` and `now` differ. An operation for no stage would never be applied.
+fn check_operations(name: &str, ops: &[Value]) -> Result<(), String> {
+    for (n, op) in ops.iter().enumerate() {
+        let fail = |why: &str| Err(format!("{name}: operation {n}: {why}"));
+        if !op["stage"].as_str().is_some_and(|s| STAGES.contains(&s)) {
+            return fail("the stage is not one of the five");
+        }
+        if !op["fault"].is_string() {
+            return fail("the fault is not a text");
+        }
+        if !op["path"].is_string() {
+            return fail("the path is not a text");
+        }
+        if op.get("was") == op.get("now") {
+            return fail("was equals now");
+        }
     }
+    Ok(())
 }
 
 fn overrides_dir() -> PathBuf {
@@ -507,6 +532,30 @@ fn a_malformed_override_is_an_error_that_names_the_path() {
         assert!(r.as_ref().unwrap_err().contains(&path), "{path}: {r:?}");
     }
     assert_eq!(e, json!({ "a": [1], "o": {} }));
+}
+
+#[test]
+fn an_override_with_a_bad_stage_or_no_change_fails() {
+    let good = json!({ "fault": "f", "stage": "payload", "path": ".a", "was": 1, "now": 2 });
+    assert_eq!(check_operations("x", &[good.clone()]), Ok(()));
+    let with = |key: &str, value: Value| {
+        let mut op = good.clone();
+        op[key] = value;
+        op
+    };
+    let mut no_stage = good.clone();
+    no_stage.as_object_mut().unwrap().remove("stage");
+    let cases = [
+        (with("stage", json!("payloads")), "stage"),
+        (no_stage, "stage"),
+        (with("fault", json!(1)), "fault"),
+        (with("path", json!(["a"])), "path"),
+        (with("now", json!(1)), "was equals now"),
+    ];
+    for (op, why) in cases {
+        let r = check_operations("x", &[good.clone(), op.clone()]);
+        assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{op}: {r:?}");
+    }
 }
 
 #[test]
