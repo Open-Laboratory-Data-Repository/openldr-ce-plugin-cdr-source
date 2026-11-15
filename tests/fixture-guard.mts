@@ -54,3 +54,15 @@ export function refuseConnection(connection: string | undefined): string | null 
   }
   return null;
 }
+
+/**
+ * Whether the generator may drop and recreate one database, from what the query returned.
+ * `db` is the id of the database, or null when there is none. `marker` is the id of the marker
+ * table in it, or null when it has none. Only a database that does not exist, or one that exists
+ * and has the marker (a number), may go. Anything else is refused, so a changed query that
+ * returns the wrong column name refuses instead of dropping.
+ */
+export function mayDrop(found: { db?: unknown; marker?: unknown }): boolean {
+  if (found.db === null) return true;
+  return typeof found.db === 'number' && typeof found.marker === 'number';
+}

@@ -26,7 +26,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { MARKER_TABLE, refuseConnection } from './fixture-guard.mts';
+import { MARKER_TABLE, mayDrop, refuseConnection } from './fixture-guard.mts';
 import { asPluginRow, fill, loadToolchain, quote, toolchainRequest } from './plugin-rows.mts';
 
 const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
@@ -403,8 +403,8 @@ const DATABASES = ['DisalabData', 'DisaGlobal', 'DisalabDict'];
 for (const db of DATABASES) {
   const found = (await master.request().query(
     `SELECT DB_ID('${db}') AS [db], OBJECT_ID('[${db}].[dbo].[${MARKER_TABLE}]') AS [marker]`,
-  )).recordset[0] as { db: number | null; marker: number | null };
-  if (found.db !== null && found.marker === null) {
+  )).recordset[0] as { db?: unknown; marker?: unknown };
+  if (!mayDrop(found)) {
     console.error(`refused: database ${db} exists and has no [dbo].[${MARKER_TABLE}], so this script did not make it`);
     process.exit(2);
   }

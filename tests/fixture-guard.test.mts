@@ -1,7 +1,7 @@
 // Run with: node --test tests/fixture-guard.test.mts
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connectionPort, refuseConnection } from './fixture-guard.mts';
+import { connectionPort, mayDrop, refuseConnection } from './fixture-guard.mts';
 
 const conn = (server: string) => `${server};Database=DisalabData;User Id=sa;Password=x;Encrypt=false;TrustServerCertificate=true`;
 
@@ -57,4 +57,31 @@ test('a separate port key is refused, even when it agrees', () => {
   // The two accepted forms are still accepted.
   assert.equal(refuseConnection(conn('Server=h,14331')), null);
   assert.equal(refuseConnection(conn('Data Source=h,14339')), null);
+});
+
+test('a database that exists with a numeric marker may be dropped', () => {
+  assert.equal(mayDrop({ db: 7, marker: 123456 }), true);
+});
+
+test('a database that exists with a null marker is refused', () => {
+  assert.equal(mayDrop({ db: 7, marker: null }), false);
+});
+
+test('a database that exists with an undefined marker is refused', () => {
+  assert.equal(mayDrop({ db: 7, marker: undefined }), false);
+  assert.equal(mayDrop({ db: 7 }), false);
+});
+
+test('a database that exists with a marker that is not a number is refused', () => {
+  assert.equal(mayDrop({ db: 7, marker: '123' }), false);
+});
+
+test('a database that does not exist may be created', () => {
+  assert.equal(mayDrop({ db: null, marker: null }), true);
+  assert.equal(mayDrop({ db: null }), true);
+});
+
+test('an answer that says nothing about the database is refused', () => {
+  assert.equal(mayDrop({}), false);
+  assert.equal(mayDrop({ marker: 5 }), false);
 });
