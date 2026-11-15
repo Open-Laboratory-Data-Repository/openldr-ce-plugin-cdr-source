@@ -204,19 +204,21 @@ pub(crate) fn js_string(n: f64) -> String {
     format!("{sign}{body}")
 }
 
-/// `stringifyNum` at `result-mapping.ts:138-143`: `String(n)`, then `/\.?0+$/` removed when the
-/// text has a dot. That also eats the zeros of an exponent (`1.5e+100` gives `1.5e+1`). A known
-/// fault, kept.
+/// `stringifyNum` at `result-mapping.ts:178-183`: `String(n)`, then `/\.?0+$/` removed when the
+/// text has a dot. The toolchain also ate the zeros of an exponent (`1.5e+100` gave `1.5e+1`).
+/// That fault is fixed here: only the part before `e` loses its trailing zeros.
 pub fn stringify_num(n: f64) -> String {
     let s = js_string(n);
     if !n.is_finite() || !s.contains('.') {
         return s;
     }
-    let kept = s.trim_end_matches('0');
-    if kept.len() == s.len() {
-        return s;
-    }
-    kept.strip_suffix('.').unwrap_or(kept).to_string()
+    let (mantissa, exponent) = match s.find('e') {
+        Some(at) => s.split_at(at),
+        None => (s.as_str(), ""),
+    };
+    let kept = mantissa.trim_end_matches('0');
+    let kept = kept.strip_suffix('.').unwrap_or(kept);
+    format!("{kept}{exponent}")
 }
 
 // ---- flatten ----
@@ -553,9 +555,24 @@ mod tests {
         assert_eq!(stringify_num(4.5), "4.5");
         assert_eq!(stringify_num(40.0), "40");
         assert_eq!(stringify_num(1e21), "1e+21");
-        // The toolchain's zero-stripping also eats the zeros of an exponent. A fault, kept for now.
-        assert_eq!(stringify_num(1.5e100), "1.5e+1");
         assert_eq!(stringify_num(f64::INFINITY), "Infinity");
+    }
+
+    #[test]
+    fn a_number_keeps_its_whole_exponent() {
+        assert_eq!(stringify_num(1e30_f32 as f64), "1.0000000150474662e+30");
+        assert_eq!(stringify_num(2e-10_f32 as f64), "2.000000026702864e-10");
+        assert_eq!(stringify_num(3e-30_f32 as f64), "3.0000000095132306e-30");
+        assert_eq!(stringify_num(-2e-10_f32 as f64), "-2.000000026702864e-10");
+        assert_eq!(stringify_num(1.5e100), "1.5e+100");
+        assert_eq!(stringify_num(1e21), "1e+21");
+    }
+
+    #[test]
+    fn a_plain_number_still_loses_its_trailing_zeros() {
+        assert_eq!(stringify_num(4.5), "4.5");
+        assert_eq!(stringify_num(5.0), "5");
+        assert_eq!(stringify_num(0.1 + 0.2), "0.30000000000000004");
     }
 
     #[test]
@@ -564,7 +581,7 @@ mod tests {
         assert_eq!(stringify_num(f64::NEG_INFINITY), "-Infinity");
         assert_eq!(stringify_num(-0.0), "0");
         assert_eq!(stringify_num(1e-7), "1e-7");
-        assert_eq!(stringify_num(1.2e-10), "1.2e-1");
+        assert_eq!(stringify_num(1.2e-10), "1.2e-10");
         assert_eq!(stringify_num(0.000001), "0.000001");
         assert_eq!(stringify_num(1e20), "100000000000000000000");
         assert_eq!(stringify_num(0.1 + 0.2), "0.30000000000000004");

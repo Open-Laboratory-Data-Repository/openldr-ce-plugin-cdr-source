@@ -38,5 +38,30 @@
     "paths": [
       ".isolates[].organism_type"
     ]
+  },
+  {
+    "fault": "exponent-zeros",
+    "stage": "observations",
+    "paths": [
+      ".all[].valueStr",
+      ".kept[].valueStr"
+    ]
+  },
+  {
+    "fault": "exponent-zeros",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[].details.value",
+      ".anomalies[].message"
+    ]
+  },
+  {
+    "fault": "exponent-zeros",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[].details.value",
+      ".data_quality.anomalies[].message",
+      ".lab_results[].result_value"
+    ]
   }
 ]
