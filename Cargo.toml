@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 serde_json = "1"
 
 [dev-dependencies]
+# Cargo merges features, so under `cargo test` the library also parses floats this way, more
+# exactly than the wasm build does. Nothing depends on it today: the plugin's input holds whole
+# numbers only, and the feature does not change how a number prints.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 # extism-pdk links wasm host imports that do not exist natively. Keep it to the wasm
