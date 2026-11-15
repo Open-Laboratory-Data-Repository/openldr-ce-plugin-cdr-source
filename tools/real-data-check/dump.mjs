@@ -1,0 +1,192 @@
+// Dumps a sample of requests from a source database, for the real-data check.
+//
+//   cd <cdr-toolchain>/apps/cli
+//   TZ=UTC node --import tsx <cdr-source>/tools/real-data-check/dump.mjs <dir> <sample size> [--concurrency <n>]
+//
+// <dir> must be an absolute path. It may not be inside a git work tree, except this repository's
+// tools/real-data-check/data/ folder, which .gitignore covers.
+//
+// The connection comes from the environment, as separate values:
+//   CDR_CHECK_HOST, CDR_CHECK_PORT, CDR_CHECK_USER, CDR_CHECK_PASSWORD
+//
+// This file only reads. Every statement it sends is one SELECT. It prints counts only: never a
+// row value, a lab number, a name, an error message or the connection.
+//
+// Output in <dir>, written under a `.partial` name and renamed only when the run has succeeded.
+// A failed run removes them and exits 1, so no half-written file is left to be compared.
+//   dict.json    the six dictionaries, whole, as CE hands them to the plugin
+//   raw.ndjson   per request, the six detail row sets, as CE hands them to the plugin
+//   ts.ndjson    per request, the toolchain's JSON (a fixture's "expected")
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { asPluginRow, fill, loadToolchain, toolchainRequest } from '../../tests/plugin-rows.mts';
+import { checkDumpFolder } from './dump-folder.mjs';
+import { openOutputs } from './outputs.mjs';
+import { makePicker } from './sample.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const crate = dirname(dirname(here));
+
+const args = process.argv.slice(2);
+const flag = args.indexOf('--concurrency');
+const concurrency = flag >= 0 ? Number(args.splice(flag, 2)[1]) : 6;
+const [dir, sampleArg] = args;
+const sampleSize = Number(sampleArg);
+if (!dir || !Number.isInteger(sampleSize) || sampleSize < 1 || !Number.isInteger(concurrency) || concurrency < 1) {
+  console.error('usage: dump.mjs <dir> <sample size> [--concurrency <n>]');
+  process.exit(2);
+}
+// Before any connection, and before any file is made: real rows must not land where git sees them.
+const folderProblem = checkDumpFolder(dir, crate);
+if (folderProblem) {
+  console.error(folderProblem);
+  process.exit(2);
+}
+if (process.env.TZ !== 'UTC') {
+  console.error('run with TZ=UTC');
+  process.exit(2);
+}
+const env = process.env;
+for (const name of ['CDR_CHECK_HOST', 'CDR_CHECK_PORT', 'CDR_CHECK_USER', 'CDR_CHECK_PASSWORD']) {
+  if (!env[name]) {
+    console.error(`${name} is not set`);
+    process.exit(2);
+  }
+}
+
+// One object, handed both to getPool and to the toolchain, so both share one pool.
+const config = {
+  server: env.CDR_CHECK_HOST,
+  port: Number(env.CDR_CHECK_PORT),
+  user: env.CDR_CHECK_USER,
+  password: env.CDR_CHECK_PASSWORD,
+  database: 'DisalabData',
+  options: { encrypt: false, trustServerCertificate: true },
+  requestTimeout: 120000,
+  pool: { max: 8 },
+};
+const server = { config: { database: { driver: 'mssql', connection_string: config } } };
+
+const DETAILS = ['registration', 'tests', 'texts', 'audit', 'births', 'taken'];
+const KEY_PAGE = 10000;
+const DICT_PAGE = 1000;
+const DETAIL_PAGE = 200;
+
+/** A key as SQL Server compares it here: no case, no trailing spaces. */
+const sqlKey = (s) => String(s ?? '').replace(/ +$/, '').toUpperCase();
+
+const started = Date.now();
+const tc = await loadToolchain();
+const counts = { total: 0, sampled: 0, decoded: 0, failed: 0 };
+let outputs = null;
+let short = null;
+const errorNames = {};
+
+try {
+  mkdirSync(dir, { recursive: true });
+  outputs = openOutputs(dir); // also removes any file an earlier run left here
+  const copy = JSON.parse(execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { cwd: crate, encoding: 'utf8' }));
+  const pool = await tc.getPool(config);
+  const run = async (sql) => (await pool.request().query(sql)).recordset.map(asPluginRow);
+
+  const requests = copy.sets.find((s) => s.name === 'requests');
+  const dictSets = copy.sets.filter((s) => s.name !== 'requests');
+
+  // Dictionaries, whole, a page at a time until a page comes back empty.
+  const dictionaries = {};
+  for (const set of dictSets) {
+    const all = [];
+    let after = '';
+    for (;;) {
+      const page = await run(fill(set.keyQuery.sql, { limit: DICT_PAGE, after }));
+      if (page.length === 0) break;
+      all.push(...page);
+      after = String(page[page.length - 1].__key);
+    }
+    dictionaries[set.name] = all;
+  }
+  outputs.writeDict(dictionaries);
+
+  // Rows spread across the whole table in key order: exactly the sample size when the table is
+  // bigger, every row when it is not.
+  const countRow = (await pool.request().query('SELECT COUNT(*) AS [n] FROM [DisalabData].[dbo].[REGDAT4]')).recordset[0];
+  counts.total = Number(countRow.n);
+  const pick = makePicker(counts.total, sampleSize);
+  const keys = [];
+  let seen = 0;
+  let after = '';
+  for (;;) {
+    const page = await run(fill(requests.keyQuery.sql, { limit: KEY_PAGE, after }));
+    if (page.length === 0) break;
+    for (const row of page) {
+      if (pick(seen)) keys.push(String(row.LabNo));
+      seen++;
+    }
+    after = String(page[page.length - 1].LabNo);
+  }
+  counts.sampled = keys.length;
+  if (counts.total <= sampleSize) short = `the table has ${counts.total} requests, no more than the sample size, so all were taken`;
+  if (keys.length < Math.min(sampleSize, counts.total)) {
+    short = `WARNING: sampled ${keys.length}, fewer than the ${Math.min(sampleSize, counts.total)} wanted (the table changed while it was read?)`;
+  }
+
+  const { raw, ts } = outputs;
+
+  for (let at = 0; at < keys.length; at += DETAIL_PAGE) {
+    const pageKeys = keys.slice(at, at + DETAIL_PAGE);
+
+    // The six detail sets for this page of keys, grouped by key.
+    const grouped = new Map(pageKeys.map((k) => [sqlKey(k), Object.fromEntries(DETAILS.map((d) => [d, []]))]));
+    for (const d of requests.detailQueries) {
+      for (const row of await run(fill(d.sql, { keys: pageKeys }))) {
+        grouped.get(sqlKey(row.__key))?.[d.name].push(row);
+      }
+    }
+
+    // The toolchain, several requests at once. It makes up to three database calls a result.
+    const results = new Array(pageKeys.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < pageKeys.length) {
+        const i = next++;
+        try {
+          results[i] = { ok: await toolchainRequest(tc, pageKeys[i], server) };
+        } catch (err) {
+          results[i] = { name: String((err && (err.code || err.name)) || 'error') };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, pageKeys.length) }, worker));
+
+    pageKeys.forEach((key, i) => {
+      const r = results[i];
+      if ('ok' in r) {
+        raw.write(JSON.stringify({ key, rows: grouped.get(sqlKey(key)) }) + '\n');
+        ts.write(JSON.stringify({ key, request: r.ok }) + '\n');
+        counts.decoded++;
+      } else {
+        counts.failed++;
+        errorNames[r.name] = (errorNames[r.name] ?? 0) + 1;
+      }
+    });
+  }
+  await outputs.commit();
+} catch (err) {
+  console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);
+  process.exitCode = 1;
+  if (outputs) await outputs.discard();
+}
+
+await tc.closeAllPools();
+console.log(`requests in the table: ${counts.total}`);
+console.log(`sampled: ${counts.sampled}`);
+if (short) console.log(short);
+if (process.exitCode) console.log('the run failed: no output files were kept');
+console.log(`decoded by the toolchain: ${counts.decoded}`);
+console.log(`failed in the toolchain: ${counts.failed}`);
+for (const [name, n] of Object.entries(errorNames)) console.log(`  error ${name}: ${n}`);
+console.log(`seconds: ${Math.round((Date.now() - started) / 1000)}`);
+process.exit(process.exitCode ?? 0);

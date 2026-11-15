@@ -1,0 +1,40 @@
+//! cdr-source: a plugin that lets OpenLDR CE copy a laboratory source database.
+
+pub mod dates;
+pub mod dict;
+pub mod options;
+pub mod queries;
+pub mod records;
+pub mod request;
+pub mod sqlcmp;
+pub mod text;
+
+use serde_json::Value;
+
+/// Lists the sets CE copies. Reads `input.options`, which may be missing or null.
+pub fn import_copy(input: &Value) -> Result<Value, String> {
+    let options = crate::options::parse_copy_options(input.get("options").unwrap_or(&Value::Null))?;
+    Ok(queries::copy(&options))
+}
+
+// The Extism glue links wasm host imports that do not exist natively, so it is compiled only
+// for the wasm target. Native `cargo test` covers the pure functions above.
+#[cfg(target_arch = "wasm32")]
+mod plugin {
+    use extism_pdk::*;
+    use serde_json::Value;
+
+    fn run(input: Vec<u8>, f: fn(&Value) -> Result<Value, String>) -> FnResult<String> {
+        let parsed: Value = if input.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&input).map_err(|e| WithReturnCode::new(Error::msg(format!("invalid input JSON: {e}")), 1))?
+        };
+        f(&parsed).map(|v| v.to_string()).map_err(|e| WithReturnCode::new(Error::msg(e), 1))
+    }
+
+    #[plugin_fn]
+    pub fn import_copy(input: Vec<u8>) -> FnResult<String> {
+        run(input, crate::import_copy)
+    }
+}
