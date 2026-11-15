@@ -8,8 +8,8 @@
 // and runs the toolchain over the same rows.
 //
 // It refuses, before it opens any connection, unless CDR_FIXTURE_DB names a port from 14331 to
-// 14339 as `Server=host,port` or `Data Source=host,port`. A string with no port, or one that
-// names the server twice, is refused. The checks are in fixture-guard.mts, tested by
+// 14339 as `Server=host,port` or `Data Source=host,port`. A string with no port, one that
+// names the server twice, or one with a separate `Port=` key, is refused. The checks are in fixture-guard.mts, tested by
 // `node --test tests/fixture-guard.test.mts`.
 // It then refuses, before it drops anything, if any of the three databases already exists without
 // the marker table [dbo].[cdr_source_fixture_marker] that it creates in each database it makes.

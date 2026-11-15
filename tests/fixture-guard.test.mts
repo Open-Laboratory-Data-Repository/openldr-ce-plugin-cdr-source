@@ -48,3 +48,13 @@ test('a string that names the server twice is refused', () => {
   assert.notEqual(refuseConnection('Server=127.0.0.1,14331;Address=127.0.0.1,1433;Database=x'), null);
   assert.notEqual(refuseConnection('Server=127.0.0.1,14331;Network Address=127.0.0.1,1433;Database=x'), null);
 });
+
+test('a separate port key is refused, even when it agrees', () => {
+  const msg = 'refused: a separate port key is not accepted; write the port as Server=host,port';
+  assert.equal(refuseConnection('Server=h,14331;Port=1433'), msg);
+  assert.equal(refuseConnection('Server=h,14331; PORT = 14331'), msg);
+  assert.equal(refuseConnection(conn('Server=h,14331') + ';port=14331'), msg);
+  // The two accepted forms are still accepted.
+  assert.equal(refuseConnection(conn('Server=h,14331')), null);
+  assert.equal(refuseConnection(conn('Data Source=h,14339')), null);
+});

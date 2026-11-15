@@ -31,9 +31,20 @@ export function connectionPort(connection: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** True when the string has a `port` key, in any case and with any spacing. */
+export function hasPortKey(connection: string): boolean {
+  return connection
+    .split(';')
+    .filter((part) => part.includes('='))
+    .some((part) => part.slice(0, part.indexOf('=')).trim().toLowerCase() === 'port');
+}
+
 /** Null when the generator may use this connection, else a one-line reason. */
 export function refuseConnection(connection: string | undefined): string | null {
   if (!connection) return 'set CDR_FIXTURE_DB to the scratch server connection string';
+  if (hasPortKey(connection)) {
+    return 'refused: a separate port key is not accepted; write the port as Server=host,port';
+  }
   const port = connectionPort(connection);
   if (port === null) {
     return 'refused: CDR_FIXTURE_DB must name the port, as Server=host,port (a scratch server uses 14331 to 14339)';
