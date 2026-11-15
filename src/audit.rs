@@ -990,6 +990,19 @@ mod tests {
     }
 
     #[test]
+    fn the_time_of_day_of_a_birth_row_does_not_count() {
+        // A birth row's date reaches the audit as `MM/DD/YYYY`, with no time, so the one-day
+        // test runs from midnight. 03/05/2019 00:00 is 17 hours after 03/04/2019 07:00.
+        let mut i = clean();
+        i.dob_raw = Some("03/05/2019".into());
+        i.taken_at_raw = Some("03/04/2019 07:00".into());
+        assert!(run(&i).is_empty());
+        // A day later is 41 hours after, and is held.
+        i.dob_raw = Some("03/06/2019".into());
+        assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date"]);
+    }
+
+    #[test]
     fn rule_18_sex_code_invalid() {
         let mut i = clean();
         i.sex = Some("X".into());

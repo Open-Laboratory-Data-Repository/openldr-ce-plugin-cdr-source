@@ -196,6 +196,7 @@ fn as_utc(s: &str) -> String {
 /// A birth row's `DOBDATE`, `YYYY-MM-DDTHH:MM:SS.mmm`, as `MM/DD/YYYY`: the form a
 /// registration's own date of birth has. The date is read from the text, so no zone can move
 /// the day. Text that does not start with such a date, month 1 to 12 and day 1 to 31, gives None.
+/// Dropping the time means the audit's one-day test runs from midnight of the birth date.
 fn birth_date(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let digits = |from: usize, to: usize| -> Option<u32> {
