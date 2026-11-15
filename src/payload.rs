@@ -40,7 +40,7 @@ pub struct PayloadCtx<'a> {
 }
 
 /// `nz` at `v2-transform.ts:34-42`: JavaScript trim, and empty text is none.
-fn nz(s: Option<&str>) -> Option<String> {
+pub(crate) fn nz(s: Option<&str>) -> Option<String> {
     let t = js_trim(s?);
     if t.is_empty() {
         None
@@ -181,6 +181,13 @@ impl Linker {
         let b = base_index(panel_index);
         self.links.iter().find(|(c, x, _)| c == panel_code && same_value_zero(*x, b)).map(|l| l.2)
     }
+}
+
+/// The linker `lab_requests` builds, from the same inputs, for the steps after it
+/// (`v2-transform.ts:771-785`).
+pub(crate) fn request_linker(req: &Request) -> Linker {
+    let runs: Vec<(String, f64)> = req.test_runs.iter().map(run_key).collect();
+    Linker::new(&obr_sets(&req.test_orders), &runs)
 }
 
 /// A run's panel code and index as `toV2` reads them (`v2-transform.ts:781-784`, `:841-846`):
@@ -608,7 +615,7 @@ pub fn is_documentation(o: &Obs, ctx: &PayloadCtx) -> bool {
 
 // ---- lab requests ----
 
-fn concept(system_id: &str, code: &str, display: Option<&str>, class: &str) -> Map<String, Value> {
+pub(crate) fn concept(system_id: &str, code: &str, display: Option<&str>, class: &str) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("system_id".into(), Value::from(system_id));
     m.insert("concept_code".into(), Value::from(code));
@@ -642,7 +649,7 @@ fn lab_concept(opts: &DecodeOptions) -> Value {
     Value::Object(concept(LAB_SYSTEM_ID, &opts.lab_code, Some(display), "facility"))
 }
 
-fn text_or_null(v: Option<String>) -> Value {
+pub(crate) fn text_or_null(v: Option<String>) -> Value {
     v.map_or(Value::Null, Value::from)
 }
 

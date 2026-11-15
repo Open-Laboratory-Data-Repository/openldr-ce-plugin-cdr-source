@@ -17,6 +17,8 @@ use cdr_source::codebook::Codebook;
 use cdr_source::dict::Dictionaries;
 use cdr_source::observations::observations_json;
 use cdr_source::options::parse_decode_options;
+use cdr_source::payload::PayloadCtx;
+use cdr_source::payload_results::to_payload;
 use cdr_source::request::{decode_request, PageRows};
 use serde_json::{json, Value};
 use std::fs;
@@ -149,9 +151,18 @@ fn audit(input: &Value) -> Option<Value> {
     Some(audit_request(&req, &options.prefix, &cb, options.site.doc_panels, now_ms).to_json())
 }
 
-/// Task 7 builds this: the toolchain's `V2Payload`.
-fn payload(_input: &Value) -> Option<Value> {
-    None
+/// The toolchain's `V2Payload`, with the toolchain's audit of the same request and the clock
+/// pinned to `input.now`.
+fn payload(input: &Value) -> Option<Value> {
+    let opts = parse_decode_options(&input["options"]).ok()?;
+    let dict = Dictionaries::from_rows(&input["dictionaries"]).ok()?;
+    let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).ok()?;
+    let key = input["key"].as_str()?;
+    let now = input["now"].as_str()?;
+    let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
+    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, iso_ms(now)?);
+    let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: Some(&report), now_iso: now };
+    Some(to_payload(&req, &ctx))
 }
 
 /// Task 8 builds this: `{ "resources": [...] }`, or `{ "error": true }`.
@@ -201,7 +212,6 @@ fn audit_stage() {
 }
 
 #[test]
-#[ignore = "stage not built: Task 7"]
 fn payload_stage() {
     check_stage("payload", payload);
 }

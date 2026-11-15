@@ -9,6 +9,7 @@ pub mod dict;
 pub mod observations;
 pub mod options;
 pub mod payload;
+pub mod payload_results;
 pub mod queries;
 pub mod records;
 pub mod site;
