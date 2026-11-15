@@ -43,19 +43,20 @@ fn requests(o: &CopyOptions) -> Value {
     })
 }
 
-/// The seven sets, in the order CE copies them.
+/// The seven sets, in the order CE copies them. The small dictionaries come first because
+/// decoding needs them. `requests` is last because it is millions of rows.
 pub fn copy(o: &CopyOptions) -> Value {
     let g = |n: &str| table(&o.global_db, n);
     let comment_key = "RIGHT('0000000000' + CAST([CONTEXT] AS varchar(10)), 10) + '|' + [CODE]";
     json!({
         "sets": [
-            requests(o),
             dictionary("parameters", &g("PARMDICT"), "[CODE]"),
             dictionary("panels", &g("TESTDICT"), "[CODE]"),
             dictionary("locations", &g("LOCNDIC4"), "[CODE]"),
             dictionary("users", &table(&o.dict_db, "USERDIC6"), "[CODE]"),
             dictionary("comments", &g("COMMDICT"), comment_key),
             dictionary("wards", &g("WARDDICT"), "[CODE1] + '|' + [CODE2]"),
+            requests(o),
         ]
     })
 }
@@ -89,7 +90,7 @@ mod tests {
     #[test]
     fn seven_sets_in_order() {
         let names: Vec<_> = sets().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["requests", "parameters", "panels", "locations", "users", "comments", "wards"]);
+        assert_eq!(names, ["parameters", "panels", "locations", "users", "comments", "wards", "requests"]);
     }
 
     #[test]
