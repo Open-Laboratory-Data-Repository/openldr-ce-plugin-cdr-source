@@ -180,6 +180,8 @@ A fix that changes the output on purpose writes the change down in two places.
   every path it differs at, in that stage, is listed. One path outside the list makes the whole
   request different. Each fault prints `allowed <fault>: requests N, fields M`. Without
   `--allowed` nothing is allowed. A file that is not such a list stops the run with exit code 2.
+  A list that grows or shrinks differs at `<path>[#len]` and `<path>[]`, never at `<path>`.
+  List those two paths, not the list's own path.
 
 ## Pass rule
 

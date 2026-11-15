@@ -131,6 +131,19 @@ test('a list index in a differing path matches the generic path in the allowed f
   assert.match(r.stdout, /allowed x: requests 1, fields 1/);
 });
 
+test('a list that gains an item differs at its [#len] and [] paths, not at its own path', () => {
+  const fhir = (given) => ({ resources: [{ resourceType: 'Patient', name: [{ family: 'F', given }] }] });
+  const d = runOf([{ key: 'ZZFIX00001', ts: fhir(['A']), rs: fhir(['A', 'B']) }], { stage: 'fhir' });
+  const list = '.resources[].name[].given';
+  const ok = compareWith(d, allowedFile([{ fault: 'x', stage: 'fhir', paths: [`${list}[#len]`, `${list}[]`] }]));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed x: requests 1, fields 2/);
+  const own = compareWith(d, allowedFile([{ fault: 'x', stage: 'fhir', paths: [list] }]));
+  assert.equal(own.status, 1, own.stdout + own.stderr);
+  assert.doesNotMatch(own.stdout, /allowed x:/);
+  assert.match(own.stdout, /result: FAIL/);
+});
+
 test('an allowed entry for another stage does not apply', () => {
   const d = runOf([{ key: 'ZZFIX00001', ts: { p: 'x' }, rs: { p: 'y' } }]);
   const r = compareWith(d, allowedFile([{ fault: 'x', stage: 'audit', paths: ['.p'] }]));

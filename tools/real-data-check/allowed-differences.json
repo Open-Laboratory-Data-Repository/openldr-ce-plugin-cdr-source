@@ -135,7 +135,8 @@
     "fault": "middle-name",
     "stage": "fhir",
     "paths": [
-      ".resources[].name[].given"
+      ".resources[].name[].given[#len]",
+      ".resources[].name[].given[]"
     ]
   }
 ]
