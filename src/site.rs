@@ -133,3 +133,116 @@ pub fn site(name: &str) -> Option<&'static SiteProfile> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tz() -> &'static SiteProfile {
+        site("tanzania").unwrap()
+    }
+
+    #[test]
+    fn lookup_is_exact_and_case_sensitive() {
+        assert!(site("tanzania").is_some());
+        assert!(site("Tanzania").is_none());
+        assert!(site("zambia").is_none());
+        assert!(site("").is_none());
+    }
+    #[test]
+    fn name() {
+        assert_eq!(tz().name, "tanzania");
+    }
+    #[test]
+    fn doc_panels() {
+        assert_eq!(tz().doc_panels, &["ARTID", "EIDID", "VLID"]);
+    }
+    #[test]
+    fn doc_params() {
+        assert!(tz().doc_params.is_empty());
+    }
+    #[test]
+    fn forms() {
+        assert_eq!(
+            tz().forms,
+            &[("ARTID", "hiv_art_documentation"), ("EIDID", "eid_documentation"), ("VLID", "hiv_vl_documentation")]
+        );
+    }
+    #[test]
+    fn reviewer_initials() {
+        assert_eq!(tz().reviewer_initials, Some(Slot { start: 77, end: 80 }));
+    }
+    #[test]
+    fn reviewed_at() {
+        assert_eq!(tz().reviewed_at, Some(HeaderDate::Long(21)));
+    }
+    #[test]
+    fn analysis_at() {
+        assert_eq!(tz().analysis_at, Some(HeaderDate::Long(15)));
+    }
+    #[test]
+    fn analyzer_code() {
+        assert_eq!(tz().analyzer_code, Some(Slot { start: 56, end: 61 }));
+    }
+    #[test]
+    fn tester_initials() {
+        assert_eq!(tz().tester_initials, Some(Slot { start: 74, end: 77 }));
+    }
+    #[test]
+    fn request_type() {
+        assert_eq!(tz().request_type, Some((333, &[(0u8, "D"), (8u8, "E")][..])));
+    }
+    #[test]
+    fn age_years() {
+        assert_eq!(tz().age_years, Some(414));
+    }
+    #[test]
+    fn age_days() {
+        assert_eq!(tz().age_days, Some(417));
+    }
+    #[test]
+    fn newborn() {
+        assert_eq!(tz().newborn, Some((409, 2)));
+    }
+    #[test]
+    fn limits() {
+        assert_eq!(tz().limits, Some((103, 107)));
+    }
+    #[test]
+    fn section_codes() {
+        assert_eq!(
+            tz().section_codes,
+            &[
+                ("V", "VR"),
+                ("S", "SR"),
+                ("C", "CH"),
+                ("M", "MB"),
+                ("H", "HM"),
+                ("P", "PAR"),
+                ("B", "BLB"),
+                ("L", "OTH"),
+                ("G", "OTH"),
+                ("HT", "OTH"),
+                ("TB", "OTH"),
+                ("", "OTH"),
+            ]
+        );
+    }
+    #[test]
+    fn request_attributes() {
+        assert_eq!(REQUEST_ATTRIBUTES.therapy, Some("therapy"));
+        assert_eq!(REQUEST_ATTRIBUTES.folder_number, Some("ordering-notes"));
+        assert_eq!(REQUEST_ATTRIBUTES.reference_numbers, Some("reference-numbers"));
+        assert_eq!(REQUEST_ATTRIBUTES.unique_id, Some("unique-id"));
+        assert_eq!(REQUEST_ATTRIBUTES.newborn, Some("newborn"));
+    }
+    #[test]
+    fn blank_has_nothing() {
+        assert_eq!(BLANK.name, "blank");
+        assert!(BLANK.doc_panels.is_empty() && BLANK.doc_params.is_empty() && BLANK.forms.is_empty());
+        assert!(BLANK.section_codes.is_empty());
+        assert!(BLANK.reviewer_initials.is_none() && BLANK.reviewed_at.is_none() && BLANK.analysis_at.is_none());
+        assert!(BLANK.analyzer_code.is_none() && BLANK.tester_initials.is_none() && BLANK.request_type.is_none());
+        assert!(BLANK.age_years.is_none() && BLANK.age_days.is_none() && BLANK.newborn.is_none() && BLANK.limits.is_none());
+    }
+}
