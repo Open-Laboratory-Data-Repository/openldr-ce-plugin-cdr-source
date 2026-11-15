@@ -7,6 +7,13 @@
 // databases there, inserts made-up rows, reads them back with the plugin's own copy statements,
 // and runs the toolchain over the same rows.
 //
+// It refuses, before it opens any connection, unless CDR_FIXTURE_DB names a port from 14331 to
+// 14339 as `Server=host,port` or `Data Source=host,port`. A string with no port, or one that
+// names the server twice, is refused. The checks are in fixture-guard.mts, tested by
+// `node --test tests/fixture-guard.test.mts`.
+// It then refuses, before it drops anything, if any of the three databases already exists without
+// the marker table [dbo].[cdr_source_fixture_marker] that it creates in each database it makes.
+//
 // Run from the toolchain's CLI folder, so tsx resolves:
 //
 //   cd <cdr-toolchain>/apps/cli
@@ -19,13 +26,20 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { MARKER_TABLE, refuseConnection } from './fixture-guard.mts';
+
+const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
+const refused = refuseConnection(CONNECTION);
+if (refused !== null) {
+  console.error(refused);
+  process.exit(2);
+}
+if (process.env.TZ !== 'UTC') throw new Error('run with TZ=UTC');
+
 const TOOLCHAIN = '/home/fredrick/Projects/Repositories/cdr-toolchain';
 const { REGDAT4, SpecimenRecpt, getPool } = await import(join(TOOLCHAIN, 'packages/disalab/dist/index.js'));
 const { WardDictResolver } = await import(join(TOOLCHAIN, 'apps/cli/src/compare/warddict-resolver.ts'));
 
-if (process.env.TZ !== 'UTC') throw new Error('run with TZ=UTC');
-const CONNECTION = process.env.CDR_FIXTURE_DB;
-if (!CONNECTION) throw new Error('set CDR_FIXTURE_DB to the scratch server connection string');
 const MASTER = CONNECTION.replace(/Database=[^;]*/i, 'Database=master');
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -384,9 +398,21 @@ const sqlOut = execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { c
 const copy = JSON.parse(sqlOut) as { sets: { name: string; keyQuery: { sql: string }; detailQueries: { name: string; sql: string }[] }[] };
 
 const master = await getPool(MASTER);
-for (const db of ['DisalabData', 'DisaGlobal', 'DisalabDict']) {
+const DATABASES = ['DisalabData', 'DisaGlobal', 'DisalabDict'];
+// Check all three before dropping any: a database this script did not make is never dropped.
+for (const db of DATABASES) {
+  const found = (await master.request().query(
+    `SELECT DB_ID('${db}') AS [db], OBJECT_ID('[${db}].[dbo].[${MARKER_TABLE}]') AS [marker]`,
+  )).recordset[0] as { db: number | null; marker: number | null };
+  if (found.db !== null && found.marker === null) {
+    console.error(`refused: database ${db} exists and has no [dbo].[${MARKER_TABLE}], so this script did not make it`);
+    process.exit(2);
+  }
+}
+for (const db of DATABASES) {
   await master.request().query(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}] END`);
   await master.request().query(`CREATE DATABASE [${db}] COLLATE Latin1_General_CI_AS`);
+  await master.request().query(`CREATE TABLE [${db}].[dbo].[${MARKER_TABLE}] ([made_by] varchar(40) NOT NULL)`);
   for (const stmt of TABLES[db]!) await master.request().query(stmt.replace(/\[dbo\]\./g, `[${db}].[dbo].`));
 }
 for (const [db, table, row] of dictionaryRows) await master.request().query(insert(db, table, row));
