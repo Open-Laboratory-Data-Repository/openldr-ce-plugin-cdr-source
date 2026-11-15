@@ -3,6 +3,9 @@
 //   cd <cdr-toolchain>/apps/cli
 //   TZ=UTC node --import tsx <cdr-source>/tools/real-data-check/dump.mjs <dir> <sample size> [--concurrency <n>]
 //
+// <dir> must be an absolute path. It may not be inside a git work tree, except this repository's
+// tools/real-data-check/data/ folder, which .gitignore covers.
+//
 // The connection comes from the environment, as separate values:
 //   CDR_CHECK_HOST, CDR_CHECK_PORT, CDR_CHECK_USER, CDR_CHECK_PASSWORD
 //
@@ -20,6 +23,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { asPluginRow, fill, loadToolchain, toolchainRequest } from '../../tests/plugin-rows.mts';
+import { checkDumpFolder } from './dump-folder.mjs';
 import { openOutputs } from './outputs.mjs';
 import { makePicker } from './sample.mjs';
 
@@ -33,6 +37,12 @@ const [dir, sampleArg] = args;
 const sampleSize = Number(sampleArg);
 if (!dir || !Number.isInteger(sampleSize) || sampleSize < 1 || !Number.isInteger(concurrency) || concurrency < 1) {
   console.error('usage: dump.mjs <dir> <sample size> [--concurrency <n>]');
+  process.exit(2);
+}
+// Before any connection, and before any file is made: real rows must not land where git sees them.
+const folderProblem = checkDumpFolder(dir, crate);
+if (folderProblem) {
+  console.error(folderProblem);
   process.exit(2);
 }
 if (process.env.TZ !== 'UTC') {

@@ -23,7 +23,8 @@ give the same value for every field.
 2. `examples/decode_file.rs` decodes the dumped rows with the Rust.
 3. `compare.py` compares the two outputs, field by field.
 
-The first program needs the toolchain's `tsx`, so run it from the toolchain's CLI folder.
+The first program needs the toolchain's `tsx`, so run it from the toolchain's CLI folder. Give
+`<dir>` as an absolute path, as the example does.
 Set the connection as four separate values, so a password never goes into a connection string:
 
 ```sh
@@ -48,6 +49,19 @@ The database must be named `DisalabData`, and the dictionaries must be in `DisaG
 
 The programs print counts and field paths. They never print a row value, a lab number or a
 name. The files in the folder do hold real rows.
+
+## Where the data may go
+
+`<dir>` must be an absolute path. `dump.mjs` refuses a relative one. It also refuses any folder
+inside a git work tree, because git would pick up the real rows. Two kinds of folder are
+accepted:
+
+- `tools/real-data-check/data/` in this repository, or a folder under it. `.gitignore` covers it.
+- A folder outside every git work tree, such as one under `/tmp` or your home folder with no
+  `.git` above it.
+
+The check runs before any connection is made and before any file is written. The rule is in
+`dump-folder.mjs`. Test it with `node --test tools/real-data-check/dump-folder.test.mjs`.
 
 ## Delete `data/` after a run
 
