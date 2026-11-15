@@ -126,14 +126,6 @@ fn dob_or_age(raw: &[char]) -> String {
     mmddyyyy(&c)
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct TextRow {
-    pub test_code: String,
-    pub test_index: f64,
-    pub frame: f64,
-    pub value: String,
-}
-
 /// `TXT1DATA`: nothing before character 16 is kept, and a record of 15 characters or fewer
 /// has no value. NUL becomes a space and the value is not trimmed.
 pub fn text_value(bytes: &[u8]) -> String {
