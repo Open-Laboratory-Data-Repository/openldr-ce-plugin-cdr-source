@@ -1,0 +1,701 @@
+//! One decoded request, joined from the rows CE copied for one key.
+//!
+//! This is the toolchain's `SpecimenRecpt.Fetch`, with `REGDAT4.Init`, `TESTDATA` and
+//! `OrderItem.Parse` inside it, and the ward lookup of `WardDictResolver`. Where the toolchain
+//! runs a query per lookup, this reads the page's rows and the dictionaries in memory.
+
+use crate::dates::{ddmmyyyy, long_date};
+use crate::dict::Dictionaries;
+use crate::records::{audit, registration, slots, test_header, text_value, AuditRow, Registration, Slot};
+use crate::sqlcmp::sql_key;
+use crate::text::{base64_decode, is_empty, js_trim, Chars};
+use serde_json::{json, Map, Value};
+
+/// The detail rows of one page, as `import_map` receives them.
+pub struct PageRows<'a> {
+    rows: &'a Value,
+}
+
+impl<'a> PageRows<'a> {
+    pub fn new(rows: &'a Value) -> PageRows<'a> {
+        PageRows { rows }
+    }
+
+    /// The rows of `detail` whose `__key` SQL Server would call equal to `key`, in the order
+    /// they arrived. A missing detail, or a row that is not an object, gives nothing.
+    pub fn of(&self, detail: &str, key: &str) -> Vec<&'a Map<String, Value>> {
+        let key = sql_key(key);
+        match self.rows.get(detail) {
+            Some(Value::Array(list)) => list
+                .iter()
+                .filter_map(Value::as_object)
+                .filter(|row| sql_key(&text(row, "__key")) == key)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemValue {
+    Text(String),
+    Number(f64),
+    /// A numeric result whose four bytes are NaN or infinite. JSON has no such number.
+    NotANumber,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultItem {
+    pub code: String,
+    pub type_byte: u32,
+    pub value: ItemValue,
+    pub raw_value: String,
+    pub description: Option<String>,
+    pub resulted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestRun {
+    pub datestamp: Option<String>,
+    /// The row's `LABNO` exactly as stored.
+    pub lab_no: String,
+    pub test_code: String,
+    pub test_index: f64,
+    pub header: Chars,
+    pub items: Vec<ResultItem>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facility {
+    pub code: String,
+    pub name: String,
+    pub region: String,
+    pub district: String,
+    pub postal_address: String,
+    pub street: String,
+}
+
+/// Every value of the toolchain's `SpecimenRecpt`. `MiddleName` and `Amount` are not held: the
+/// toolchain always sets both to null.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub lab_number: String,
+    pub inner_lab_number: Option<String>,
+    pub reference_number: Option<String>,
+    pub unique_id: Option<String>,
+    pub nid: Option<String>,
+    pub facility: Facility,
+    pub ward_clinic: Option<String>,
+    pub folder_no: Option<String>,
+    pub last_name: Option<String>,
+    pub first_name: Option<String>,
+    pub sex: Option<String>,
+    pub phone: Option<String>,
+    pub work: Option<String>,
+    pub mobile: Option<String>,
+    pub email: Option<String>,
+    pub address: Option<String>,
+    pub icd10: Option<String>,
+    pub therapy: Option<String>,
+    pub therapy_text: Option<String>,
+    pub notes: Option<String>,
+    pub notes_text: Option<String>,
+    pub clinical_diagnosis: Option<String>,
+    pub clinical_diagnosis_text: Option<String>,
+    pub specimen: Option<String>,
+    pub specimen_info: Option<String>,
+    pub condition: Option<String>,
+    pub taken: Option<String>,
+    pub taken_by: Option<String>,
+    pub collected: Option<String>,
+    pub collected_by: Option<String>,
+    pub received_in_lab: Option<String>,
+    pub received_in_lab_by: Option<String>,
+    pub registered: Option<String>,
+    pub priority: Option<String>,
+    pub registered_by: Option<String>,
+    pub registration_blob: Chars,
+    pub doctor_code: Option<String>,
+    pub doctor: Option<String>,
+    pub doctor_phone: Option<String>,
+    pub doctor_fax: Option<String>,
+    pub doctor_mobile: Option<String>,
+    pub doctor_email: Option<String>,
+    pub receipt: Option<String>,
+    pub paid_by: Option<String>,
+    pub dob_age: Option<String>,
+    pub test_orders: Vec<String>,
+    pub test_runs: Vec<TestRun>,
+    /// `WardDictResolver.resolve` for this facility and ward.
+    pub ward_resolved: Option<String>,
+}
+
+// ---- columns ----
+
+/// A text column. Null, missing and other types read as empty text. A number reads as its digits.
+fn text(row: &Map<String, Value>, name: &str) -> String {
+    match row.get(name) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A datetime column: text with no zone, or nothing.
+fn datetime(row: &Map<String, Value>, name: &str) -> Option<String> {
+    row.get(name).and_then(Value::as_str).map(str::to_string)
+}
+
+/// A number column. Anything else is NaN, which equals nothing.
+fn number(row: &Map<String, Value>, name: &str) -> f64 {
+    row.get(name).and_then(Value::as_f64).unwrap_or(f64::NAN)
+}
+
+fn bytes(row: &Map<String, Value>, name: &str) -> Vec<u8> {
+    match row.get(name) {
+        Some(Value::String(s)) => base64_decode(s),
+        _ => Vec::new(),
+    }
+}
+
+/// `Core.IsNullOrEmpty(x) ? null : x`.
+fn non_empty(s: String) -> Option<String> {
+    if is_empty(&s) {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn non_empty_opt(s: Option<String>) -> Option<String> {
+    s.and_then(non_empty)
+}
+
+/// A `Date` the toolchain prints with `JSON.stringify`: the zone-less text plus `Z`.
+fn as_utc(s: &str) -> String {
+    format!("{s}Z")
+}
+
+/// `Core.DateOnlyIso`: `YYYY-MM-DD` with the year not padded. Text that is not a date gives None.
+fn date_only(s: &str) -> Option<String> {
+    let mut parts = s.splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month = parts.next()?;
+    let day = parts.next()?.get(0..2)?;
+    if month.len() != 2 || !month.bytes().chain(day.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("{year}-{month}-{day}"))
+}
+
+// ---- text rows ----
+
+struct TextRow {
+    test_code: String,
+    test_index: f64,
+    frame: f64,
+    value: String,
+}
+
+/// The values `REGDAT4.Init` takes from text rows. `None` means the toolchain never set it.
+#[derive(Default)]
+struct RegistrationTexts {
+    collected_by: Option<String>,
+    taken_by: Option<String>,
+    received_in_lab_by: Option<String>,
+    phone: Option<String>,
+    work: Option<String>,
+    mobile: Option<String>,
+    email: Option<String>,
+    doctor_mobile: Option<String>,
+    doctor_email: Option<String>,
+    doctor_phone: Option<String>,
+    doctor_fax: Option<String>,
+    postal: [Option<String>; 3],
+    notes: Option<String>,
+    therapy: Option<String>,
+    diagnosis: Option<String>,
+    icd10: Option<String>,
+    specimen: Option<String>,
+}
+
+/// Sets `slot` only when the toolchain would: when the item exists.
+fn set(slot: &mut Option<String>, v: Option<String>) {
+    if v.is_some() {
+        *slot = v;
+    }
+}
+
+/// `REGDAT4.Init`: each text row in the order it arrived. A later row for a field wins.
+fn registration_texts(texts: &[TextRow]) -> RegistrationTexts {
+    const FRAMELESS: &str = ".....";
+    let mut f = RegistrationTexts::default();
+    for t in texts {
+        let items: Vec<&str> = t.value.split('|').collect();
+        let item = |i: usize| items.get(i).map(|s| js_trim(s).to_string());
+        let whole = || Some(js_trim(&t.value).to_string());
+        let frameless = t.test_code == FRAMELESS;
+        // A frame that is not a whole number matches no rule, as `===` against one would.
+        let frame = if t.frame.fract() == 0.0 && t.frame.abs() < 1e9 { t.frame as i64 } else { -1 };
+        match frame {
+            63 => {
+                set(&mut f.collected_by, item(0));
+                set(&mut f.taken_by, item(1));
+                set(&mut f.received_in_lab_by, item(2));
+            }
+            61 => {
+                set(&mut f.phone, item(0));
+                set(&mut f.work, item(1));
+                set(&mut f.mobile, item(2));
+                set(&mut f.email, item(3));
+            }
+            53 => {
+                set(&mut f.doctor_mobile, item(2));
+                set(&mut f.doctor_email, item(3));
+            }
+            52 => {
+                set(&mut f.doctor_phone, item(2));
+                set(&mut f.doctor_fax, item(4));
+            }
+            48 | 49 if frameless => f.postal[2] = whole(),
+            47 if frameless => f.postal[1] = whole(),
+            46 if frameless => f.postal[0] = whole(),
+            31 if frameless => f.notes = whole(),
+            21 if frameless => f.therapy = whole(),
+            12 if frameless => f.diagnosis = whole(),
+            11 if frameless => f.icd10 = whole(),
+            1 if frameless => f.specimen = whole(),
+            _ => {}
+        }
+    }
+    f
+}
+
+/// The three postal lines, each trimmed and ended with CRLF. None when all three are empty.
+fn address(postal: &[Option<String>; 3]) -> Option<String> {
+    fn line(p: &Option<String>) -> Option<&str> {
+        p.as_deref().filter(|s| !is_empty(s))
+    }
+    if postal.iter().all(|p| line(p).is_none()) {
+        return None;
+    }
+    let mut out = String::new();
+    for p in postal {
+        if let Some(s) = line(p) {
+            out.push_str(js_trim(s));
+        }
+        out.push_str("\r\n");
+    }
+    Some(out)
+}
+
+// ---- result items ----
+
+/// `BitConverter.ToSingle`: the first four UTF-16 units, each cut to a byte, as a little-endian
+/// float. A missing unit is 0.
+fn to_single(s: &str) -> f64 {
+    let mut b = [0u8; 4];
+    for (i, unit) in s.encode_utf16().take(4).enumerate() {
+        b[i] = (unit & 0xff) as u8;
+    }
+    f32::from_le_bytes(b) as f64
+}
+
+/// `OrderItem.Parse` for one slot, then the `OrderItem` constructor.
+fn result_item(slot: &Slot, run: &TestRun, texts: &[TextRow], dict: &Dictionaries) -> ResultItem {
+    let mut result = slot.raw.clone();
+    let mut description = None;
+    if !is_empty(&run.test_code) {
+        if let Some(p) = dict.parameter(&slot.lookup_code) {
+            description = Some(p.description.clone());
+            let code = sql_key(&run.test_code);
+            let text_row = texts
+                .iter()
+                .find(|t| sql_key(&t.test_code) == code && t.test_index == run.test_index && t.frame == slot.frame);
+            match text_row {
+                Some(t) if !is_empty(&t.value) => {
+                    result = t.value.split('\u{ba}').next().unwrap_or("").to_string();
+                }
+                _ => {
+                    if p.context != -1 && !is_empty(&result) && !is_empty(&result.replace('\0', " ")) {
+                        let code = js_trim(&result).replace('\0', "");
+                        if let Some(d) = dict.comment(p.context, &code) {
+                            if !is_empty(d) {
+                                result = d.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let ty = slot.type_byte;
+    let value_text = js_trim(&result.replace('\0', "")).to_string();
+    let has_value = !is_empty(&value_text);
+    let numeric = ty == 1 || ty == 2;
+    let resulted = if numeric { has_value || slot.entered } else { has_value };
+    let raw_value = slot.raw.replace('\0', "");
+
+    let mut value = ItemValue::Text(value_text);
+    if numeric && resulted {
+        // Kept on purpose: when a text row or a comment replaced the result, its first four
+        // characters are read as the float, as the toolchain does.
+        let f = to_single(&result);
+        value = if f.is_finite() { ItemValue::Number(f) } else { ItemValue::NotANumber };
+    }
+    if ty == 7 && resulted {
+        let raw: Chars = raw_value.chars().collect();
+        if raw.len() >= 4 {
+            if let Some(c) = long_date(&raw[0..4]) {
+                value = ItemValue::Text(ddmmyyyy(&c));
+            }
+        }
+    }
+
+    ResultItem { code: slot.code.clone(), type_byte: ty, value, raw_value, description, resulted }
+}
+
+// ---- the join ----
+
+/// The surname and first name from the newest audit row with code WS203 and data.
+fn audit_name(mut rows: Vec<(Option<String>, AuditRow)>) -> (Option<String>, Option<String>) {
+    // Newest DATESTAMP first. A null sorts last, as SQL Server sorts it in DESC. The sort is
+    // stable, so ties keep the order the copy delivered.
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, a) in rows {
+        if a.code == "WS203" && !is_empty(&a.data) {
+            let names: Vec<&str> = a.data.split(',').collect();
+            let first = names.get(2).map(|s| s.to_string());
+            return (Some(names[0].to_string()), first);
+        }
+    }
+    (None, None)
+}
+
+fn facility(reg: &Registration, dict: &Dictionaries) -> Facility {
+    let bare = || Facility {
+        code: reg.location.clone(),
+        name: String::new(),
+        region: String::new(),
+        district: String::new(),
+        postal_address: String::new(),
+        street: String::new(),
+    };
+    if is_empty(&reg.location) {
+        return bare();
+    }
+    match dict.location(&reg.location) {
+        Some(l) => Facility {
+            code: l.code.clone(),
+            name: l.description.clone(),
+            street: l.address[0].clone(),
+            postal_address: l.address[1].clone(),
+            district: l.address[2].clone(),
+            region: l.address[3].clone(),
+        },
+        None => bare(),
+    }
+}
+
+/// Decodes the request `key` from one page of rows. The only error is a key with no
+/// registration row.
+pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result<Request, &'static str> {
+    let reg_row = *rows.of("registration", key).first().ok_or("NO_REGISTRATION")?;
+    let reg = registration(&bytes(reg_row, "REGDAT4_STATUS"));
+    let lab_number = match reg_row.get("LabNo") {
+        Some(Value::String(s)) => s.clone(),
+        _ => key.to_string(),
+    };
+
+    let texts: Vec<TextRow> = rows
+        .of("texts", key)
+        .into_iter()
+        .map(|r| TextRow {
+            test_code: text(r, "TESTCODE"),
+            test_index: number(r, "TESTINDEX"),
+            frame: number(r, "FRAMEREF"),
+            value: text_value(&bytes(r, "TXT1DATA_STATUS")),
+        })
+        .collect();
+    let t = registration_texts(&texts);
+
+    let audit_rows = rows
+        .of("audit", key)
+        .into_iter()
+        .map(|r| (datetime(r, "DATESTAMP"), audit(&bytes(r, "AUDTDATA_STATUS"))))
+        .collect();
+    let (audit_last, audit_first) = audit_name(audit_rows);
+    let last_name = non_empty_opt(audit_last).or_else(|| non_empty(reg.surname.clone()));
+    let first_name = non_empty_opt(audit_first).or_else(|| non_empty(reg.first_name.clone()));
+
+    let dob_age = rows
+        .of("births", key)
+        .first()
+        .and_then(|r| datetime(r, "DOBDATE"))
+        .map(|s| as_utc(&s))
+        .or_else(|| non_empty(reg.dob_age.clone()));
+
+    let taken = non_empty_opt(reg.taken.clone())
+        .or_else(|| rows.of("taken", key).first().and_then(|r| datetime(r, "TAKENDATE")).and_then(|s| date_only(&s)));
+
+    let test_runs = rows
+        .of("tests", key)
+        .into_iter()
+        .map(|r| {
+            let record = bytes(r, "TESTDATA_STATUS");
+            let mut run = TestRun {
+                datestamp: datetime(r, "DATESTAMP").map(|s| as_utc(&s)),
+                lab_no: text(r, "LABNO"),
+                test_code: text(r, "TESTCODE"),
+                test_index: number(r, "TESTINDEX"),
+                header: test_header(&record),
+                items: Vec::new(),
+            };
+            run.items = slots(&record).iter().map(|s| result_item(s, &run, &texts, dict)).collect();
+            run
+        })
+        .collect();
+
+    let facility = facility(&reg, dict);
+    let ward_clinic = non_empty(reg.ward.clone());
+    let ward_resolved = ward_clinic.as_deref().and_then(|w| dict.ward(&facility.code, w)).map(str::to_string);
+
+    Ok(Request {
+        lab_number,
+        inner_lab_number: non_empty(reg.inner_lab_number.clone()),
+        reference_number: non_empty(reg.reference_number.clone()),
+        unique_id: non_empty(reg.unique_id.clone()),
+        nid: non_empty(reg.nid.clone()),
+        facility,
+        ward_clinic,
+        folder_no: non_empty(reg.folder_number.clone()),
+        last_name,
+        first_name,
+        sex: non_empty(reg.sex.clone()),
+        phone: t.phone,
+        work: t.work,
+        mobile: t.mobile,
+        email: t.email,
+        address: address(&t.postal),
+        icd10: t.icd10,
+        therapy: non_empty(reg.therapy.clone()),
+        therapy_text: t.therapy,
+        notes: non_empty(reg.notes.clone()),
+        notes_text: t.notes,
+        clinical_diagnosis: non_empty(reg.diagnosis.clone()),
+        clinical_diagnosis_text: t.diagnosis,
+        specimen: non_empty(reg.specimen.clone()),
+        specimen_info: t.specimen,
+        condition: non_empty(reg.condition.clone()),
+        taken,
+        taken_by: non_empty_opt(t.taken_by),
+        collected: non_empty_opt(reg.collected.clone()),
+        collected_by: non_empty_opt(t.collected_by),
+        received_in_lab: non_empty_opt(reg.received_in_lab.clone()),
+        received_in_lab_by: non_empty_opt(t.received_in_lab_by),
+        registered: non_empty_opt(reg.registered.clone()),
+        priority: non_empty(reg.priority.clone()),
+        registered_by: non_empty(reg.received_by.clone()),
+        registration_blob: reg.raw.clone(),
+        doctor_code: non_empty(reg.doctor_code.clone()),
+        doctor: non_empty(reg.doctor.clone()),
+        doctor_phone: t.doctor_phone,
+        doctor_fax: t.doctor_fax,
+        doctor_mobile: t.doctor_mobile,
+        doctor_email: t.doctor_email,
+        receipt: non_empty(reg.receipt.clone()),
+        paid_by: non_empty(reg.paid_by.clone()),
+        dob_age,
+        test_orders: reg.ordered_panels.clone(),
+        test_runs,
+        ward_resolved,
+    })
+}
+
+// ---- the toolchain's JSON ----
+
+/// A number as `JSON.stringify` writes it: NaN and infinities become null.
+fn js_number(f: f64) -> Value {
+    if !f.is_finite() {
+        Value::Null
+    } else if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+        Value::from(f as i64)
+    } else {
+        serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+    }
+}
+
+fn chars(c: &[char]) -> String {
+    c.iter().collect()
+}
+
+impl ResultItem {
+    fn to_toolchain_json(&self) -> Value {
+        let value = match &self.value {
+            ItemValue::Text(s) => Value::String(s.clone()),
+            ItemValue::Number(f) => js_number(*f),
+            ItemValue::NotANumber => Value::Null,
+        };
+        json!({
+            "Type": char::from_u32(self.type_byte).map(String::from).unwrap_or_default(),
+            "Code": self.code,
+            "Value": value,
+            "RawValue": self.raw_value,
+            "ResultType": self.type_byte,
+            "Description": self.description,
+            "IsResulted": self.resulted,
+        })
+    }
+}
+
+impl TestRun {
+    fn to_toolchain_json(&self) -> Value {
+        json!({
+            "DATESTAMP": self.datestamp,
+            "LABNO": self.lab_no,
+            "TESTCODE": self.test_code,
+            "TESTINDEX": js_number(self.test_index),
+            "HEADER": { "raw": chars(&self.header) },
+            "ORDER": {
+                "CODE": self.test_code,
+                "ORDERS": self.items.iter().map(ResultItem::to_toolchain_json).collect::<Vec<_>>(),
+            },
+        })
+    }
+}
+
+impl Request {
+    /// The same keys and values as `JSON.stringify` of the toolchain's `SpecimenRecpt`, plus
+    /// `WardClinicResolved`.
+    pub fn to_toolchain_json(&self) -> Value {
+        let f = &self.facility;
+        let s = |v: &Option<String>| json!(v);
+        let fields: Vec<(&str, Value)> = vec![
+            ("LabNumber", json!(self.lab_number)),
+            ("InnerLabNumber", s(&self.inner_lab_number)),
+            ("ReferenceNumber", s(&self.reference_number)),
+            ("UniqueID", s(&self.unique_id)),
+            ("NID", s(&self.nid)),
+            ("Facility", json!({
+                "Code": f.code, "FacilityName": f.name, "Region": f.region,
+                "District": f.district, "PostalAddress": f.postal_address, "Street": f.street,
+            })),
+            ("WardClinic", s(&self.ward_clinic)),
+            ("FolderNo", s(&self.folder_no)),
+            ("LastName", s(&self.last_name)),
+            ("MiddleName", Value::Null),
+            ("FirstName", s(&self.first_name)),
+            ("Sex", s(&self.sex)),
+            ("Phone", s(&self.phone)),
+            ("Work", s(&self.work)),
+            ("Mobile", s(&self.mobile)),
+            ("Email", s(&self.email)),
+            ("Address", s(&self.address)),
+            ("ICD10", s(&self.icd10)),
+            ("Therapy", s(&self.therapy)),
+            ("TherapyText", s(&self.therapy_text)),
+            ("Notes", s(&self.notes)),
+            ("NotesText", s(&self.notes_text)),
+            ("ClinicalDiagnosis", s(&self.clinical_diagnosis)),
+            ("ClinicalDiagnosisText", s(&self.clinical_diagnosis_text)),
+            ("Specimen", s(&self.specimen)),
+            ("SpecimenInfo", s(&self.specimen_info)),
+            ("Condition", s(&self.condition)),
+            ("TakenDateTime", s(&self.taken)),
+            ("TakenBy", s(&self.taken_by)),
+            ("CollectedDateTime", s(&self.collected)),
+            ("CollectedBy", s(&self.collected_by)),
+            ("ReceivedInLabDateTime", s(&self.received_in_lab)),
+            ("ReceivedInLabBy", s(&self.received_in_lab_by)),
+            ("RegisteredDateTime", s(&self.registered)),
+            ("Priority", s(&self.priority)),
+            ("RegisteredBy", s(&self.registered_by)),
+            ("RegistrationBlob", json!(chars(&self.registration_blob))),
+            ("DoctorCode", s(&self.doctor_code)),
+            ("Doctor", s(&self.doctor)),
+            ("DoctorPhone", s(&self.doctor_phone)),
+            ("DoctorFax", s(&self.doctor_fax)),
+            ("DoctorMobile", s(&self.doctor_mobile)),
+            ("DoctorEmail", s(&self.doctor_email)),
+            ("Receipt", s(&self.receipt)),
+            ("Amount", Value::Null),
+            ("PaidBy", s(&self.paid_by)),
+            ("DobAge", s(&self.dob_age)),
+            ("TestOrders", json!(self.test_orders)),
+            ("TestResults", Value::Array(self.test_runs.iter().map(TestRun::to_toolchain_json).collect())),
+            ("WardClinicResolved", s(&self.ward_resolved)),
+        ];
+        Value::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_only_does_not_pad_the_year_and_refuses_what_is_not_a_date() {
+        assert_eq!(date_only("2019-03-04T00:00:00.000").as_deref(), Some("2019-03-04"));
+        assert_eq!(date_only("0999-12-31T00:00:00.000").as_deref(), Some("999-12-31"));
+        for bad in ["", "2019", "2019-03", "2019-3-04", "x-03-04", "2019-03-0"] {
+            assert_eq!(date_only(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn to_single_reads_four_bytes_and_pads_with_zero() {
+        assert_eq!(to_single("\0\0\u{48}\u{41}"), 12.5);
+        assert_eq!(to_single(""), 0.0);
+        assert!(to_single("\0\0\u{c0}\u{7f}").is_nan());
+        // A unit above 0xFF is cut to its low byte, as a Uint8Array does.
+        assert_eq!(to_single("\0\0\u{148}\u{141}"), 12.5);
+    }
+
+    #[test]
+    fn js_number_writes_whole_numbers_as_integers_and_nan_as_null() {
+        assert_eq!(js_number(1.0), json!(1));
+        assert_eq!(js_number(0.5), json!(0.5));
+        assert_eq!(js_number(f64::NAN), Value::Null);
+        assert_eq!(js_number(f64::INFINITY), Value::Null);
+    }
+
+    #[test]
+    fn audit_ties_keep_the_order_they_arrived_in_and_null_dates_sort_last() {
+        let row = |code: &str, data: &str| AuditRow { code: code.into(), user: String::new(), data: data.into() };
+        let rows = vec![
+            (None, row("WS203", "NULLDATE,,X")),
+            (Some("2019-01-01T00:00:00.000".into()), row("WS203", "FIRST,,A")),
+            (Some("2019-01-01T00:00:00.000".into()), row("WS203", "SECOND,,B")),
+            (Some("2019-01-02T00:00:00.000".into()), row("WS203", "")),
+            (Some("2019-01-03T00:00:00.000".into()), row("WS100", "OTHER,,C")),
+        ];
+        assert_eq!(audit_name(rows), (Some("FIRST".into()), Some("A".into())));
+        let only_null = vec![(None, row("WS203", "NULLDATE"))];
+        assert_eq!(audit_name(only_null), (Some("NULLDATE".into()), None));
+        assert_eq!(audit_name(Vec::new()), (None, None));
+    }
+
+    #[test]
+    fn rows_that_are_not_objects_or_lists_are_skipped() {
+        let v = json!({ "tests": [5, null, { "__key": "A" }, { "__key": "a " }, { "x": 1 }], "texts": "oops" });
+        let rows = PageRows::new(&v);
+        assert_eq!(rows.of("tests", "A").len(), 2);
+        assert!(rows.of("texts", "A").is_empty());
+        let not_object = json!([1, 2]);
+        assert!(PageRows::new(&not_object).of("tests", "A").is_empty());
+    }
+
+    #[test]
+    fn a_registration_row_with_no_record_decodes_and_does_not_panic() {
+        let v = json!({ "registration": [{ "__key": "K", "REGDAT4_STATUS": null }],
+                        "tests": [{ "__key": "K", "TESTDATA_STATUS": "!!", "TESTINDEX": "x" }] });
+        let dict = Dictionaries::default();
+        let r = decode_request("K", &PageRows::new(&v), &dict).unwrap();
+        assert_eq!(r.lab_number, "K");
+        assert!(r.registration_blob.is_empty());
+        assert_eq!(r.test_runs.len(), 1);
+        assert!(r.test_runs[0].items.is_empty());
+        assert_eq!(r.to_toolchain_json()["TestResults"][0]["TESTINDEX"], Value::Null);
+    }
+}

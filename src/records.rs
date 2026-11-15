@@ -161,6 +161,9 @@ pub fn audit(bytes: &[u8]) -> AuditRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
     pub code: String,
+    /// The code the parameter is looked up by: NUL becomes a space, then trim. It differs from
+    /// `code` only when a NUL sits inside the code.
+    pub lookup_code: String,
     pub type_byte: u32,
     pub entered: bool,
     pub raw: String,
@@ -188,6 +191,7 @@ pub fn slots(bytes: &[u8]) -> Vec<Slot> {
         if !is_empty(&code.replace('\0', " ")) {
             out.push(Slot {
                 code: js_trim(&js_trim(&code).replace('\0', "")).to_string(),
+                lookup_code: js_trim(&code.replace('\0', " ")).to_string(),
                 type_byte: data[start + 5] as u32,
                 entered: data[start + 6] != '\0',
                 raw: substring(&data, start + 7, start + 12).iter().collect(),
@@ -500,6 +504,17 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].code, "HIVV");
         assert_eq!((s[0].type_byte, s[0].raw.as_str()), (1, "abcde"));
+    }
+
+    #[test]
+    fn the_lookup_code_keeps_an_inner_nul_as_a_space() {
+        let mut p = slot(&[b'A', 0, b'B', b' ', 0], 5, 1, b"abcde");
+        p.push(b'x');
+        let s = slots(&test_rec(&p));
+        assert_eq!((s[0].code.as_str(), s[0].lookup_code.as_str()), ("AB", "A B"));
+        let mut p = slot(&[0, b'H', b'I', b'V', b'V'], 1, 1, b"abcde");
+        p.push(b'x');
+        assert_eq!(slots(&test_rec(&p))[0].lookup_code, "HIVV");
     }
 
     #[test]
