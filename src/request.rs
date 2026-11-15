@@ -695,6 +695,68 @@ mod tests {
         assert_eq!(audit_name(Vec::new()), (None, None));
     }
 
+    fn b64(bytes: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+            out.push(A[(n >> 18) as usize & 63] as char);
+            out.push(A[(n >> 12) as usize & 63] as char);
+            out.push(if chunk.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if chunk.len() > 2 { A[n as usize & 63] as char } else { '=' });
+        }
+        out
+    }
+
+    /// One coded result `raw` in a slot of parameter `FXCTX` at `context`, where the only
+    /// comment row is context 10, code `POS`.
+    fn coded_item(context: u8, raw: &str) -> ResultItem {
+        let mut record = vec![0u8; 300];
+        record[4..9].copy_from_slice(b"FXCTX");
+        record[121] = context;
+        let dict = Dictionaries::from_rows(&json!({
+            "parameters": [{ "__key": "FXCTX", "CODE": "FXCTX", "PARMDICT_STATUS": b64(&record) }],
+            "comments": [{ "CONTEXT": 10, "CODE": "POS", "DESCRIPTION": "Made up ten positive" }],
+        }))
+        .unwrap();
+        let slot = Slot {
+            code: "FXCTX".into(),
+            lookup_code: "FXCTX".into(),
+            type_byte: 3,
+            entered: true,
+            raw: raw.into(),
+            frame: 0.0,
+        };
+        let run = TestRun {
+            datestamp: None,
+            lab_no: String::new(),
+            test_code: "FXP01".into(),
+            test_index: 1.0,
+            header: Vec::new(),
+            items: Vec::new(),
+        };
+        result_item(&slot, &run, &[], &dict)
+    }
+
+    #[test]
+    fn a_coded_result_at_context_10_takes_its_comment_text() {
+        let item = coded_item(10, "POS");
+        assert_eq!(item.value, ItemValue::Text("Made up ten positive".into()));
+        assert_eq!(item.raw_value, "POS");
+    }
+
+    #[test]
+    fn a_coded_result_with_no_comment_row_keeps_its_raw_code() {
+        // Context 10 has a row for POS only, so NEG finds none. Context 50 has no rows at all.
+        for context in [10u8, 50] {
+            let item = coded_item(context, "NEG");
+            assert_eq!(item.value, ItemValue::Text("NEG".into()), "context {context}");
+            assert_eq!(item.raw_value, "NEG");
+        }
+        // The same code at a context that has no row for it is not described.
+        assert_eq!(coded_item(50, "POS").value, ItemValue::Text("POS".into()));
+    }
+
     #[test]
     fn rows_that_are_not_objects_or_lists_are_skipped() {
         let v = json!({ "tests": [5, null, { "__key": "A" }, { "__key": "a " }, { "x": 1 }], "texts": "oops" });

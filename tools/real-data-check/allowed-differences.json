@@ -1,1 +1,35 @@
-[]
+[
+  {
+    "fault": "context-9-to-13",
+    "stage": "request",
+    "paths": [
+      ".TestResults[].ORDER.ORDERS[].Value"
+    ]
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "observations",
+    "paths": [
+      ".all[].value",
+      ".all[].valueStr",
+      ".kept[].value",
+      ".kept[].valueStr"
+    ]
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "payload",
+    "paths": [
+      ".lab_results[].result_value",
+      ".lab_results[].raw_result.raw_value"
+    ]
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].valueCodeableConcept.coding[].display",
+      ".resources[].valueCodeableConcept.text"
+    ]
+  }
+]
