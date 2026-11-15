@@ -228,7 +228,7 @@ body {
 .cs-table th { font-weight: 500; color: var(--text-muted); background: var(--surface-2); }
 .cs-table tbody tr:last-child td { border-bottom: none; }
 .cs-table .cs-num { text-align: right; }
-.cs-table td.cs-set-name { white-space: normal; overflow-wrap: anywhere; min-width: 6em; }
+.cs-table td.cs-set-name { white-space: nowrap; }
 /* Read-only fields: the page shows a live copy's options but does not take input. */
 .cs-input[readonly] { background: var(--surface-2); color: var(--text-muted); border-style: dashed; }
 /* Focus lands on the status line after a confirm step whose opener is now disabled. */
