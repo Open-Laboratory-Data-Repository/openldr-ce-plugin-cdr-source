@@ -48,6 +48,7 @@ const uiHtml = `<style>${css}</style><div id="app"></div><script>${js}</script>`
 writeFileSync(join(outDir, 'ui.html'), uiHtml);
 const uiSha = createHash('sha256').update(uiHtml).digest('hex');
 
+// source_decode is in payload.entrypoints only. importSource.entrypoints has no field for it yet.
 // importSource has no sourceSystem, so CE defaults it to the plugin id.
 const manifest = {
   schemaVersion: 1,
@@ -57,12 +58,15 @@ const manifest = {
   description: 'Copies a laboratory source database into OpenLDR.',
   license: 'Apache-2.0',
   compatibility: { ceVersion: '*' },
-  capabilities: [{ kind: 'host:import' }],
+  capabilities: [
+    { kind: 'host:import' },
+    { kind: 'emit-fhir', resourceTypes: ['Patient', 'Specimen', 'Organization', 'ServiceRequest', 'DiagnosticReport', 'Observation', 'Questionnaire', 'QuestionnaireResponse'] },
+  ],
   payload: {
     kind: 'plugin',
     pluginKind: 'sink',
     wasmSha256: sha,
-    entrypoints: ['import_copy'],
+    entrypoints: ['import_copy', 'source_decode'],
     // wasm32-wasip1's std imports wasi_snapshot_preview1, so the sandbox must enable WASI.
     wasi: true,
     limits: { memoryMb: 512, timeoutMs: 30000 },

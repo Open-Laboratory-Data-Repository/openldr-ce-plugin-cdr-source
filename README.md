@@ -32,6 +32,67 @@ A dictionary row whose code is null or blank is not copied.
 So the count in CE can be lower than the count in the table.
 Two dictionary rows with one key stop the copy.
 
+## Decoding
+
+`source_decode` turns copied rows into findings and FHIR resources.
+Nothing in OpenLDR CE calls it yet.
+It is listed in the manifest's `payload.entrypoints` and nowhere else.
+
+### Options
+
+| Option | Required | Meaning |
+|--------|----------|---------|
+| `site` | yes | The site profile. An unknown name is refused. |
+| `labCode` | yes | The laboratory's code, 1 to 64 characters. |
+| `labName` | no | The laboratory's name. |
+| `tz` | yes | `Z` or an offset such as `+03:00`. Source dates carry no zone. |
+| `requestIdPrefix` | no | Up to 32 printable ASCII characters put before each request id. |
+
+### Input
+
+```json
+{
+  "options": { "site": "...", "labCode": "...", "tz": "+03:00" },
+  "now": "2026-01-01T00:00:00.000Z",
+  "dictionaries": { "parameters": [], "comments": [], "locations": [], "wards": [] },
+  "keys": ["..."],
+  "rows": { "registration": [], "tests": [], "texts": [], "audit": [], "births": [], "taken": [] }
+}
+```
+
+- `now` is required. It is `YYYY-MM-DDTHH:MM:SS`, an optional fraction of 1 to 9 digits, and `Z`.
+  The plugin never reads the clock. The caller gives the time.
+- `dictionaries` and `rows` are the sets and details CE copied.
+- `keys` lists the requests to decode. It must be a list of texts.
+
+### Output
+
+```json
+{ "groups": [{ "key": "...", "held": false, "findings": [], "resources": [] }] }
+```
+
+There is one group per key, in the order of `keys`.
+
+- `findings` are the audit's anomalies. They can hold values from the request.
+- `held` is true when the worst finding is an error.
+- A held request carries its findings and no `resources`. No FHIR is built for it.
+- A request that is not held carries `resources`.
+- A request that cannot be decoded, or that gives no FHIR, carries `error` and no `resources`.
+
+### Errors
+
+An `error` is a short code. It never holds a row value.
+
+- `NO_REGISTRATION`: no registration row has the key.
+- `NO_LAB_REQUESTS`: the payload has no lab request, so no FHIR is built. A request with no
+  ordered panel ends here.
+- `EMPTY_REQUEST_ID`: the first lab request has no usable id.
+- `DUPLICATE_ISOLATE`: two isolates of one request share an id.
+- `BAD_TZ_OFFSET`: the `tz` option is not one the FHIR stage can use.
+
+A bad option, a bad dictionary set, a missing or unreadable `now`, or a `keys` that is not a list of
+texts fails the whole call with a fixed message. It does not name a row value.
+
 ## Tests
 
 - `cargo test` in the root.

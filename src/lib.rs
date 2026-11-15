@@ -5,6 +5,7 @@ pub mod audit_vocab;
 pub mod codebook;
 pub mod collate;
 pub mod dates;
+pub mod decode;
 pub mod dict;
 pub mod fhir;
 pub mod observations;
@@ -26,6 +27,9 @@ pub fn import_copy(input: &Value) -> Result<Value, String> {
     Ok(queries::copy(&options))
 }
 
+/// Decodes a page of requests. See `decode::source_decode`.
+pub use decode::source_decode;
+
 // The Extism glue links wasm host imports that do not exist natively, so it is compiled only
 // for the wasm target. Native `cargo test` covers the pure functions above.
 #[cfg(target_arch = "wasm32")]
@@ -45,5 +49,10 @@ mod plugin {
     #[plugin_fn]
     pub fn import_copy(input: Vec<u8>) -> FnResult<String> {
         run(input, crate::import_copy)
+    }
+
+    #[plugin_fn]
+    pub fn source_decode(input: Vec<u8>) -> FnResult<String> {
+        run(input, crate::source_decode)
     }
 }

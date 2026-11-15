@@ -13,6 +13,7 @@
 
 use cdr_source::audit::audit as audit_request;
 use cdr_source::codebook::Codebook;
+use cdr_source::decode::parse_now;
 use cdr_source::dict::Dictionaries;
 use cdr_source::fhir::resources;
 use cdr_source::observations::observations_json;
@@ -122,31 +123,13 @@ fn observations(input: &Value) -> Option<Value> {
     decode_request(key, &PageRows::new(&input["rows"]), &dict).ok().map(|r| observations_json(&r))
 }
 
-/// Milliseconds since 1970 of `YYYY-MM-DDTHH:MM:SS.sssZ`, the shape of `input.now`.
-fn iso_ms(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() != 24 || b[23] != b'Z' {
-        return None;
-    }
-    let n = |from: usize, to: usize| s.get(from..to)?.parse::<i64>().ok();
-    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
-    let (h, mi, sec, ms) = (n(11, 13)?, n(14, 16)?, n(17, 19)?, n(20, 23)?);
-    // Days from 1970-01-01 to the date, by the civil calendar.
-    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + d - 1;
-    let days = era * 146_097 + doe - 719_468;
-    Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
-}
-
 /// The toolchain's `AuditReport`, with the clock pinned to `input.now`.
 fn audit(input: &Value) -> Option<Value> {
     let options = parse_decode_options(&input["options"]).ok()?;
     let dict = Dictionaries::from_rows(&input["dictionaries"]).ok()?;
     let cb = Codebook::from_rows(&input["dictionaries"], options.site.limits).ok()?;
     let key = input["key"].as_str()?;
-    let now_ms = iso_ms(input["now"].as_str()?)?;
+    let now_ms = parse_now(input["now"].as_str()?)?;
     let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
     Some(audit_request(&req, &options.prefix, &cb, options.site.doc_panels, now_ms).to_json())
 }
@@ -160,7 +143,7 @@ fn payload(input: &Value) -> Option<Value> {
     let key = input["key"].as_str()?;
     let now = input["now"].as_str()?;
     let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
-    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, iso_ms(now)?);
+    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, parse_now(now)?);
     let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: Some(&report), now_iso: now };
     Some(to_payload(&req, &ctx))
 }
@@ -174,7 +157,7 @@ fn fhir(input: &Value) -> Option<Value> {
     let key = input["key"].as_str()?;
     let now = input["now"].as_str()?;
     let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
-    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, iso_ms(now)?);
+    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, parse_now(now)?);
     let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: Some(&report), now_iso: now };
     let payload = to_payload(&req, &ctx);
     Some(match resources(&req, &payload, &ctx) {
@@ -232,14 +215,6 @@ fn payload_stage() {
 #[test]
 fn fhir_stage() {
     check_stage("fhir", fhir);
-}
-
-#[test]
-fn the_pinned_clock_reads_as_utc_milliseconds() {
-    assert_eq!(iso_ms("1970-01-01T00:00:00.000Z"), Some(0));
-    assert_eq!(iso_ms("2026-01-01T00:00:00.000Z"), Some(1_767_225_600_000));
-    assert_eq!(iso_ms("2019-03-04T07:00:05.250Z"), Some(1_551_682_805_250));
-    assert_eq!(iso_ms("2026-01-01T00:00:00Z"), None);
 }
 
 #[test]
