@@ -82,20 +82,40 @@ detail, key and seq) also stops it. It follows the folder rule below, and it nev
 the export file. It writes both files under a `.partial` name and renames them on success, so a
 failure leaves nothing to read.
 
-It does not write `run.json` or `ts.ndjson`. Those come from the dump step. A run on a copy is:
+It also writes `keys.txt` in `<dir>`: one request key per line, in the order of `raw.ndjson`. It
+holds real lab numbers, so it follows the same folder rule. It does not write `run.json` or
+`ts.ndjson`. Those come from `dump.mjs`.
 
-1. Run `dump.mjs` against the source database into `<dir>` for the same lab numbers as the copy.
-   It gives `ts.ndjson` (the toolchain still reads the source database) and `run.json`. Its own
-   `dict.json` and `raw.ndjson` are replaced in the next step.
-2. Run `from-copy.mjs` on the export into the same `<dir>`.
-3. Run `decode_file` and `compare.py` on `<dir>` as before.
+`dump.mjs` can take the keys from that file instead of sampling:
 
-How it differs from a direct run: the rows `decode_file` reads come from CE's store, not from the
-source database. The toolchain side still reads the source database, so the two sides meet only if
-the dump and the copy cover the same lab numbers. A request the copy lacks, or has with a missing
-registration row, shows up in `compare.py` as a difference. Dictionary rows come out in byte order
-of the key, where a direct run has the order SQL Server gives (no case). The same rows are there,
-in a different order for keys that differ only by case.
+```sh
+TZ=UTC node --import tsx <cdr-source>/tools/real-data-check/dump.mjs <dir> --keys-file <path> [--concurrency <n>]
+```
+
+With `--keys-file` it does not count or sample. It uses exactly the keys in the file, in the
+file's order, and gives no sample size. The path must be absolute, the file must exist, and its
+folder must pass the folder check. An empty file, or a line that is empty, over 200 characters or
+not printable ASCII, stops it with exit code 1 and the line number, never the line. A key with no
+registration row at the source is counted as `not found at the source`, printed, and left out of
+both output files. It prints `keys given: N` and never a key.
+
+A run on a copy uses two folders, A and B:
+
+1. Run `from-copy.mjs` on the export into folder A. A gets `dict.json`, `raw.ndjson` and `keys.txt`.
+2. Run `dump.mjs <B> --keys-file <A>/keys.txt`. B gets its own `dict.json`, `raw.ndjson`, `ts.ndjson`
+   and `run.json`. The toolchain still reads the source database, for exactly the lab numbers the
+   copy holds.
+3. Copy `ts.ndjson` and `run.json` from B into A.
+4. Run `decode_file` and `compare.py` on A.
+
+B's `raw.ndjson` and A's should hold the same rows (compare them as parsed JSON). That is the
+direct test that the rows CE stored equal the rows the tool builds itself. A request the source
+lacks shows up in `compare.py` as missing from the toolchain output.
+
+How a copy run differs from a direct run: the rows `decode_file` reads come from CE's store, not
+from the source database. Dictionary rows come out in byte order of the key, where a direct run has
+the order SQL Server gives (no case). The same rows are there, in a different order for keys that
+differ only by case.
 
 Test it with `node --test tools/real-data-check/*.test.mjs`.
 

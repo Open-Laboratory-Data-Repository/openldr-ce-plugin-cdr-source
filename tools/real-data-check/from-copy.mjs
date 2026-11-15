@@ -7,6 +7,7 @@
 // `dump.mjs` writes:
 //   <dir>/dict.json    { set name: [rows] }, all six dictionary sets, each ordered by key then seq
 //   <dir>/raw.ndjson   one { key, rows: { detail name: [rows] } } per request, keys in byte order
+//   <dir>/keys.txt     the request keys, one per line, in the order of raw.ndjson, for `dump.mjs --keys-file`
 // It does not write run.json or ts.ndjson. Those come from the dump step of the same run.
 //
 // It connects to nothing. It prints counts only, never a key or a value. <dir> follows the rule
@@ -87,8 +88,8 @@ export function groupRows(entries) {
   return { dict, requests, counts: { rows: entries.length, perSet, requests: requests.length, noRegistration } };
 }
 
-/** Writes both files under a `.partial` name, then renames them. A failure leaves neither. */
-const NAMES = ['dict.json', 'raw.ndjson'];
+/** Writes the three files under a `.partial` name, then renames them. A failure leaves neither. */
+const NAMES = ['dict.json', 'raw.ndjson', 'keys.txt'];
 const clean = (dir) => NAMES.forEach((n) => (rmSync(join(dir, n), { force: true }), rmSync(join(dir, n + '.partial'), { force: true })));
 
 function writeFiles(dir, { dict, requests }) {
@@ -96,6 +97,7 @@ function writeFiles(dir, { dict, requests }) {
   try {
     writeFileSync(join(dir, 'dict.json.partial'), JSON.stringify(dict));
     writeFileSync(join(dir, 'raw.ndjson.partial'), requests.map((r) => JSON.stringify({ key: r.key, rows: r.rows }) + '\n').join(''));
+    writeFileSync(join(dir, 'keys.txt.partial'), requests.map((r) => r.key + '\n').join(''));
     names.forEach((n) => renameSync(join(dir, n + '.partial'), join(dir, n)));
   } catch (err) {
     clean(dir);

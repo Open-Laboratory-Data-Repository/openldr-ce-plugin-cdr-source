@@ -167,8 +167,9 @@ test('end to end, on a folder outside every work tree', () => {
   assert.match(r.stdout, /requests with no registration row: 1/);
   assert.match(r.stdout, /parameters: 3/);
   assert.doesNotMatch(r.stdout, /A1|B2|C3|param-p2/);
-  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'raw.ndjson', 'ts.ndjson']);
+  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'keys.txt', 'raw.ndjson', 'ts.ndjson']);
   assert.equal(readFileSync(join(out, 'ts.ndjson'), 'utf8'), 'keep me');
+  assert.equal(readFileSync(join(out, 'keys.txt'), 'utf8'), 'A1\nB2\nC3\n');
   const dict = JSON.parse(readFileSync(join(out, 'dict.json'), 'utf8'));
   assert.deepEqual(Object.keys(dict), DICT_SETS);
   const raw = readFileSync(join(out, 'raw.ndjson'), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l));
@@ -229,7 +230,7 @@ test('a success removes stale .partial files and replaces earlier files', () => 
   writeFileSync(join(out, 'raw.ndjson.partial'), 'stale');
   writeFileSync(join(out, 'dict.json'), 'old');
   assert.equal(run(exportFile, out).status, 0);
-  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'raw.ndjson']);
+  assert.deepEqual(readdirSync(out).sort(), ['dict.json', 'keys.txt', 'raw.ndjson']);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(out, 'dict.json'), 'utf8'))), DICT_SETS);
 });
 
