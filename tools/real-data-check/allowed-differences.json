@@ -31,5 +31,12 @@
       ".resources[].valueCodeableConcept.coding[].display",
       ".resources[].valueCodeableConcept.text"
     ]
+  },
+  {
+    "fault": "organism-stems",
+    "stage": "payload",
+    "paths": [
+      ".isolates[].organism_type"
+    ]
   }
 ]

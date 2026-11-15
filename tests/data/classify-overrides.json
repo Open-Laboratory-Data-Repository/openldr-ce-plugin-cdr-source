@@ -1,0 +1,82 @@
+[
+ {
+  "description": "Cryptococcus albidis",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Cryptococcus laurentii",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Cryptococcus neoformans",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Cryptococcus species",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Histoplasma capsulata",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton cutaneum",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton equinum",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton mentagrophytes",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton rubrum",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton schoenleinii",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton soudanense",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton tonsurans",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton verrucosum",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton violaceum",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Trichophyton yaoundii",
+  "was": "bacteria",
+  "now": "fungus"
+ },
+ {
+  "description": "Plasmodium falciparum",
+  "was": "bacteria",
+  "now": "parasite"
+ }
+]

@@ -129,14 +129,20 @@ fn any_word_at(d: &[char], at: usize, words: &[&str]) -> bool {
     boundary(d, at) && words.iter().any(|w| word_at(d, at, w).is_some_and(|end| boundary(d, end)))
 }
 
+/// `\b(w1|w2|...)` at `at`: one of the stems, starting on a boundary. Nothing is needed after it.
+fn any_stem_at(d: &[char], at: usize, stems: &[&str]) -> bool {
+    boundary(d, at) && stems.iter().any(|w| word_at(d, at, w).is_some())
+}
+
 /// True when the pattern matches at some position, as `RegExp.test` searches.
 fn somewhere(d: &[char], at: impl Fn(usize) -> bool) -> bool {
     (0..=d.len()).any(at)
 }
 
 /// Bucket an organism description, as `classify` at `codebook.ts:82-91` does. The seven patterns
-/// of `codebook.ts:46-69` are hand-coded. Their word stems match whole words only, so `Plasmodium`
-/// is not matched by `plasmodi`. A known fault, kept.
+/// of `codebook.ts:46-69` are hand-coded. The fungus and parasite stems match at the start of a
+/// word, with no boundary after them, so `plasmodi` matches `Plasmodium`. The toolchain wrote
+/// `\b` after them and missed such words. That fault is fixed here on purpose.
 pub fn classify(description: &str) -> OrganismCategory {
     let d: Vec<char> = js_trim(description).chars().collect();
     let d = d.as_slice();
@@ -166,10 +172,10 @@ pub fn classify(description: &str) -> OrganismCategory {
     if somewhere(d, |i| any_word_at(d, i, &["negative"])) {
         return OrganismCategory::None;
     }
-    if somewhere(d, |i| any_word_at(d, i, &FUNGUS_WORDS)) {
+    if somewhere(d, |i| any_stem_at(d, i, &FUNGUS_WORDS)) {
         return OrganismCategory::Fungus;
     }
-    if somewhere(d, |i| any_word_at(d, i, &PARASITE_WORDS)) {
+    if somewhere(d, |i| any_stem_at(d, i, &PARASITE_WORDS)) {
         return OrganismCategory::Parasite;
     }
     OrganismCategory::Bacteria
@@ -392,8 +398,7 @@ mod tests {
             ("sterile", None),
             ("Escherichia coli", Bacteria),
             ("Nocardia", Bacteria),
-            // The toolchain's word stems match whole words only, so these are bacteria. A fault, kept for now.
-            ("Plasmodium falciparum", Bacteria),
+            ("Plasmodium falciparum", Parasite),
         ] {
             assert_eq!(classify(d), want, "{d}");
         }
@@ -414,11 +419,11 @@ mod tests {
             ("Grampositive", Bacteria),
             ("negatives", Bacteria),
             ("culture: negative.", None),
-            ("Candida_albicans", Bacteria),
+            ("Candida_albicans", Fungus), // a stem needs no boundary after it
             ("\u{e9}candida", Fungus), // a non-ASCII letter is not a word character
             ("Mould", Fungus),
             ("mold and giardia", Fungus), // fungus is checked before parasite
-            ("Trichomonas", Bacteria),
+            ("Trichomonas", Parasite),
             ("trichomon", Parasite),
         ] {
             assert_eq!(classify(d), want, "{d:?}");
@@ -426,22 +431,91 @@ mod tests {
     }
 
     #[test]
-    fn the_classifier_agrees_with_the_toolchains_golden_file() {
-        // Made by Task 3's generator from the toolchain's own classify over its
-        // commdict-context50 fixture.
-        let golden: Value = serde_json::from_str(include_str!("../tests/data/classify-golden.json")).unwrap();
-        let cases = golden.as_array().unwrap();
-        assert!(cases.len() > 600, "{}", cases.len());
-        let mut wrong = Vec::new();
-        for c in cases {
-            let d = c["description"].as_str().unwrap();
-            let want = c["category"].as_str().unwrap();
-            let got = classify(d).as_str();
-            if got != want {
-                wrong.push(format!("{d:?}: want {want}, got {got}"));
+    fn a_stem_matches_at_the_start_of_a_word_only() {
+        assert_eq!(classify("Plasmodium vivax"), Parasite);
+        assert_eq!(classify("Cryptococcus neoformans"), Fungus);
+        assert_eq!(classify("Xplasmodium"), Bacteria);
+        assert_eq!(classify("Yeasts"), Fungus);
+    }
+
+    /// Compares `classify` to the golden answers, with the overrides applied. Gives the number of
+    /// overridden descriptions, or every problem found. An override needs a description the golden
+    /// file has and a `was` equal to the golden answer. A description whose answer differs from
+    /// the golden answer needs an override, and that override's `now` must be the answer.
+    fn check_against_golden(golden: &Value, overrides: &Value) -> Result<usize, Vec<String>> {
+        let mut problems = Vec::new();
+        let mut known: HashMap<&str, &str> = HashMap::new();
+        for c in golden.as_array().unwrap() {
+            known.insert(c["description"].as_str().unwrap(), c["category"].as_str().unwrap());
+        }
+        let mut now: HashMap<&str, &str> = HashMap::new();
+        for o in overrides.as_array().unwrap() {
+            let d = o["description"].as_str().unwrap();
+            match known.get(d) {
+                Option::None => problems.push(format!("override {d:?}: the golden file lacks it")),
+                Some(was) if *was != o["was"].as_str().unwrap() => {
+                    problems.push(format!("override {d:?}: was {}, the golden file says {was}", o["was"]))
+                }
+                Some(_) => {
+                    if now.insert(d, o["now"].as_str().unwrap()).is_some() {
+                        problems.push(format!("override {d:?}: listed twice"));
+                    }
+                }
             }
         }
-        assert!(wrong.is_empty(), "{} of {} disagree:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+        for c in golden.as_array().unwrap() {
+            let d = c["description"].as_str().unwrap();
+            let got = classify(d).as_str();
+            let want = now.get(d).copied().unwrap_or_else(|| c["category"].as_str().unwrap());
+            if got != want {
+                problems.push(format!("{d:?}: want {want}, got {got}"));
+            }
+        }
+        if problems.is_empty() {
+            Ok(now.len())
+        } else {
+            Err(problems)
+        }
+    }
+
+    #[test]
+    fn the_classifier_agrees_with_the_toolchains_golden_file() {
+        // Made by Task 3's generator from the toolchain's own classify over its
+        // commdict-context50 fixture. The overrides list the 16 answers the stem fix moves.
+        let golden: Value = serde_json::from_str(include_str!("../tests/data/classify-golden.json")).unwrap();
+        let overrides: Value = serde_json::from_str(include_str!("../tests/data/classify-overrides.json")).unwrap();
+        assert!(golden.as_array().unwrap().len() > 600);
+        assert_eq!(check_against_golden(&golden, &overrides).map_err(|p| p.join("\n")), Ok(16));
+    }
+
+    #[test]
+    fn the_golden_check_fails_on_a_bad_override_or_an_unlisted_change() {
+        let golden = json!([
+            { "description": "Plasmodium falciparum", "category": "bacteria" },
+            { "description": "Escherichia coli", "category": "bacteria" },
+            { "description": "Candida albicans", "category": "bacteria" },
+        ]);
+        // An override whose description the golden file lacks.
+        let o = json!([{ "description": "Giardia lamblia", "was": "bacteria", "now": "parasite" }]);
+        let e = check_against_golden(&golden, &o).unwrap_err().join("\n");
+        assert!(e.contains("the golden file lacks it"), "{e}");
+        // An override whose `was` is not the golden answer.
+        let o = json!([
+            { "description": "Plasmodium falciparum", "was": "fungus", "now": "parasite" },
+            { "description": "Candida albicans", "was": "bacteria", "now": "fungus" },
+        ]);
+        let e = check_against_golden(&golden, &o).unwrap_err().join("\n");
+        assert!(e.contains("the golden file says bacteria"), "{e}");
+        // A description that changes category without an override.
+        let o = json!([{ "description": "Plasmodium falciparum", "was": "bacteria", "now": "parasite" }]);
+        let e = check_against_golden(&golden, &o).unwrap_err().join("\n");
+        assert!(e.contains("\"Candida albicans\": want bacteria, got fungus"), "{e}");
+        // Both overrides right: it passes and counts them.
+        let o = json!([
+            { "description": "Plasmodium falciparum", "was": "bacteria", "now": "parasite" },
+            { "description": "Candida albicans", "was": "bacteria", "now": "fungus" },
+        ]);
+        assert_eq!(check_against_golden(&golden, &o), Ok(2));
     }
 
     #[test]
