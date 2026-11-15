@@ -54,8 +54,10 @@ impl<'a> PageRows<'a> {
 pub enum ItemValue {
     Text(String),
     Number(f64),
-    /// A numeric result whose four bytes are NaN or infinite. JSON has no such number.
-    NotANumber,
+    /// A numeric result whose four bytes are NaN or infinite. JSON has no such number, so the
+    /// request writes it as null. The float is kept: an observation prints it as `NaN`,
+    /// `Infinity` or `-Infinity`, as JavaScript does.
+    NotFinite(f64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -356,7 +358,7 @@ fn result_item(slot: &Slot, run: &TestRun, texts: &[TextRow], dict: &Dictionarie
         // Kept on purpose: when a text row or a comment replaced the result, its first four
         // characters are read as the float, as the toolchain does.
         let f = to_single(&result);
-        value = if f.is_finite() { ItemValue::Number(f) } else { ItemValue::NotANumber };
+        value = if f.is_finite() { ItemValue::Number(f) } else { ItemValue::NotFinite(f) };
     }
     if ty == 7 && resulted {
         let raw: Chars = raw_value.chars().collect();
@@ -552,7 +554,7 @@ impl ResultItem {
         let value = match &self.value {
             ItemValue::Text(s) => Value::String(s.clone()),
             ItemValue::Number(f) => js_number(*f),
-            ItemValue::NotANumber => Value::Null,
+            ItemValue::NotFinite(_) => Value::Null,
         };
         json!({
             "Type": char::from_u32(self.type_byte).map(String::from).unwrap_or_default(),

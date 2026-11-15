@@ -307,7 +307,7 @@ pub fn flatten(req: &Request, include_empty: bool) -> Vec<Obs> {
             let value = match &item.value {
                 ItemValue::Text(s) => ObsValue::Text(s.clone()),
                 ItemValue::Number(n) => ObsValue::Number(*n),
-                ItemValue::NotANumber => ObsValue::Number(f64::NAN),
+                ItemValue::NotFinite(n) => ObsValue::Number(*n),
             };
             let t = item.type_byte;
             if !include_empty {
@@ -746,7 +746,7 @@ mod tests {
         let items = vec![
             item("  ", 1, ItemValue::Number(1.0), "", true),
             item(" A ", 1, ItemValue::Number(4.5), "\u{1}", true),
-            item("B", 1, ItemValue::NotANumber, "", true),
+            item("B", 1, ItemValue::NotFinite(f64::NAN), "", true),
             item("C", 5, text("F"), " F ", true),
             item("C2", 5, text("C"), "\u{a}", true),
             item("D", 3, text(""), "CC", false),
@@ -800,7 +800,7 @@ mod tests {
     #[test]
     fn observations_json_writes_the_toolchains_field_names() {
         let req = request_with(vec![
-            run("P", 1.0, Option::None, vec![item("B", 1, ItemValue::NotANumber, "", true)]),
+            run("P", 1.0, Option::None, vec![item("B", 1, ItemValue::NotFinite(f64::NAN), "", true)]),
             run("P", 2.0, Some(DAY1), vec![item("A", 1, ItemValue::Number(2.0), "r", true)]),
         ]);
         let v = observations_json(&req);
@@ -813,5 +813,19 @@ mod tests {
         assert_eq!(v["all"][0]["valueStr"], "NaN");
         assert_eq!(v["all"][0]["datestamp"], Value::Null);
         assert_eq!(v["all"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_infinite_number_prints_as_infinity_and_writes_as_null() {
+        // `String(Infinity)` and `JSON.stringify(Infinity)` in the toolchain.
+        let req = request_with(vec![run("P", 1.0, Option::None, vec![
+            item("A", 1, ItemValue::NotFinite(f64::INFINITY), "", true),
+            item("B", 1, ItemValue::NotFinite(f64::NEG_INFINITY), "", true),
+        ])]);
+        let v = observations_json(&req);
+        assert_eq!(v["all"][0]["valueStr"], "Infinity");
+        assert_eq!(v["all"][1]["valueStr"], "-Infinity");
+        assert_eq!(v["all"][0]["value"], Value::Null);
+        assert_eq!(v["all"][1]["value"], Value::Null);
     }
 }
