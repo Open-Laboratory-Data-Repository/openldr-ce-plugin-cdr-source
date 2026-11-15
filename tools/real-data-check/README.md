@@ -176,16 +176,43 @@ A fix that changes the output on purpose writes the change down in two places.
   path. The file name is the fixture's name.
 - `allowed-differences.json` (this folder) is for `compare.py`. It holds a list of
   `{ fault, stage, paths }`, where each path has every `[n]` written `[]`. Run
-  `python3 compare.py <dir> --allowed allowed-differences.json`. A request counts as allowed when
-  every path it differs at, in that stage, is listed. One path outside the list makes the whole
-  request different. Each fault prints `allowed <fault>: requests N, fields M`. Without
-  `--allowed` nothing is allowed. A file that is not such a list stops the run with exit code 2.
-  A list that grows or shrinks differs at `<path>[#len]` and `<path>[]`, never at `<path>`.
-  List those two paths, not the list's own path.
+  `python3 compare.py <dir> --allowed allowed-differences.json`.
+
+A listed path is not enough. Each fault has a rule in `compare.py`, one small function in
+`RULES`, that the two values of the field must pass. A differing field is allowed only when its
+path is listed for that stage and the rule of that entry's fault holds. A request counts as
+allowed only when every field it differs at is allowed. Otherwise the request is different, and
+all its differing fields are listed under `fields different`.
+
+| Fault | The tool's value `a` and the plugin's value `b` must be |
+|---|---|
+| `exponent-zeros` | Both text. `b` with the zeros that end its exponent removed is `a` |
+| `neutral-messages` | Both text. One of the four old clauses in `a`, replaced by its new clause, is `b`. The exponent and birth date fixes may be in the same message |
+| `birth-index-date` | The request has a `births` row. `.DobAge`: `a` is an ISO time and `b` the same date as `MM/DD/YYYY`. A message or `dob_raw`: `a` with its long date text written `MM/DD/YYYY` is `b`. A date of birth or an age: `a` is null or absent. `dob_or_age_raw`: `b` is absent |
+| `middle-name` | `a` null or absent, `b` a text that is not blank. A `given[#len]`: `b` is `a` plus 1, with no list counted as 0 |
+| `organism-stems` | `a` is `bacteria` and `b` is `fungus` or `parasite` |
+| `context-9-to-13` | The result's parameter has a record in `<dir>/dict.json` whose byte 121 is 9 to 13 or 160 |
+
+The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
+request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
+the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, which the dump
+writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
+exit code 2.
+
+Each field counts under the first entry, in file order, whose path and rule both match. Every
+stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an
+entry that matched nothing shows `requests 0`. The two-birth-rows case is checked after the rules.
+
+Without `--allowed` nothing is allowed. A file that is not such a list, or that names a fault
+with no rule in `compare.py`, stops the run with exit code 2. A new fault needs a new rule.
+
+A list that grows or shrinks differs at `<path>[#len]` and `<path>[]`, never at `<path>`. List
+those two paths, not the list's own path.
 
 ## Pass rule
 
 For every stage: zero differing fields, and no request missing on either side, on at least
-20,000 requests. Known cases and allowed differences do not count against it. Exit code 0 means pass on what was
-sampled, and 1 means a difference, a missing request or a stage the Rust side did not produce.
-The sample size is the pass rule's other half: read each block's "requests compared" line.
+20,000 requests. Known cases and allowed differences do not count against it. Exit code 0
+means pass on what was sampled, and 1 means a difference, a missing request or a stage the Rust
+side did not produce. The sample size is the pass rule's other half: read each block's
+"requests compared" line.
