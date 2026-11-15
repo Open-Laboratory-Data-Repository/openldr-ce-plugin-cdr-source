@@ -7,6 +7,8 @@ pub mod collate;
 pub mod dates;
 pub mod decode;
 pub mod dict;
+#[cfg(test)]
+mod fixture_overrides;
 pub mod fhir;
 pub mod observations;
 pub mod options;

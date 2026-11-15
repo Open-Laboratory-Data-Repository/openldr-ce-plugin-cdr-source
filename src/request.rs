@@ -192,6 +192,22 @@ fn as_utc(s: &str) -> String {
     format!("{s}Z")
 }
 
+/// A birth row's `DOBDATE`, `YYYY-MM-DDTHH:MM:SS.mmm`, as `MM/DD/YYYY`: the form a
+/// registration's own date of birth has. The date is read from the text, so no zone can move
+/// the day. Text that does not start with such a date, month 1 to 12 and day 1 to 31, gives None.
+fn birth_date(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let digits = |from: usize, to: usize| -> Option<u32> {
+        let part = b.get(from..to)?;
+        part.iter().all(u8::is_ascii_digit).then(|| part.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')))
+    };
+    let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    if b[4] != b'-' || b[7] != b'-' || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(format!("{month:02}/{day:02}/{year:04}"))
+}
+
 /// `Core.DateOnlyIso`: `YYYY-MM-DD` with the year not padded. Text that is not a date gives None.
 fn date_only(s: &str) -> Option<String> {
     let mut parts = s.splitn(3, '-');
@@ -451,7 +467,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         .of("births", key)
         .first()
         .and_then(|r| datetime(r, "DOBDATE"))
-        .map(|s| as_utc(&s))
+        .and_then(|s| birth_date(&s))
         .or_else(|| non_empty(reg.dob_age.clone()));
 
     let taken = non_empty_opt(reg.taken.clone())
@@ -652,6 +668,57 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `birth-row` fixture's request, decoded with its birth rows replaced by `births`.
+    fn decoded_with_births(births: Value) -> Request {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/birth-row.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        rows["births"] = births;
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap()
+    }
+
+    fn birth(dob: Value) -> Value {
+        json!([{ "__key": "ZZFIX00012", "DOBDATE": dob, "LABNO": "ZZFIX00012" }])
+    }
+
+    #[test]
+    fn a_birth_row_date_reads_as_month_day_year() {
+        let decoded = decoded_with_births(birth(json!("1990-05-06T00:00:00.000")));
+        assert_eq!(decoded.dob_age.as_deref(), Some("05/06/1990"));
+        assert_eq!(decoded.to_toolchain_json()["DobAge"], json!("05/06/1990"));
+        // The first row is taken, as before.
+        let two = json!([
+            { "__key": "ZZFIX00012", "DOBDATE": "1991-01-01T00:00:00.000" },
+            { "__key": "ZZFIX00012", "DOBDATE": "1990-05-06T00:00:00.000" },
+        ]);
+        assert_eq!(decoded_with_births(two).dob_age.as_deref(), Some("01/01/1991"));
+    }
+
+    #[test]
+    fn a_birth_row_time_part_is_dropped_and_a_short_year_is_padded() {
+        let late = decoded_with_births(birth(json!("1990-05-06T13:45:00.000")));
+        assert_eq!(late.dob_age.as_deref(), Some("05/06/1990"));
+        // The last second of a day stays on that day: no zone moves it.
+        let last = decoded_with_births(birth(json!("1990-12-31T23:59:59.999")));
+        assert_eq!(last.dob_age.as_deref(), Some("12/31/1990"));
+        let short = decoded_with_births(birth(json!("0219-05-06T00:00:00.000")));
+        assert_eq!(short.dob_age.as_deref(), Some("05/06/0219"));
+    }
+
+    #[test]
+    fn a_birth_row_that_cannot_be_read_falls_back_to_the_registration() {
+        let own = decoded_with_births(json!([])).dob_age;
+        assert!(own.is_some(), "the fixture's registration has its own date of birth");
+        for bad in [json!(null), json!("x"), json!(""), json!(19900506), json!("1990-13-06T00:00:00.000"),
+                    json!("1990-05-32T00:00:00.000"), json!("1990-00-06"), json!("90-05-06"), json!("1990/05/06")] {
+            assert_eq!(decoded_with_births(birth(bad.clone())).dob_age, own, "{bad}");
+        }
+        // A row with no DOBDATE at all falls back too, as it always did.
+        let no_column = json!([{ "__key": "ZZFIX00012", "LABNO": "ZZFIX00012" }]);
+        assert_eq!(decoded_with_births(no_column).dob_age, own);
+    }
 
     #[test]
     fn date_only_does_not_pad_the_year_and_refuses_what_is_not_a_date() {

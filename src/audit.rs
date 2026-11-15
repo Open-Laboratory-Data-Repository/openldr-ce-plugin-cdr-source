@@ -10,7 +10,7 @@ use crate::audit_vocab::{
     is_valid_microscopy_count, kinds_compatible, list_control_chars,
 };
 use crate::codebook::Codebook;
-use crate::dates::{date_parse, dob_text, fixed_digits, time_value, DAY_MS};
+use crate::dates::{date_parse, fixed_digits, time_value, DAY_MS};
 use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
 use crate::request::{js_number, Request};
 use crate::text::js_trim;
@@ -567,7 +567,7 @@ pub fn audit(req: &Request, prefix: &str, cb: &Codebook, doc_panels: &[&str], no
         ordered_panels: ordered_panels(req),
         observations,
         superseded,
-        dob_raw: null_if_empty(req.dob_age.as_deref().map(dob_text).as_deref()),
+        dob_raw: null_if_empty(req.dob_age.as_deref()),
         taken_at_raw: null_if_empty(req.taken.as_deref()),
         collected_at_raw: null_if_empty(req.collected.as_deref()),
         received_at_raw: null_if_empty(req.received_in_lab.as_deref()),
@@ -1198,7 +1198,7 @@ mod tests {
         assert_eq!(classes(&run(&i)), vec!["dob_future_dated"]);
 
         let mut i = clean();
-        i.dob_raw = Some(dob_text("1990-05-05T00:00:00.000Z"));
+        i.dob_raw = Some("05/05/1990".into());
         i.collected_at_raw = Some("06/15/219 10:30".into());
         assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date"]);
 
@@ -1232,15 +1232,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_birth_row_date_reads_as_javascripts_date_string() {
-        assert_eq!(dob_text("2027-02-01T00:00:00.000Z"), "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)");
-        assert_eq!(dob_text("2020-06-01T13:04:05.678Z"), "Mon Jun 01 2020 13:04:05 GMT+0000 (Coordinated Universal Time)");
-        assert_eq!(dob_text("0999-02-01T00:00:00.000Z"), "Fri Feb 01 0999 00:00:00 GMT+0000 (Coordinated Universal Time)");
-        // A registration value is a string in the toolchain and stays as it is.
-        assert_eq!(dob_text("03/04/2019"), "03/04/2019");
-        assert_eq!(dob_text("2027-02-01"), "2027-02-01");
-        // The date string has no milliseconds.
-        assert_eq!(parse_disa_date(Some(&dob_text("2020-06-01T13:04:05.678Z"))), Some(1_591_016_645_000));
-    }
 }

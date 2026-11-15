@@ -1,0 +1,90 @@
+[
+  {
+    "fault": "birth-index-date",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "2027-02-01T00:00:00.000Z",
+    "now": "02/01/2027"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "path": ".anomalies[3].message",
+    "was": "Patient DOB \"Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)\" is in the future.",
+    "now": "Patient DOB \"02/01/2027\" is in the future."
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "path": ".anomalies[3].details.dob_raw",
+    "was": "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "now": "02/01/2027"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "path": ".anomalies[4].message",
+    "was": "Patient DOB \"Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)\" is after the earliest specimen-event date.",
+    "now": "Patient DOB \"02/01/2027\" is after the earliest specimen-event date."
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "path": ".anomalies[4].details.dob_raw",
+    "was": "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "now": "02/01/2027"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[3].message",
+    "was": "Patient DOB \"Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)\" is in the future.",
+    "now": "Patient DOB \"02/01/2027\" is in the future."
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[3].details.dob_raw",
+    "was": "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "now": "02/01/2027"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[4].message",
+    "was": "Patient DOB \"Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)\" is after the earliest specimen-event date.",
+    "now": "Patient DOB \"02/01/2027\" is after the earliest specimen-event date."
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[4].details.dob_raw",
+    "was": "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "now": "02/01/2027"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": null,
+    "now": "2027-02-01"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.dob_or_age_raw",
+    "was": "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.age_years_at_received",
+    "now": null
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "now": "2027-02-01"
+  }
+]

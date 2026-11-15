@@ -63,5 +63,39 @@
       ".data_quality.anomalies[].message",
       ".lab_results[].result_value"
     ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "request",
+    "paths": [
+      ".DobAge"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[].details.dob_raw",
+      ".anomalies[].message"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[].details.dob_raw",
+      ".data_quality.anomalies[].message",
+      ".isolates[].patient_age_days",
+      ".patient.date_of_birth",
+      ".patient.patient_data.age_years_at_received",
+      ".patient.patient_data.dob_or_age_raw"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].birthDate"
+    ]
   }
 ]
