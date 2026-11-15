@@ -1,7 +1,10 @@
 //! cdr-source: a plugin that lets OpenLDR CE copy a laboratory source database.
 
+pub mod dates;
 pub mod options;
 pub mod queries;
+pub mod sqlcmp;
+pub mod text;
 
 use serde_json::Value;
 
