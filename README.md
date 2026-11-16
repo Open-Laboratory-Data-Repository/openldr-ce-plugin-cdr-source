@@ -1,5 +1,7 @@
 # cdr-source
 
+People who use the plugin: see `docs/GUIDE.md`, or the Guide tab on the plugin's page. This file is for developers.
+
 A plugin that lets OpenLDR CE copy a laboratory source database.
 It supplies SELECT statements and decodes the rows CE copies back.
 

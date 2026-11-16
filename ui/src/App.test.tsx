@@ -16,7 +16,7 @@ describe('tabs', () => {
     setupFake({ copies: [copyRun()] });
     render(<App pollMs={5} />);
     await screen.findByTestId('copy-panel');
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Copy', 'Check', 'Held back']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Copy', 'Check', 'Held back', 'Guide']);
     expect(tab('copy').getAttribute('aria-selected')).toBe('true');
     // A panel is not in the page until its tab is first opened.
     expect(screen.queryByTestId('check-panel')).toBeNull();
@@ -51,16 +51,17 @@ describe('tabs', () => {
       expect(document.activeElement).toBe(tab(to));
     };
     await step('copy', 'ArrowRight', 'check');
-    await step('check', 'End', 'held');
-    await step('held', 'ArrowRight', 'copy');
-    await step('copy', 'ArrowLeft', 'held');
+    await step('check', 'End', 'guide');
+    await step('guide', 'ArrowRight', 'copy');
+    await step('copy', 'ArrowLeft', 'guide');
+    await step('guide', 'ArrowLeft', 'held');
     await step('held', 'Home', 'copy');
     // Only the tab in front is in the Tab order.
-    expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([0, -1, -1]);
+    expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([0, -1, -1, -1]);
   });
 
   it('names the tabs in French and Portuguese', async () => {
-    for (const [locale, names] of [['fr', ['Copie', 'Vérification', 'Retenues']], ['pt', ['Cópia', 'Verificação', 'Retidos']]] as const) {
+    for (const [locale, names] of [['fr', ['Copie', 'Vérification', 'Retenues', 'Guide']], ['pt', ['Cópia', 'Verificação', 'Retidos', 'Guia']]] as const) {
       resetLocale();
       setupFake({ locale });
       const view = render(<App pollMs={5} />);
@@ -68,5 +69,39 @@ describe('tabs', () => {
       expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(names);
       view.unmount();
     }
+  });
+});
+
+describe('the Guide tab', () => {
+  it('opens the guide, draws no dots menu there and keeps its place in the tab bar', async () => {
+    setupFake({ copies: [copyRun()] });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    expect(screen.getByTestId('page-actions')).toBeTruthy();
+    fireEvent.click(tab('guide'));
+    await screen.findByTestId('guide-panel');
+    expect(tab('guide').getAttribute('aria-selected')).toBe('true');
+    expect(panelOf('guide-panel').hidden).toBe(false);
+    expect(panelOf('copy-panel').hidden).toBe(true);
+    // The menu has no items on the Guide tab, so it is not drawn. A box of the same size holds its place.
+    expect(screen.queryByTestId('page-actions')).toBeNull();
+    const spacer = screen.getByTestId('page-actions-spacer');
+    expect(spacer.getAttribute('aria-hidden')).toBe('true');
+    expect(spacer.className).toContain('h-8');
+    expect(spacer.className).toContain('w-8');
+    expect(spacer.className).toContain('shrink-0');
+    // Back on Copy, the menu is drawn again with its items.
+    fireEvent.click(tab('copy'));
+    expect(screen.getByTestId('page-actions')).toBeTruthy();
+    expect(screen.queryByTestId('page-actions-spacer')).toBeNull();
+  });
+
+  it('lets the guide scroll as a whole', async () => {
+    setupFake();
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(tab('guide'));
+    await screen.findByTestId('guide-panel');
+    expect(panelOf('guide-panel').className).toContain('overflow-y-auto');
   });
 });

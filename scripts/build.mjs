@@ -77,6 +77,13 @@ writeFileSync(join(outDir, 'ui.html'), uiHtml);
 process.stdout.write(`ui.html: ${Buffer.byteLength(uiHtml)} bytes (css ${Buffer.byteLength(css)}, js ${Buffer.byteLength(js)})\n`);
 const uiSha = createHash('sha256').update(uiHtml).digest('hex');
 
+// The marketplace shows the manifest's readme as GitHub-flavoured markdown with no raw HTML.
+// It is the short user guide in docs/GUIDE.md. CE takes up to 1,000,000 characters.
+const readme = readFileSync(join(root, 'docs', 'GUIDE.md'), 'utf8');
+if (readme.trim() === '') throw new Error('docs/GUIDE.md is empty, and the marketplace readme would be blank');
+if (readme.length >= 1_000_000) throw new Error(`docs/GUIDE.md is ${readme.length} characters, over CE's 1,000,000 limit`);
+if (/<[A-Za-z]/.test(readme)) throw new Error('docs/GUIDE.md holds a < before a letter, which reads as HTML');
+
 // importSource.entrypoints names the copy, the decode and the twin keys entrypoints.
 // importSource has no sourceSystem, so CE defaults it to the plugin id.
 const manifest = {
@@ -85,6 +92,7 @@ const manifest = {
   id,
   version: ver,
   description: 'Copies a laboratory source database into OpenLDR.',
+  readme,
   license: 'Apache-2.0',
   compatibility: { ceVersion: '*' },
   capabilities: [

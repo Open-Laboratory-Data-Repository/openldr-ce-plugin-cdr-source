@@ -1,0 +1,39 @@
+# CDR source
+
+CDR source copies a laboratory source database to your OpenLDR server, checks each request in the copy, and lists the requests the check held back. A lab administrator uses it to bring a laboratory's past requests into OpenLDR.
+
+The server does the work. You can leave the page while a copy or a check runs.
+
+## What you need
+
+- OpenLDR CE that can run plugin copies and checks. If the Check tab says this OpenLDR cannot run checks yet, upgrade OpenLDR.
+- A SQL Server connector for the source database. If the site has an old repository, a second SQL Server connector for it.
+- Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
+- The `lab_admin` role, to open the plugin's page.
+
+Each connector holds one copy.
+
+## First steps
+
+1. **Before you start.** An admin adds the connectors and allows this plugin to read each one.
+2. **Copy the source database.** On the Copy tab, open the dots menu on the tab line, select **New copy**, choose the source connector and **Source rows**, then select **Start copy** in the sheet's menu.
+3. **Copy the reference.** Do the same with the old repository's connector and **Reference rows**, and type the **Request id prefix**. Skip this when the site has none.
+4. **Run a check.** On the Check tab, choose the source copy, the reference copy or **This site has no reference**, fill in the laboratory's details, then select **Start check**.
+5. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
+6. **Work through held requests.** On the Held back tab, choose a reason, open a request, and read its findings and how it compares with the reference. Differences come first.
+7. **Share what was held.** Each export in the dots menu saves a CSV file. These files hold patient values.
+8. **When something stops.** A copy that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
+9. **After a fix to the plugin.** Select **Start again** on the Check tab. The check runs over the same copy, and the source is not read again.
+
+## What the counts mean
+
+| Count | What it means for the request |
+|-------|-------------------------------|
+| Read | The check has read it from the source copy. |
+| Saved | It passed and is saved in OpenLDR. |
+| Held back | It is not saved. It is kept, with why, on the Held back tab. |
+| Failed | The plugin could not decode it. It is listed on the Held back tab with an error code. |
+
+## The full guide
+
+The Guide tab on the plugin's page has every task step by step, in English, French and Portuguese. It follows the language of the studio.

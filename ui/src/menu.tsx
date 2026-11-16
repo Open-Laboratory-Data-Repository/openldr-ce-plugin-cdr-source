@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useRef, type RefObject } from 're
 // offers now; the menu shows the items of the tab in front. An item the server would refuse is
 // not offered at all.
 
-export type TabName = 'copy' | 'check' | 'held';
+export type TabName = 'copy' | 'check' | 'held' | 'guide';
 
 export interface PageAction {
   /** The item's data-testid. */

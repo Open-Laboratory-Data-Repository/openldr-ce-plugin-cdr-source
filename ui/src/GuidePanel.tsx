@@ -1,0 +1,100 @@
+import { Fragment } from 'react';
+import { Button } from '@/components/ui/button';
+import { guides, quote } from './guide';
+import type { Block, Line, Part } from './guide/types';
+import { resolveLocale } from './i18n';
+
+// The Guide tab: the plugin's own user guide, in the page language. The words are in guide/,
+// one module per language. A control is quoted from the page's own strings, so the guide names
+// it as the page shows it. The page loads nothing, so the guide has no picture and no link out.
+// A line that names another task jumps to it inside the tab.
+
+const titleId = (id: string) => `guide-${id}-title`;
+
+/** Brings a task's heading into view and gives it focus, so a keyboard user lands there too. */
+function jump(id: string) {
+  const heading = document.getElementById(titleId(id));
+  if (!heading) return;
+  heading.scrollIntoView?.({ block: 'start' });
+  heading.focus({ preventScroll: true });
+}
+
+function PartView({ part }: { part: Part }) {
+  const locale = resolveLocale();
+  if (typeof part === 'string') return <>{part}</>;
+  if ('ui' in part) return <strong className="font-semibold">{quote(locale, part.ui)}</strong>;
+  if ('studio' in part) return <strong className="font-semibold">{part.studio}</strong>;
+  if ('code' in part) return <code className="rounded bg-muted px-1 font-mono text-xs">{part.code}</code>;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      data-testid="guide-see"
+      className="h-auto p-0 align-baseline text-sm font-normal text-primary underline underline-offset-2 hover:bg-transparent hover:text-primary"
+      onClick={() => jump(part.see)}
+    >
+      {part.text}
+    </Button>
+  );
+}
+
+const LineView = ({ line }: { line: Line }) => <>{line.map((p, i) => <PartView key={i} part={p} />)}</>;
+
+function BlockView({ block, resultLabel }: { block: Block; resultLabel: string }) {
+  if ('steps' in block) {
+    return (
+      <ol className="m-0 flex list-decimal flex-col gap-1.5 pl-5">
+        {block.steps.map((s, i) => <li key={i} className="pl-1"><LineView line={s} /></li>)}
+      </ol>
+    );
+  }
+  if ('terms' in block) {
+    return (
+      <dl className="m-0 grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,14rem)_1fr] sm:gap-y-2">
+        {block.terms.map((x, i) => (
+          <Fragment key={i}>
+            <dt className="font-semibold [overflow-wrap:anywhere] max-sm:mt-1"><LineView line={x.term} /></dt>
+            <dd className="m-0"><LineView line={x.text} /></dd>
+          </Fragment>
+        ))}
+      </dl>
+    );
+  }
+  if ('para' in block) return <p className="m-0"><LineView line={block.para} /></p>;
+  return <p className="m-0"><strong className="font-semibold">{resultLabel}</strong> <LineView line={block.result} /></p>;
+}
+
+/** The guide: on a wide frame a list of the tasks beside a text column of about 80 characters;
+ *  on a phone one column, the task list first. */
+export function GuidePanel() {
+  const g = guides[resolveLocale()];
+  return (
+    <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-10" data-testid="guide-panel">
+      <nav aria-label={g.tasksLabel} className="flex flex-col gap-1 lg:sticky lg:top-0 lg:w-60 lg:shrink-0" data-testid="guide-tasks">
+        <h2 className="m-0 px-2 text-xs font-semibold text-muted-foreground" id="guide-tasks-title">{g.tasksLabel}</h2>
+        <ul className="m-0 flex list-none flex-col gap-0.5 p-0" aria-labelledby="guide-tasks-title">
+          {g.sections.map((s) => (
+            <li key={s.id}>
+              <Button variant="ghost" size="sm" className="h-auto w-full justify-start whitespace-normal px-2 py-1 text-left font-normal" onClick={() => jump(s.id)}>
+                {s.title}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <article className="flex min-w-0 max-w-[80ch] flex-1 flex-col gap-8 text-sm leading-relaxed text-foreground" data-testid="guide-text">
+        <header className="flex flex-col gap-2">
+          <h1 className="m-0 text-base font-semibold">{g.title}</h1>
+          <p className="m-0 text-muted-foreground" data-testid="guide-summary">{g.summary}</p>
+        </header>
+        {g.sections.map((s) => (
+          <section key={s.id} id={`guide-${s.id}`} data-testid={`guide-${s.id}`} aria-labelledby={titleId(s.id)} className="flex flex-col gap-3">
+            <h2 id={titleId(s.id)} tabIndex={-1} className="m-0 scroll-mt-4 text-base font-semibold outline-none">{s.title}</h2>
+            {s.lead ? <p className="m-0 text-muted-foreground">{s.lead}</p> : null}
+            {s.blocks.map((b, i) => <BlockView key={i} block={b} resultLabel={g.resultLabel} />)}
+          </section>
+        ))}
+      </article>
+    </div>
+  );
+}

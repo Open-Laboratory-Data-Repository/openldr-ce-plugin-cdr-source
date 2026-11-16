@@ -7,30 +7,33 @@ import { t } from './i18n';
 import { CopyPanel } from './CopyPanel';
 import { CheckPanel } from './CheckPanel';
 import { HeldPanel } from './HeldPanel';
+import { GuidePanel } from './GuidePanel';
 import { DotsMenu, MenuItem } from './parts';
 import { PageMenuContext, type PageAction, type PageMenu, type TabName } from './menu';
 
-const TABS = ['copy', 'check', 'held'] as const;
+const TABS = ['copy', 'check', 'held', 'guide'] as const;
 type Tab = TabName;
-const TAB_NAMES: Record<Tab, string> = { copy: 'tab.copy', check: 'tab.check', held: 'tab.held' };
+const TAB_NAMES: Record<Tab, string> = { copy: 'tab.copy', check: 'tab.check', held: 'tab.held', guide: 'tab.guide' };
 const isTab = (v: string): v is Tab => (TABS as readonly string[]).includes(v);
 
 type Shown = Array<Pick<PageAction, 'id' | 'label' | 'separatorBefore'>>;
 const signature = (list: Shown) => list.map((a) => `${a.id}|${a.label}|${a.separatorBefore ? 1 : 0}`).join('\n');
 
-/** The plugin page: three tabs, Copy, Check and Held back, and one dots menu at the right end of
- *  the tab bar whose items follow the tab in front. The studio's shell already shows the plugin's
+/** The plugin page: four tabs, Copy, Check, Held back and Guide, and one dots menu at the right end
+ *  of the tab bar whose items follow the tab in front. The Guide tab has no items, so the menu is
+ *  not drawn there; a box of the same size keeps the tabs where they were. The studio's shell already shows the plugin's
  *  name, so the page has no heading of its own. `pollMs` is how often a running copy or check is
  *  re-read. A tab's panel is added the first time it is opened and then stays, so switching
  *  keeps each one's place. Nothing is drawn until the host has sent the page language. */
 export function App({ pollMs = 2000 }: { pollMs?: number }) {
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<Tab>('copy');
-  const [opened, setOpened] = useState<Record<Tab, boolean>>({ copy: true, check: false, held: false });
+  const [opened, setOpened] = useState<Record<Tab, boolean>>({ copy: true, check: false, held: false, guide: false });
   const [menuOpen, setMenuOpen] = useState(false);
-  const [shown, setShown] = useState<Record<Tab, Shown>>({ copy: [], check: [], held: [] });
+  const [shown, setShown] = useState<Record<Tab, Shown>>({ copy: [], check: [], held: [], guide: [] });
   const handlers = useRef<Record<Tab, { actions: PageAction[]; fallback: () => HTMLElement | null }>>({
     copy: { actions: [], fallback: () => null }, check: { actions: [], fallback: () => null }, held: { actions: [], fallback: () => null },
+    guide: { actions: [], fallback: () => null },
   });
   const button = useRef<HTMLButtonElement>(null);
 
@@ -72,9 +75,9 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
   // A panel is not in the page until its tab is first opened. Once opened it stays mounted, and
   // the page marks it hidden while another tab is in front (Radix does not, for a forced mount).
   // Each panel fills the frame's height. The Copy and Held back tables scroll their own rows, so
-  // their pagination stays in view; the Check tab's form scrolls as a whole.
+  // their pagination stays in view; the Check tab's form and the guide scroll as a whole.
   const pane = (name: Tab, body: ReactNode) => (opened[name] ? (
-    <TabsContent value={name} forceMount hidden={tab !== name} id={`panel-${name}`} aria-labelledby={`tab-${name}`} className={cn('mt-0 flex min-h-0 flex-1 flex-col p-4 data-[state=inactive]:hidden', name === 'check' ? 'overflow-y-auto' : 'overflow-hidden')}>
+    <TabsContent value={name} forceMount hidden={tab !== name} id={`panel-${name}`} aria-labelledby={`tab-${name}`} className={cn('mt-0 flex min-h-0 flex-1 flex-col p-4 data-[state=inactive]:hidden', name === 'check' || name === 'guide' ? 'overflow-y-auto' : 'overflow-hidden')}>
       {body}
     </TabsContent>
   ) : null);
@@ -103,26 +106,32 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
                 </TabsTrigger>
               ))}
             </TabsList>
-            <DotsMenu
-              testId="page-actions"
-              label={t('page.actions')}
-              open={menuOpen}
-              onOpenChange={setMenuOpen}
-              disabled={items.length === 0}
-              triggerRef={button}
-              fallback={fallback}
-            >
-              {items.map((a) => (
-                <Fragment key={a.id}>
-                  {a.separatorBefore ? <DropdownMenuSeparator /> : null}
-                  <MenuItem data-testid={a.id} onSelect={() => choose(a.id)}>{a.label}</MenuItem>
-                </Fragment>
-              ))}
-            </DotsMenu>
+            {tab === 'guide' ? (
+              // No items here, so no menu. The box is the button's size, so the tab bar does not move.
+              <span aria-hidden="true" className="h-8 w-8 shrink-0" data-testid="page-actions-spacer" />
+            ) : (
+              <DotsMenu
+                testId="page-actions"
+                label={t('page.actions')}
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                disabled={items.length === 0}
+                triggerRef={button}
+                fallback={fallback}
+              >
+                {items.map((a) => (
+                  <Fragment key={a.id}>
+                    {a.separatorBefore ? <DropdownMenuSeparator /> : null}
+                    <MenuItem data-testid={a.id} onSelect={() => choose(a.id)}>{a.label}</MenuItem>
+                  </Fragment>
+                ))}
+              </DotsMenu>
+            )}
           </div>
           {pane('copy', <CopyPanel pollMs={pollMs} shown={tab === 'copy'} />)}
           {pane('check', <CheckPanel pollMs={pollMs} shown={tab === 'check'} />)}
           {pane('held', <HeldPanel pollMs={pollMs} shown={tab === 'held'} />)}
+          {pane('guide', <GuidePanel />)}
         </Tabs>
       </div>
     </PageMenuContext.Provider>
