@@ -9,7 +9,9 @@
 //! comparison of the request and the results, the wasm build, CE's copy around it, real rows.
 
 use cdr_source::check_request::{diff_record, SourceFields};
+use cdr_source::check_results::diff_results;
 use cdr_source::dict::Dictionaries;
+use cdr_source::observations::{flatten, supersede};
 use cdr_source::options::parse_decode_options;
 use cdr_source::request::{decode_request, PageRows};
 use cdr_source::twin::{find_twin, parse_poc_format, twin_key};
@@ -177,4 +179,91 @@ fn request_check_stage() {
     assert_eq!(ran, with_twin, "every check fixture with a twin");
     assert!(ran >= 100, "only {ran} check fixtures with a twin");
     assert!(failures.is_empty(), "{} of {ran} differ:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The source request of a fixture and its twin's rows, for the stages after the twin. None when
+/// the fixture has no twin.
+struct Case {
+    requests: Vec<Value>,
+    results: Vec<Value>,
+    key: String,
+}
+
+fn case_of(f: &Value) -> Option<Case> {
+    let input = &f["input"];
+    let rows = |of: &str| input["twins"][of].as_array().cloned().unwrap_or_default();
+    let (requests, results) = (rows("requests"), rows("results"));
+    let options = parse_decode_options(&input["options"]).unwrap();
+    let key = twin_key(input["key"].as_str().unwrap(), &options.prefix)?;
+    find_twin(&key, &requests, &results)?;
+    Some(Case { requests, results, key })
+}
+
+/// The result level: every kept source observation paired with a v1 observation and five fields
+/// compared. `diffResults`'s answer (`expected.results`) is compared whole, numbers as numbers,
+/// and `expected.passed` with both levels' verdicts.
+///
+/// Layer proven here: the result comparison, natively, on made-up rows. Not proven: the wasm
+/// build, real rows, the output JSON a later task builds.
+#[test]
+fn result_check_stage() {
+    let mut ran = 0;
+    let mut failures = Vec::new();
+    for (name, f) in fixtures() {
+        let input = &f["input"];
+        let Some(case) = case_of(&f) else {
+            assert!(f["expected"]["results"].is_null(), "{name}: no twin but expected.results is set");
+            continue;
+        };
+        let twin = find_twin(&case.key, &case.requests, &case.results).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let (kept, _) = supersede(flatten(&request, false));
+        let results = diff_results(&kept, &twin);
+        ran += 1;
+        if let Some(d) = diff(&format!("{name}.results"), &f["expected"]["results"], &results.to_toolchain_json()) {
+            failures.push(d);
+            continue;
+        }
+        let format = parse_poc_format(input["options"]["poc_format"].as_str()).unwrap();
+        let passed = diff_record(&SourceFields::from_request(&request), &twin, format).passed() && results.passed();
+        if f["expected"]["passed"] != json!(passed) {
+            failures.push(format!("{name}.passed: expected {}, got {passed}", f["expected"]["passed"]));
+        }
+    }
+    let with_twin = fixtures().iter().filter(|(_, f)| f["expected"]["v1"]["found"] == json!(true)).count();
+    assert_eq!(ran, with_twin, "every check fixture with a twin");
+    assert!(ran >= MIN_FIXTURES, "only {ran} check fixtures with a twin");
+    assert!(failures.is_empty(), "{} of {ran} differ:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// No reason in the output form of any fixture's result level names the source system, in any
+/// letter case. The tool form must hold such reasons, or this test would prove nothing.
+#[test]
+fn no_output_reason_of_the_result_level_names_the_source_system() {
+    let mut named_in_tool_form = 0;
+    let mut failures = Vec::new();
+    for (name, f) in fixtures() {
+        let Some(case) = case_of(&f) else { continue };
+        let input = &f["input"];
+        let twin = find_twin(&case.key, &case.requests, &case.results).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let (kept, _) = supersede(flatten(&request, false));
+        let results = diff_results(&kept, &twin);
+        for o in &results.observations {
+            let reasons = o.reason.iter().chain(o.fields.iter().filter_map(|f| f.reason.as_ref()));
+            named_in_tool_form += reasons.filter(|r| r.contains("DISA")).count();
+        }
+        for o in results.output_observations() {
+            let reasons = o.reason.iter().chain(o.fields.iter().filter_map(|f| f.reason.as_ref()));
+            for r in reasons {
+                if r.to_lowercase().contains("disa") {
+                    failures.push(format!("{name}: {r}"));
+                }
+            }
+        }
+    }
+    assert!(named_in_tool_form > 0, "no tool-form reason names the source system; the test checks nothing");
+    assert!(failures.is_empty(), "{} reasons name the source system:\n{}", failures.len(), failures.join("\n"));
 }

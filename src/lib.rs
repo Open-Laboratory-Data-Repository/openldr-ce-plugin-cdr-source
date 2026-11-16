@@ -4,6 +4,7 @@ pub mod audit;
 pub mod audit_vocab;
 pub mod check_cmp;
 pub mod check_request;
+pub mod check_results;
 pub mod codebook;
 pub mod collate;
 pub mod dates;
