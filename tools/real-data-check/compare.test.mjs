@@ -660,9 +660,12 @@ test('date-with-no-time: an age follows a gained date of birth or a date that mo
   // An age that changes with no date of birth gained and no date moved.
   const age = (n) => ({ patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: n } } });
   assert.equal(one(age(30), age(31), r).status, 1);
-  // An age in days that changes because the received date moved.
-  const days = (n, at) => ({ lab_requests: [{ received_at: at }], isolates: [{ patient_age_days: n }] });
-  assert.equal(one(days(1, '2019-03-05T08:15:00'), days(2, '2019-03-05T00:00:00'), regRecord([[159, MARCH_4], [163, TIMED], [666, MARCH_5]])).status, 0);
+  // An age in days that changes because the received date moved off the registered date, a day
+  // before it. The age is the plugin's own date of birth to its own received date.
+  const days = (n, at) => ({ patient: { date_of_birth: '1989-03-04', patient_data: {} }, lab_requests: [{ received_at: at }], isolates: [{ patient_age_days: n }] });
+  const moved = regRecord([[159, MARCH_4], [163, TIMED], [666, MARCH_5], [126, MARCH_4], [132, TIMED]]);
+  assert.equal(one(days(10957, '2019-03-04T07:05:00'), days(10958, '2019-03-05T00:00:00'), moved).status, 0);
+  assert.equal(one(days(10957, '2019-03-04T07:05:00'), days(2, '2019-03-05T00:00:00'), moved).status, 1);
   assert.equal(one(days(1, '2019-03-05T08:15:00'), days(2, '2019-03-05T08:15:00'), regRecord([[666, MARCH_5]])).status, 1);
 });
 
@@ -672,17 +675,25 @@ const OTHER = finding('orphan_ordered_panel', 'warn');
 
 test('date-with-no-time: a finding that reads the date of birth may appear, with the worst severity', () => {
   const audit = (list, worst) => ({ anomalies: list, max_severity: worst });
-  // A stored age, so only this fault's gate holds.
+  // A stored age, so only this fault's gate holds. The date of birth is a birth row's, and the
+  // received date at 00:00 is now an event it comes after.
   const r = regRecord([[666, MARCH_5], [414, [30]]]);
-  const ok = one(audit([OTHER], 'warn'), audit([OTHER, finding('dob_after_specimen_date')], 'error'), r, 'audit');
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  const appeared = {
+    class: 'dob_after_specimen_date',
+    severity: 'error',
+    message: 'Patient DOB "03/10/2019" is after the earliest specimen-event date.',
+    details: { dob_raw: '03/10/2019', taken_at_raw: null, collected_at_raw: null, received_at_raw: '03/05/2019 00:00' },
+  };
+  const ok = one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), r, 'audit', born);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 6\n  findings that appear or go: 1 requests/);
+  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 9\n  findings that appear or go: 1 requests/);
   // A finding of another class appears.
   assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('sex_code_invalid')], 'error'), r, 'audit').status, 1);
   // The worst severity is not the worst of the plugin's list.
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('dob_after_specimen_date')], 'info'), r, 'audit').status, 1);
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'info'), r, 'audit', born).status, 1);
   // A record with no zero-time date (and a stored age, so the other gate does not hold either).
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('dob_after_specimen_date')], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), 'audit').status, 1);
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), 'audit', born).status, 1);
 });
 
 /** A record with a timed collected date and no stored age: 414, 416 and 418 are 0. */
@@ -727,3 +738,145 @@ test('no-age-no-birth-date: the payload values from that date are gone, and so a
   assert.equal(one(ts, kept, NO_AGE).status, 1);
 });
 
+// ---- I3: each value the two date rules allow is checked ----
+//
+// One test per row of the final review's table. Each runs a wrong plugin value, which must fail,
+// and the right value beside it, which must pass. Every date, age and code is made up.
+
+const RECEIVED_TIMED = [[666, MARCH_5], [154, TIMED]];
+const COLLECTED_TIMED = [[159, MARCH_4], [163, TIMED]];
+const AGE_30 = [[414, [30]]];
+const audit = (list, worst) => ({ anomalies: list, ...(worst === undefined ? {} : { max_severity: worst }) });
+/** A dob_after_specimen_date finding as the audit writes it. */
+const afterSpecimen = (dob, collected, message = `Patient DOB "${dob}" is after the earliest specimen-event date.`) => ({
+  class: 'dob_after_specimen_date',
+  severity: 'error',
+  message,
+  details: { dob_raw: dob, taken_at_raw: null, collected_at_raw: collected, received_at_raw: null },
+});
+const future = (dob, message = `Patient DOB "${dob}" is in the future.`) => ({ class: 'dob_future_dated', severity: 'error', message, details: { dob_raw: dob } });
+/** A birth row whose date reaches the date of birth. */
+const BORN_2027 = [{ DOBDATE: '2027-01-01T00:00:00.000' }];
+
+test('I3 A1: a finding may appear only as the zero-time date and the date of birth give it', () => {
+  const right = afterSpecimen('03/10/2019', '03/04/2019 00:00');
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  // The collected date has a zero time: the finding appears at that date, with its own message.
+  const ok = one(audit([], null), audit([right], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // Only the registered date has a zero time: no finding can appear.
+  const regOnly = regRecord([...COLLECTED_TIMED, [126, MARCH_5], ...AGE_30]);
+  assert.equal(one(audit([], null), audit([right], 'error'), regOnly, 'audit', born).status, 1);
+  // Any message, and a date of birth that is not a date.
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019 00:00', 'ANY WRONG TEXT')], 'error'), zero, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('not a date', '03/04/2019 00:00')], 'error'), zero, 'audit', born).status, 1);
+  // A date of birth less than two days after the zero-time date, or an event that is not it.
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/05/2019', '03/04/2019 00:00')], 'error'), zero, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/03/2019 00:00')], 'error'), zero, 'audit', born).status, 1);
+  // A gained date of birth may give a finding: here, one in the future.
+  const gained = regRecord([[159, MARCH_4], [414, [30]]]);
+  assert.equal(one(audit([], null), audit([future('03/04/1989')], 'error'), gained, 'audit').status, 0);
+  assert.equal(one(audit([], null), audit([future('03/04/1988')], 'error'), gained, 'audit').status, 1);
+});
+
+test('I3 A2: under no stored age a date-of-birth finding may only go', () => {
+  const wrong = one(audit([], null), audit([afterSpecimen('03/04/2019', '03/04/2019 07:05')], 'error'), NO_AGE, 'audit');
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  const ok = one(audit([afterSpecimen('03/04/2019', '03/04/2019 07:05')], 'error'), audit([], null), NO_AGE, 'audit');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // The finding that goes must hold the collected date as its date of birth.
+  assert.equal(one(audit([afterSpecimen('03/05/2019', '03/04/2019 07:05')], 'error'), audit([], null), NO_AGE, 'audit').status, 1);
+});
+
+test('I3 A3: a finding on both sides stays the same when another appears', () => {
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  const tool = audit([future('01/01/2027')], 'error');
+  const ok = one(tool, audit([future('01/01/2027'), afterSpecimen('01/01/2027', '03/04/2019 00:00')], 'error'), zero, 'audit', BORN_2027);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const wrong = one(tool, audit([future('01/01/2027', 'CHANGED'), afterSpecimen('01/01/2027', '03/04/2019 00:00')], 'error'), zero, 'audit', BORN_2027);
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+});
+
+test('I3 B1: received_at stops at the first date of its chain, and a timed one leaves it as it was', () => {
+  const received = (v) => ({ lab_requests: [{ received_at: v }] });
+  // Received in lab has a time and registered has a zero time: the received time stays.
+  const reg = regRecord([...RECEIVED_TIMED, [126, MARCH_4]]);
+  assert.equal(one(received('2019-03-05T07:05:00'), received('2019-03-04T00:00:00'), reg).status, 1);
+  // Received in lab has a zero time and registered a time: the received date at 00:00.
+  const ok = one(received('2019-03-04T07:05:00'), received('2019-03-05T00:00:00'), regRecord([[666, MARCH_5], [126, MARCH_4], [132, TIMED]]));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test('I3 B2: authored stops at the first date of its chain', () => {
+  const authored = (v) => ({ resources: [{ resourceType: 'DocumentReference', authored: v }] });
+  // Received in lab has a time and collected has a zero time.
+  const reg = regRecord([...RECEIVED_TIMED, [159, MARCH_4]]);
+  assert.equal(one(authored('2019-03-05T07:05:00+03:00'), authored('2019-03-04T00:00:00+03:00'), reg, 'fhir').status, 1);
+  // No received or registered date: the collected date at 00:00.
+  const ok = one(authored(null), authored('2019-03-04T00:00:00+03:00'), regRecord([[159, MARCH_4]]), 'fhir');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test('I3 C: an age is the plugin\'s own date of birth to its own reference date', () => {
+  // Received in lab has a zero time, registered and collected a time, a stored age of 30.
+  const reg = regRecord([[666, MARCH_5], [126, MARCH_4], [132, TIMED], ...COLLECTED_TIMED, ...AGE_30]);
+  const side = (receivedAt, years, days) => ({
+    patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: years } },
+    lab_requests: [{ received_at: receivedAt, collected_datetime: '2019-03-04T07:05:00' }],
+    isolates: [{ patient_age_days: days }],
+  });
+  const tool = side('2019-03-04T07:05:00', 30, 10957);
+  const ok = one(tool, side('2019-03-05T00:00:00', 30, 10958), reg);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(one(tool, side('2019-03-05T00:00:00', 999, -5), reg).status, 1);
+  assert.equal(one(tool, side('2019-03-05T00:00:00', 30, 10957 + 2), reg).status, 1);
+  assert.equal(one(tool, side('2019-03-05T00:00:00', 31, 10958), reg).status, 1);
+  // A birth after the reference date gives no age.
+  const late = (years, days) => ({ ...side('2019-03-05T00:00:00', years, days), patient: { date_of_birth: '2019-03-06', patient_data: { age_years_at_received: years } } });
+  const lateTool = { ...late(null, null), lab_requests: [{ received_at: '2019-03-04T07:05:00', collected_datetime: '2019-03-04T07:05:00' }] };
+  assert.equal(one(lateTool, late(null, null), reg).status, 0);
+  assert.equal(one(lateTool, late(0, 0), reg).status, 1);
+});
+
+test('I3 D: a gained date of birth is a whole date and nothing else', () => {
+  const reg = regRecord([[159, MARCH_4], ...AGE_30]);
+  assert.equal(one({ DobAge: null }, { DobAge: '03/04/1989 and anything after' }, reg, 'request').status, 1);
+  assert.equal(one({ DobAge: null }, { DobAge: '03/04/1989' }, reg, 'request').status, 0);
+  const payload = (v) => ({ patient: { date_of_birth: v, patient_data: {} } });
+  assert.equal(one(payload(null), payload('1989-03-04T00:00:00'), reg).status, 1);
+  assert.equal(one(payload(null), payload('1989-03-04'), reg).status, 0);
+});
+
+test('I3 E: a date at 00:00 carries the site\'s offset in FHIR and none elsewhere', () => {
+  const reg = regRecord([[159, MARCH_4]]);
+  const fhir = (v) => ({ resources: [{ resourceType: 'Specimen', collection: { collectedDateTime: v } }] });
+  assert.equal(one({ resources: [{ resourceType: 'Specimen' }] }, fhir('2019-03-04T00:00:00-11:00'), reg, 'fhir').status, 1);
+  assert.equal(one({ resources: [{ resourceType: 'Specimen' }] }, fhir('2019-03-04T00:00:00'), reg, 'fhir').status, 1);
+  const ok = one({ resources: [{ resourceType: 'Specimen' }] }, fhir('2019-03-04T00:00:00+03:00'), reg, 'fhir');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const payload = (v) => ({ lab_requests: [{ collected_datetime: v }] });
+  assert.equal(one(payload(null), payload('2019-03-04T00:00:00+03:00'), reg).status, 1);
+  assert.equal(one(payload(null), payload('2019-03-04T00:00:00'), reg).status, 0);
+  assert.equal(one({ CollectedDateTime: null }, { CollectedDateTime: '03/04/2019 00:00+03:00' }, reg, 'request').status, 1);
+});
+
+test('I3 F: the data_quality block may go with its only finding, or come with its first', () => {
+  const block = (list, worst, at = NOW) => ({ p: 'x', data_quality: { max_severity: worst, audited_at: at, anomalies: list } });
+  const none = { p: 'x' };
+  const gone = afterSpecimen('03/04/2019', '03/04/2019 07:05');
+  const ok = one(block([gone], 'error'), none, NO_AGE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed no-age-no-birth-date: requests 1, fields 10\n  findings that appear or go: 1 requests/);
+  // Another clock, or a worst severity that is not the worst of its list.
+  assert.equal(one(block([gone], 'error', '2025-01-01T00:00:00.000Z'), none, NO_AGE).status, 1);
+  assert.equal(one(block([gone], 'warn'), none, NO_AGE).status, 1);
+  // A finding that does not read the date of birth cannot take the block with it.
+  assert.equal(one(block([OTHER], 'warn'), none, NO_AGE).status, 1);
+  // The block comes with the first finding, under date-with-no-time.
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  const came = one(none, block([afterSpecimen('03/10/2019', '03/04/2019 00:00')], 'error'), zero, 'payload', born);
+  assert.equal(came.status, 0, came.stdout + came.stderr);
+  assert.equal(one(none, block([afterSpecimen('03/10/2019', '03/04/2019 00:00', 'ANY WRONG TEXT')], 'error'), zero, 'payload', born).status, 1);
+});

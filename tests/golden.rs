@@ -731,11 +731,13 @@ fn expected_request(name: &str, f: &Value) -> Value {
 /// Paths both date faults list for the real data that no fixture moves. A finding of class
 /// `sex_code_invalid` comes after the two date-of-birth findings, so it moves up a place when one
 /// goes (`sex_raw`), and the worst severity changes when such a finding was the only error. The
-/// rules in `compare.py` check both against the whole finding list.
-const LISTED_FOR_REAL_DATA_ONLY: [(&str, &str); 4] = [
+/// payload's `data_quality` block goes with its last finding, or comes with its first, and its
+/// `audited_at` with it. The rules in `compare.py` check all of them against the whole finding list.
+const LISTED_FOR_REAL_DATA_ONLY: [(&str, &str); 5] = [
     ("audit", ".anomalies[].details.sex_raw"),
     ("audit", ".max_severity"),
     ("payload", ".data_quality.anomalies[].details.sex_raw"),
+    ("payload", ".data_quality.audited_at"),
     ("payload", ".data_quality.max_severity"),
 ];
 
