@@ -119,3 +119,23 @@ fn twin_stage() {
     let failures: Vec<String> = all.iter().filter_map(|(name, f)| check_twin(name, f)).collect();
     assert!(failures.is_empty(), "{} of {} check fixtures differ:\n{}", failures.len(), all.len(), failures.join("\n"));
 }
+
+/// `normalizeLabNumber`'s answers (`tests/data/twin-key-golden.json`): the v1 key for each input
+/// and prefix, or that the tool throws, which is `None` here.
+#[test]
+fn twin_key_golden() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("data").join("twin-key-golden.json");
+    let entries: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert!(entries.len() >= 20, "only {} entries", entries.len());
+    let mut failures = Vec::new();
+    for e in &entries {
+        let input = e["input"].as_str().unwrap();
+        let prefix = e["prefix"].as_str().unwrap();
+        let want = if e["throws"].as_bool() == Some(true) { None } else { Some(e["v1"].as_str().unwrap().to_string()) };
+        let got = twin_key(input, prefix);
+        if got != want {
+            failures.push(format!("twin_key({input:?}, {prefix:?}): expected {want:?}, got {got:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{} of {} entries differ:\n{}", failures.len(), entries.len(), failures.join("\n"));
+}

@@ -123,9 +123,10 @@ fn js_text_of(row: &Value, col: &str) -> String {
     }
 }
 
-/// The sort key of an integer column. A wrong-typed value sorts last, so the order stays total.
+/// The sort key of an integer column. SQL Server's `ORDER BY` puts NULL first, so a null or
+/// wrong-typed value sorts first. It also keeps the order total, which Rust's sort needs.
 fn order_key(row: &Value, col: &str) -> f64 {
-    number_of(row, col).unwrap_or(f64::NAN)
+    number_of(row, col).unwrap_or(f64::NEG_INFINITY)
 }
 
 /// Rows in the order of SQL `ORDER BY` on these columns. Rows that tie keep the order they came in.
@@ -166,17 +167,18 @@ fn is_empty_row(row: &Value) -> bool {
     false
 }
 
-/// `flattenV1`: a row with no parameter code, or an empty row, is dropped.
-fn flatten_v1(rows: &[&Value]) -> Vec<V1Obs> {
+/// `flattenV1`: a row with no parameter code, or an empty row, is dropped. Each result row comes
+/// with the request row it joined to; the panel code is that request row's `LIMSPanelCode`.
+fn flatten_v1(rows: &[(&Value, &Value)]) -> Vec<V1Obs> {
     let mut out = Vec::new();
-    for row in rows {
+    for (row, req) in rows {
         let param_code = js_trim(&js_text_of(row, "LIMSObservationCode")).to_string();
         if param_code.is_empty() || is_empty_row(row) {
             continue;
         }
         let own = |col: &str| text_of(row, col).map(str::to_string);
         out.push(V1Obs {
-            panel_code: js_trim(&js_text_of(row, "LIMSPanelCode")).to_string(),
+            panel_code: js_trim(&js_text_of(req, "LIMSPanelCode")).to_string(),
             obr_set_id: number_of(row, "OBRSetID"),
             obx_set_id: number_of(row, "OBXSetID"),
             obx_sub_id: number_of(row, "OBXSubID"),
@@ -208,7 +210,8 @@ fn panel_codes(ordered: &[&Value]) -> Vec<String> {
 }
 
 /// Finds the twin of `key` among the v1 rows the caller handed over. A row belongs to the key
-/// by SQL Server's equality on its `RequestID`. None when no request row matches.
+/// by SQL Server's equality on its `RequestID`. A result row also needs a request row of the same
+/// `OBRSetID`, which gives it its panel code. None when no request row matches.
 pub fn find_twin<'a>(key: &str, requests: &'a [Value], results: &'a [Value]) -> Option<Twin<'a>> {
     let wanted = sql_key(key);
     let belongs = |row: &&Value| row_key(row).is_some_and(|k| sql_key(k) == wanted);
@@ -217,7 +220,20 @@ pub fn find_twin<'a>(key: &str, requests: &'a [Value], results: &'a [Value]) -> 
     let request = *ordered.first()?;
     // `ORDER BY lr.[OBRSetID], lr.[OBXSetID], lr.[OBXSubID]` (`openldr.ts:290`).
     let result_rows = sorted_by(results.iter().filter(belongs).collect(), &["OBRSetID", "OBXSetID", "OBXSubID"]);
-    Some(Twin { request, all_panel_codes: panel_codes(&ordered), observations: flatten_v1(&result_rows) })
+    // The query joins `LabResults` to `Requests` on `RequestID` and `OBRSetID` (`openldr.ts:280-292`).
+    // The result row takes its panel from that request row. A result with no such request row is
+    // dropped. v1 has a unique index on (RequestID, OBRSetID), so a result has at most one request
+    // row. If a caller hands two, the first in arrival order is taken and the result is not doubled.
+    // NULL equals nothing in SQL, so a row with no numeric `OBRSetID` joins nothing.
+    let joined: Vec<(&Value, &Value)> = result_rows
+        .into_iter()
+        .filter_map(|r| {
+            let obr = number_of(r, "OBRSetID")?;
+            let req = requests.iter().filter(belongs).find(|q| number_of(q, "OBRSetID") == Some(obr))?;
+            Some((r, req))
+        })
+        .collect();
+    Some(Twin { request, all_panel_codes: panel_codes(&ordered), observations: flatten_v1(&joined) })
 }
 
 /// A number as JSON: a whole number prints without a decimal point. A number JSON cannot hold
@@ -351,7 +367,7 @@ mod tests {
             r
         };
         let results = [
-            row(json!({ "LIMSPanelCode": 5, "LIMSRptResult": "1.5" })),
+            row(json!({ "OBRSetID": 0, "LIMSRptResult": "1.5" })),
             row(json!({ "OBXSetID": 2, "LIMSRptResult": "0.00" })),
             row(json!({ "OBXSetID": 3, "LIMSRptResult": "0x0" })),
             row(json!({ "OBXSetID": 4, "SIValue": 1e13 })),
@@ -362,7 +378,7 @@ mod tests {
             row(json!({ "OBXSetID": 9, "SIValue": 1e-7 })),
             row(json!({ "OBXSetID": 10, "LIMSRptResult": "abc" })),
         ];
-        let requests = [base.clone()];
+        let requests = [base.clone(), json!({ "RequestID": "K", "OBRSetID": 0, "LIMSPanelCode": 5 })];
         let twin = find_twin("K", &requests, &results).unwrap();
         let kept: Vec<(f64, &str)> =
             twin.observations.iter().map(|o| (o.obx_set_id.unwrap(), o.panel_code.as_str())).collect();
@@ -389,5 +405,70 @@ mod tests {
         assert!(find_twin("K", &rows, &[]).is_some());
         assert!(find_twin("K2", &rows, &[]).is_none());
         assert!(find_twin("nope", &rows, &[]).is_none());
+    }
+
+    fn lr(req: &str, obr: i64, obx: i64) -> Value {
+        json!({ "RequestID": req, "OBRSetID": obr, "OBXSetID": obx, "OBXSubID": 1, "LIMSObservationCode": "C",
+            "LIMSRptResult": "1.5" })
+    }
+
+    #[test]
+    fn a_result_with_no_order_row_is_dropped() {
+        let requests = [json!({ "RequestID": "K", "OBRSetID": 1, "LIMSPanelCode": "A" })];
+        let results = [lr("K", 1, 1), lr("K", 2, 1)];
+        let twin = find_twin("K", &requests, &results).unwrap();
+        assert_eq!(twin.observations.len(), 1);
+        assert_eq!(twin.observations[0].obr_set_id, Some(1.0));
+    }
+
+    #[test]
+    fn each_result_takes_the_panel_of_its_own_order_row() {
+        let requests = [
+            json!({ "RequestID": "K", "OBRSetID": 2, "LIMSPanelCode": " B " }),
+            json!({ "RequestID": "K", "OBRSetID": 1, "LIMSPanelCode": "A" }),
+        ];
+        let results = [lr("K", 2, 1), lr("K", 1, 1), lr("K", 1, 2)];
+        let twin = find_twin("K", &requests, &results).unwrap();
+        let seen: Vec<(f64, &str)> =
+            twin.observations.iter().map(|o| (o.obr_set_id.unwrap(), o.panel_code.as_str())).collect();
+        assert_eq!(seen, [(1.0, "A"), (1.0, "A"), (2.0, "B")]);
+    }
+
+    #[test]
+    fn two_order_rows_with_one_number_give_the_first_and_never_double_a_result() {
+        let requests = [
+            json!({ "RequestID": "K", "OBRSetID": 1, "LIMSPanelCode": "FIRST" }),
+            json!({ "RequestID": "K", "OBRSetID": 1.0, "LIMSPanelCode": "SECOND" }),
+        ];
+        let results = [lr("K", 1, 1)];
+        let twin = find_twin("K", &requests, &results).unwrap();
+        assert_eq!(twin.observations.len(), 1);
+        assert_eq!(twin.observations[0].panel_code, "FIRST");
+    }
+
+    #[test]
+    fn a_result_row_of_another_request_is_not_taken() {
+        let requests = [json!({ "RequestID": "K", "OBRSetID": 1, "LIMSPanelCode": "A" })];
+        let results = [lr("K", 1, 1), lr("OTHER", 1, 2)];
+        let twin = find_twin("K", &requests, &results).unwrap();
+        assert_eq!(twin.observations.len(), 1);
+    }
+
+    #[test]
+    fn a_result_row_differing_only_in_case_or_trailing_spaces_is_taken() {
+        let requests = [json!({ "RequestID": "K", "OBRSetID": 1, "LIMSPanelCode": "A" })];
+        let results = [lr("k  ", 1, 1)];
+        let twin = find_twin("K", &requests, &results).unwrap();
+        assert_eq!(twin.observations.len(), 1);
+    }
+
+    #[test]
+    fn a_null_order_column_sorts_first_as_sql_server_sorts_null() {
+        let requests = [
+            json!({ "RequestID": "K", "OBRSetID": 2, "LIMSPanelCode": "B" }),
+            json!({ "RequestID": "K", "OBRSetID": null, "LIMSPanelCode": "N" }),
+        ];
+        let twin = find_twin("K", &requests, &[]).unwrap();
+        assert_eq!(twin.request["LIMSPanelCode"], json!("N"));
     }
 }
