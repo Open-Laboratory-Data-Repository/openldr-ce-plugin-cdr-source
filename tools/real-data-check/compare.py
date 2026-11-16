@@ -35,22 +35,27 @@ reads each request's test rows and text rows in <dir>/raw.ndjson, the parameters
 stage, and in the two check blocks what pairs-latest-runs reads. The information-missing-kept rule
 reads each request's test rows and text rows in <dir>/raw.ndjson, the parameters and comments in
 <dir>/dict.json (it exits with 2 when that file cannot be read), every stage of both sides of the
-same request, and in the `check` block what pairs-latest-runs reads there.
+same request, and in the `check` block what pairs-latest-runs reads there. The pairs-marks-aside
+rule reads, in the two check blocks only, what pairs-latest-runs reads, and in `check` also what
+information-missing-kept reads there.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
 `check` with `check_alone` in rs-check.ndjson, the Rust check run alone on the tool's own inputs
 (layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs
-and the format marks of format-marks, each worked out again. `check` compares the tool's `check`
+and of pairs-marks-aside and the format marks of format-marks, each worked out again. `check`
+compares the tool's `check`
 with the `check` of rs.ndjson, the whole plugin (layer 3). Its differences are reported, with a
 table of verdicts and, for the requests whose verdict differs, the differing fields by name.
 Under the requests the tool failed and the plugin passed, it counts each request field that went
 from not a match to a match. They do not fail the run. A request missing on either side does, and
-so does one with a verdict on one side only, one on which the probe of either of those two faults
-fails, or one that passed in the tool and failed in the plugin. Neither fault can turn a pass
-into a fail, so nothing is forgiven there. An --allowed entry naming either check stage for
-another fault exits with 2, but one naming `check` for information-missing-kept, whose probe
-there fails the run too.
+so does one with a verdict on one side only, one on which the probe of any of those three faults
+fails, or one that passed in the tool and failed in the plugin. Nothing is forgiven there. Where the
+tool and the plugin keep the same rows of a group, none of the three can turn a pass into a fail.
+Where runs-per-order gives the plugin more kept rows of a group than the tool had, layer 3 can
+still fail a request for the pairing, and it fails closed. An --allowed entry naming either check
+stage for another fault exits with 2, but one naming `check` for information-missing-kept, whose
+probe there fails the run too.
 
 --explain <file> writes one JSON line per request, stage and rule on which a value rule did not
 hold, and a summary line last (`Explainer`). In the check blocks the stage is `check_alone` or
@@ -70,8 +75,8 @@ import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
 
-# The two blocks of a twin run. Only `pairs-latest-runs` and `format-marks` may be allowed there,
-# and `information-missing-kept` in `check`.
+# The two blocks of a twin run. Only `pairs-latest-runs`, `format-marks` and `pairs-marks-aside`
+# may be allowed there, and `information-missing-kept` in `check`.
 CHECK_STAGES = ['check', 'check_alone']
 
 
@@ -4325,6 +4330,13 @@ def pairs_text_line(o):
     return isinstance(o.value, str) and o.code() in (5, 6)
 
 
+def pairs_marked_line(o):
+    """A text line with a format mark in a text its `result` or `text_value` field compares (value,
+    raw text, description): the line whose marks the check can set aside."""
+    texts = [c for name, _, of_source, _ in PAIRS_FIELDS if name in MARKS_FIELDS for c in of_source(o) if isinstance(c, str)]
+    return pairs_text_line(o) and any(FORMAT_MARK.search(c) for c in texts)
+
+
 def pairs_loose(source, v1):
     """`loose_multi_candidate`: (status, reason)."""
     source = [c for c in source if not pairs_empty(c)]
@@ -4506,13 +4518,21 @@ def pairs_source_cmp(x, y):
     return pairs_order(x.panel_index, y.panel_index) or (x.order_index > y.order_index) - (x.order_index < y.order_index)
 
 
-def pairs_align(source, v1):
-    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches on the
-    stored text (`result_matches`), else the first unused one; unused v1 rows follow."""
+def pairs_result_match(d, r, aside):
+    """The match test of `align_bucket`: the `result` field on the stored text
+    (`result_matches`), or with `aside` as the check compares it, the stored text first and in a
+    text line the format marks set aside after that (`result_matches_marks_aside`, A23)."""
+    sc, vc = pairs_result_source(d), pairs_result_v1(r)
+    return (pairs_field('result', d, sc, vc) if aside else pairs_loose(sc, vc))[0] == 'match'
+
+
+def pairs_align(source, v1, aside=False):
+    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches
+    (`pairs_result_match`), else the first unused one; unused v1 rows follow."""
     used = [False] * len(v1)
     out = []
     for d in source:
-        best = next((i for i in range(len(v1)) if not used[i] and pairs_loose(pairs_result_source(d), pairs_result_v1(v1[i]))[0] == 'match'), None)
+        best = next((i for i in range(len(v1)) if not used[i] and pairs_result_match(d, v1[i], aside)), None)
         if best is None:
             best = next((i for i in range(len(v1)) if not used[i]), None)
         if best is None:
@@ -4530,18 +4550,25 @@ def pairs_v1_rows_match(rows):
 
 
 def pairs_bucket(panel, param, source, v1, panels):
-    """The rows of one sorted bucket as `diff_results` gives them (ruling P15), and whether the
-    latest-rows pairing was taken. The tool's pairing first (`pairs_align` over the bucket). Where
-    1 <= v1's N < the source's count and that pairing leaves a row of v1 that is not a match, v1's N
-    rows meet the last N source rows, each earlier source row first and alone; that pairing is
-    taken only when every row of v1 then matches. Else the tool's pairing stands."""
+    """The rows of one sorted bucket as `diff_results` gives them, which attempt they are (None for
+    the tool's pairing, PAIRS_FAULT, ASIDE_FAULT), and whether the tool's pairing leaves a row of
+    v1 that is not a match. The tool's pairing first (`pairs_align` over the bucket). Where it
+    leaves such a row: where 1 <= v1's N < the source's count, v1's N rows meet the last N source
+    rows, each earlier source row first and alone (ruling P15); then, where that does not apply or
+    does not win, `pairs_align` over the bucket with the format marks set aside in its match test
+    (A23). A later attempt is taken only when every row of v1 then matches. Else the tool's
+    pairing stands."""
     main = [pairs_row(panel, param, i, d, v, False, panels, source) for i, (d, v) in enumerate(pairs_align(source, v1))]
-    if pairs_v1_rows_match(main) or not 1 <= len(v1) < len(source):
-        return main, False
-    n = len(source) - len(v1)
-    pairs = [(d, None) for d in source[:n]] + pairs_align(source[n:], v1)
-    latest = [pairs_row(panel, param, i, d, v, i < n, panels, source) for i, (d, v) in enumerate(pairs)]
-    return (latest, True) if pairs_v1_rows_match(latest) else (main, False)
+    if pairs_v1_rows_match(main):
+        return main, None, False
+    if 1 <= len(v1) < len(source):
+        n = len(source) - len(v1)
+        pairs = [(d, None) for d in source[:n]] + pairs_align(source[n:], v1)
+        latest = [pairs_row(panel, param, i, d, v, i < n, panels, source) for i, (d, v) in enumerate(pairs)]
+        if pairs_v1_rows_match(latest):
+            return latest, PAIRS_FAULT, True
+    aside = [pairs_row(panel, param, i, d, v, False, panels, source) for i, (d, v) in enumerate(pairs_align(source, v1, aside=True))]
+    return (aside, ASIDE_FAULT, True) if pairs_v1_rows_match(aside) else (main, None, True)
 
 
 def pairs_source_json(o):
@@ -4604,8 +4631,12 @@ def pairs_row(panel, param, i, d, v, earlier, panels, source_bucket):
 def pairs_results(kept_items, v1_items, every=False):
     """The result level of the check with the plugin's pairing, worked out again from the kept
     rows and v1's rows: (rows, the (panel, param) of each gated bucket, one that takes the
-    latest-rows pairing). The rows are those of the gated buckets only, or of every bucket with
-    `every`. None when a row cannot be read as the check reads it."""
+    latest-rows pairing, and the gate of `pairs-marks-aside`). That gate maps the (panel, param) of
+    each bucket that holds a marked line (`pairs_marked_line`) and whose tool's pairing leaves a row
+    of v1 that is not a match to whether it takes the marks-aside pairing. The rows are those of
+    the gated buckets only, or of every bucket with `every`; without `every` only the buckets
+    where v1 holds fewer rows are read, and the marks-aside gate holds only those. None when a row
+    cannot be read as the check reads it."""
     try:
         kept = [PairsObs(x) for x in kept_items]
         v1 = [PairsV1(x) for x in v1_items]
@@ -4618,7 +4649,7 @@ def pairs_results(kept_items, v1_items, every=False):
     for r in v1:
         groups_v.setdefault(f'{r.panel}\t{r.param}', []).append(r)
     keys = sorted(set(groups_s) | set(groups_v), key=lambda k: k.encode('utf-16-be', 'surrogatepass'))
-    rows, gated = [], set()
+    rows, gated, aside = [], set(), {}
     for k in keys:
         parts = k.split('\t')
         panel, param = parts[0], parts[1] if len(parts) > 1 else ''
@@ -4626,12 +4657,14 @@ def pairs_results(kept_items, v1_items, every=False):
             continue
         source = pairs_insertion_sort(groups_s.get(k, []), pairs_source_cmp)
         v1_bucket = pairs_insertion_sort(groups_v.get(k, []), pairs_v1_cmp)
-        bucket_rows, taken = pairs_bucket(panel, param, source, v1_bucket, panels)
-        if taken:
+        bucket_rows, taken, tool_fails = pairs_bucket(panel, param, source, v1_bucket, panels)
+        if taken == PAIRS_FAULT:
             gated.add((panel, param))
-        if taken or every:
+        if tool_fails and any(pairs_marked_line(o) for o in source):
+            aside[(panel, param)] = taken == ASIDE_FAULT
+        if taken == PAIRS_FAULT or every:
             rows += bucket_rows
-    return rows, gated
+    return rows, gated, aside
 
 
 def pairs_summary(rows):
@@ -4669,9 +4702,10 @@ def pairs_check_rows(check):
 
 
 def pairs_worked_out(f):
-    """(rows, gated buckets) worked out again for the request of the probe or field `f`, from the
-    kept rows the check of its block was given and the tool's own check's v1 rows; None when they
-    cannot be read or the tool found no twin. Cached on the request's two lines."""
+    """`pairs_results` (rows, gated buckets, marks-aside gate) worked out again for the request of
+    the probe or field `f`, from the kept rows the check of its block was given and the tool's own
+    check's v1 rows; None when they cannot be read or the tool found no twin. Cached on the
+    request's two lines."""
     key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
     hit = PAIRS_CACHE.get(key)
     if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
@@ -4710,7 +4744,7 @@ def pairs_rebuilt(f):
     hit = PAIRS_CACHE.get(key)
     if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
         return hit[3]
-    rows, gated = worked
+    rows, gated = worked[:2]
     tool_check = f.tool_stages.get('check')
     tool_rows = pairs_check_rows(tool_check)
     out = None
@@ -4777,7 +4811,7 @@ def pairs_wrong(f):
     worked = pairs_worked_out(f)
     if worked is None or not worked[1]:
         return False
-    if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), *worked):
+    if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), *worked[:2]):
         return True
     if f.rs_stage != 'check_alone':
         return False
@@ -4813,14 +4847,17 @@ def pairs_wrong(f):
 #   only this finding has is touched only against the rebuild of both.
 # - the check, in a text line, compares the `result` and `text_value` fields on the stored text
 #   first, as the tool does, and where that is no match tries again with the source's marks set
-#   aside (`compare_field` in `src/check_results.rs`). The pairing reads the stored text, so it is
-#   the tool's. The port of the check's result level above follows it (`pairs_field`,
-#   `pairs_aside_match`). In both check blocks, a bucket holding a kept text line with a mark in a
-#   value it compares (`marks_worked_out`) is worked out again with the port, and the tool's check
-#   rebuilt with it (`marks_check_rebuilt`). Only these may move, each to the rebuilt value: the
+#   aside (`compare_field` in `src/check_results.rs`). The pairing reads the stored text first, as
+#   the tool's does; only where that fails is the bucket paired again, with the latest rows and then
+#   with the marks set aside in the match test (`pairs-marks-aside`, below). The port of the check's
+#   result level above follows it (`pairs_field`, `pairs_aside_match`, `pairs_bucket`). In both
+#   check blocks, a bucket holding a kept text line with a mark in a value it compares
+#   (`marks_worked_out`) is worked out again with the port, and the tool's check rebuilt with it
+#   (`marks_check_rebuilt`). Only these may move under this rule, each to the rebuilt value: the
 #   status and reason of the `result` and `text_value` fields of a marked line, that line's row
 #   status, the summary and `passed`. The v1 column, the printed values and every other row are the
-#   tool's. The kept rows are those of `pairs-latest-runs`.
+#   tool's, but where `pairs-marks-aside` moves the pairing. The kept rows are those of
+#   `pairs-latest-runs`.
 
 MARKS_FAULT = 'format-marks'
 MARKS_CLASS = 'result_text_format_marks'
@@ -4983,13 +5020,14 @@ def marks_line_key(disa):
 
 
 def marks_worked_out(f):
-    """(rows, marked, gated, lines) for the request of a check block's probe or field `f`: the rows
-    of every bucket worked out again by the port (`pairs_results`), the (panel, param) of each
-    bucket that holds a kept text line with a format mark in a text its `result` or `text_value`
-    field compares (value, raw text, description), the buckets `pairs-latest-runs` gates, and the
-    place (`marks_line_key`) of each such marked line. The kept
-    rows and v1's rows are those of `pairs_worked_out`. None when they cannot be read or the tool
-    found no twin. Cached on the request's two lines."""
+    """(rows, marked, gated, lines, aside) for the request of a check block's probe or field `f`:
+    the rows of every bucket worked out again by the port (`pairs_results`), the (panel, param) of
+    each bucket that holds a kept text line with a format mark in a text its `result` or
+    `text_value` field compares (value, raw text, description, `pairs_marked_line`), the buckets
+    `pairs-latest-runs` gates, the place (`marks_line_key`) of each such marked line, and the gate
+    of `pairs-marks-aside` (a marked bucket whose tool's pairing fails, mapped to whether it takes
+    the marks-aside pairing). The kept rows and v1's rows are those of `pairs_worked_out`. None when
+    they cannot be read or the tool found no twin. Cached on the request's two lines."""
     key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
     hit = MARKS_CACHE.get(key)
     if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
@@ -5008,11 +5046,10 @@ def marks_worked_out(f):
         if worked is not None:
             marked, lines = set(), set()
             for o in (PairsObs(x) for x in kept):
-                texts = [c for name, _, of_source, _ in PAIRS_FIELDS if name in MARKS_FIELDS for c in of_source(o) if isinstance(c, str)]
-                if pairs_text_line(o) and any(FORMAT_MARK.search(c) for c in texts):
+                if pairs_marked_line(o):
                     marked.add((o.panel, o.param))
                     lines.add(marks_line_key(o))
-            out = (worked[0], marked, worked[1], lines)
+            out = (worked[0], marked, worked[1], lines, worked[2])
     MARKS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
     return out
 
@@ -5029,7 +5066,7 @@ def marks_check_rebuilt(f):
     hit = MARKS_CACHE.get(key)
     if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
         return hit[3]
-    rows, marked, gated, _ = worked
+    rows, marked, gated = worked[:3]
     tool_check = f.tool_stages.get('check')
     tool_rows = pairs_check_rows(tool_check)
     out = None
@@ -5058,7 +5095,7 @@ def marks_check_field(f):
     of the row of a marked line, or the status or reason of that row's `result` or `text_value`
     field (the tool's row at that place names the field). Nothing else: the v1 column, the printed
     values and every other row must be the tool's. A row of a bucket only `pairs-latest-runs`
-    gates is that rule's."""
+    gates is that rule's, and a row the marks-aside pairing moves is `pairs-marks-aside`'s."""
     rebuilt = marks_check_rebuilt(f)
     if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
         return False
@@ -5127,7 +5164,7 @@ def marks_wrong(f):
         worked = marks_worked_out(f)
         if worked is None or not worked[1]:
             return False
-        rows, marked, gated, _ = worked
+        rows, marked, gated = worked[:3]
         if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), rows, marked | gated):
             return True
         if f.rs_stage != 'check_alone':
@@ -5178,7 +5215,7 @@ def marks_wrong(f):
 # request are in that rebuild, and each works its part out from the raw rows. The rebuilding rules
 # already ask the date rules on their rebuild, so each sees the other's.
 
-# The faults whose rule holds a finding list against the tool's and rebuilds nothing.
+# The faults RULES wraps in `composed`: each holds a finding list against the tool's and rebuilds nothing.
 LIST_FAULTS = ('date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, TAKEN_FAULT)
 
 
@@ -5609,6 +5646,88 @@ def missing_wrong(f):
     return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not missing_leaf_holds(f, rebuilt, p) for p in set(rebuilt) | set(f.tool))
 
 
+# ---- pairs-marks-aside ----
+#
+# A text line with a format mark (A21) can fail to match its own v1 line on the stored text and
+# meet another v1 line, and the lines after it shift: the tool's pairing (`align_bucket` with
+# `result_matches`) then leaves a row of v1 that is not a match, even with the marks set aside in
+# the fields. The plugin (catalogue A23, `diff_results` in `src/check_results.rs`) then tries the
+# latest-rows pairing where it applies (`pairs-latest-runs`), and where that does not apply or does
+# not win, pairs the bucket again with the marks set aside in the match test
+# (`result_matches_marks_aside`), on the source side only. It takes that pairing only when every
+# row of v1 then matches; else the tool's pairing stands, byte for byte. The port of the result
+# level follows it (`pairs_bucket`, `pairs_align`). The rule is gated on a bucket that holds a
+# marked line (`pairs_marked_line`) and whose tool's pairing leaves a row of v1 that is not a match
+# (`marks_worked_out`, from `pairs_results`), in both check blocks. The kept rows and v1's rows are
+# those of `pairs-latest-runs`. The tool's check is rebuilt with every marked or paired bucket
+# worked out again (`marks_check_rebuilt`), or, in the whole plugin's check of a request in the
+# gate of `information-missing-kept`, with that rule's groups too (`missing_check_rebuilt`), so a
+# request in several gates is held to the rebuild of all. Only these may move under this rule, each
+# to the rebuilt value: a field of a row of a bucket that takes the marks-aside pairing (its v1
+# column, its fields, its status), the summary and `passed`. A bucket in the gate that does not
+# take it must be the tool's pairing, as `format-marks` holds it.
+
+ASIDE_FAULT = 'pairs-marks-aside'
+
+
+def aside_check_rebuilt(f):
+    """The tool's check, flat, rebuilt as the rule above says: in `check`, on a request in the gate
+    of `information-missing-kept`, `missing_check_rebuilt` (None when its rows cannot be read);
+    else `marks_check_rebuilt`."""
+    if f.rs_stage == 'check':
+        missing = missing_check_worked(f)
+        if missing is MISSING_UNKNOWN:
+            return None
+        if missing is not None:
+            return missing_check_rebuilt(f)
+    return marks_check_rebuilt(f)
+
+
+def pairs_marks_aside(f):
+    """A field of a check block that the marks-aside pairing moves: a bucket of the request takes
+    it (`marks_worked_out`), the rebuild (`aside_check_rebuilt`) changes the field, the field is
+    `passed`, a count of the summary or in a row of such a bucket, and the plugin holds the rebuilt
+    value."""
+    if f.rs_stage not in CHECK_STAGES:
+        return False
+    worked = marks_worked_out(f)
+    if worked is None or not any(worked[4].values()):
+        return False
+    rebuilt = aside_check_rebuilt(f)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    m = re.match(r'\.results\.observations\[(\d+)\]\.', f.path)
+    if m:
+        at = f'.results.observations[{m[1]}]'
+        if not worked[4].get((rebuilt.get(f'{at}.panel_code'), rebuilt.get(f'{at}.param_code'))):
+            return False
+    elif f.path != '.passed' and not f.path.startswith('.results.summary.'):
+        return False
+    return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def aside_wrong(f):
+    """True when a request with a bucket in the gate (`marks_worked_out`) does not hold the
+    pairing worked out again: no twin, a gated bucket's rows not those worked out (the marks-aside
+    pairing where it wins, else the tool's), or a summary or verdict that its own rows do not give
+    (`pairs_check_wrong`); in the check alone also a field the rebuild of every marked or paired
+    bucket (`marks_check_rebuilt`) moves that does not hold its rebuilt value. `f` is a probe of
+    the request; a rule runs only for a field that differs, so a request that did not move would
+    pass without this."""
+    if f.rs_stage not in CHECK_STAGES:
+        return False
+    worked = marks_worked_out(f)
+    if worked is None or not worked[4]:
+        return False
+    if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), worked[0], set(worked[4])):
+        return True
+    if f.rs_stage != 'check_alone':
+        return False
+    rebuilt = marks_check_rebuilt(f)
+    return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
+                                  for p in set(rebuilt) | set(f.tool))
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -5629,6 +5748,7 @@ RULES = {
     PAIRS_FAULT: pairs_latest_runs,
     MARKS_FAULT: format_marks,
     MISSING_FAULT: information_missing_kept,
+    ASIDE_FAULT: pairs_marks_aside,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -5715,7 +5835,7 @@ def load_allowed(path):
             return None, 'the --allowed file is not a list of { fault, stage, paths }'
         if e['fault'] not in RULES:
             return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
-        if e['stage'] in CHECK_STAGES and e['fault'] not in (PAIRS_FAULT, MARKS_FAULT) and (e['fault'], e['stage']) != (MISSING_FAULT, 'check'):
+        if e['stage'] in CHECK_STAGES and e['fault'] not in (PAIRS_FAULT, MARKS_FAULT, ASIDE_FAULT) and (e['fault'], e['stage']) != (MISSING_FAULT, 'check'):
             return None, f"the --allowed file names the stage {e['stage']}: the check stages cannot be allowed away"
     return entries, None
 
@@ -5808,8 +5928,11 @@ def print_verdicts(pairs, differing_names, failures, fixed):
     tool failed and the plugin passed, each request field that went from not a match to a match.
     Counts and names only. Returns True when no verdict is missing on a side and no request went
     from passed in the tool to failed in the plugin. Each such count above 0 gets its own line.
-    Nothing is forgiven: `pairs-latest-runs` and `format-marks` can each only turn a mismatch into a
-    match (ruling P15 for the pairing), so a request the tool passed cannot fail through them."""
+    Nothing is forgiven. `pairs-latest-runs`, `pairs-marks-aside` and `format-marks` can each only
+    turn a mismatch into a match. So where the tool and the plugin keep the same rows of a group, a
+    request the tool passed cannot fail through them. Where `runs-per-order` gives the plugin more
+    kept rows of a group than the tool had, the pairing starts from other rows, and a request the
+    tool passed can still fail for it here; that fails closed and goes to the operator."""
     counted = collections.Counter(pairs)
     for pair, label in VERDICTS:
         print(f'verdict {label}: {counted[pair]}')
@@ -5902,8 +6025,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_pairs = rs_stage in CHECK_STAGES and any(e['fault'] == PAIRS_FAULT for e in here)
     check_marks = any(e['fault'] == MARKS_FAULT for e in here)
     check_missing = any(e['fault'] == MISSING_FAULT for e in here)
+    check_aside = rs_stage in CHECK_STAGES and any(e['fault'] == ASIDE_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = number_missing = pairs_missing = marks_missing = kept_missing = 0
+    frame11_missing = number_missing = pairs_missing = marks_missing = kept_missing = aside_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -6006,6 +6130,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 kept_missing += 1
                 missing = True
                 failed_rules.add(MISSING_FAULT)
+        if check_aside:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'),
+                          stages_of(line), own, rs_stage, line.get('check_input'))
+            if aside_wrong(probe):
+                aside_missing += 1
+                missing = True
+                failed_rules.add(ASIDE_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -6102,6 +6234,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'format marks set aside and flagged not held: {marks_missing} requests')
     if check_missing:
         print(f'a result "Information missing" kept not held: {kept_missing} requests')
+    if check_aside:
+        print(f'pairing with the format marks set aside not held: {aside_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -6126,6 +6260,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not pairs_missing
         and not marks_missing
         and not kept_missing
+        and not aside_missing
     )
 
 

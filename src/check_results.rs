@@ -6,17 +6,20 @@
 //! The code is the reference, not its comments. The header comment of `result-diff.ts:263-276`
 //! says results pair by position; the code pairs by best match (`alignBucket`, `:175-206`).
 //!
-//! Two deliberate differences from the tool. Fault `pairs-latest-runs`, catalogue A12: each panel
+//! Three deliberate differences from the tool. Fault `pairs-latest-runs`, catalogue A12: each panel
 //! and parameter is paired as the tool pairs it first. Where it holds more kept source rows than
 //! v1 rows, v1 holds at least one, and that pairing leaves a row of v1 that is not a match, v1's
 //! rows meet the latest source rows instead (`latest_pairs`), but only when every row of v1 then
-//! matches (ruling P15). So the pairing can turn a failing bucket into a passing one, never the
-//! reverse.
+//! matches (ruling P15).
 //! Fault `format-marks`, catalogue A21: in a text line (`is_text_line`) a `result` or
 //! `text_value` field that does not match on the stored text is tried once more with the source's
 //! format marks set aside (`marks_aside_match`). So a mark can turn a mismatch into a match and
-//! nothing else. The pairing reads the stored text, as the tool's does. The values the check
-//! prints keep their marks.
+//! nothing else. The values the check prints keep their marks.
+//! Fault `pairs-marks-aside`, catalogue A23: where neither pairing above makes every row of v1 a
+//! match, the bucket is paired again by `align_bucket` with the marks set aside in its match test
+//! (`result_matches_marks_aside`), and takes that only when every row of v1 then matches. The
+//! first pairing reads the stored text, as the tool's does. So for the same kept rows the pairing
+//! can turn a failing bucket into a passing one, never the reverse.
 //!
 //! A reason text is kept word for word in the tool form, source name and all, because the
 //! fixtures compare it. The output form runs every reason through `output_reason`.
@@ -493,16 +496,26 @@ fn result_matches(d: &Obs, v: &V1Obs) -> bool {
     loose_multi_candidate(&(def.source)(d), &(def.v1)(v)).status == Status::Match
 }
 
+/// Not the tool's (catalogue A23). The second match test of the pairing: does the `result` field
+/// match as the check compares it (`compare_field`), on the stored text first and, in a text line,
+/// with the source's format marks set aside after that. Where no source row of a bucket is a text
+/// line with a mark, it answers as `result_matches` does.
+fn result_matches_marks_aside(d: &Obs, v: &V1Obs) -> bool {
+    let def = &RESULT_FIELDS[0];
+    compare_field(def, d, &(def.source)(d), &(def.v1)(v)).status == Status::Match
+}
+
 /// One pair of a bucket: a source row, a v1 row, or both.
 type Pair<'a> = (Option<&'a Obs>, Option<&'a V1Obs>);
 
 /// `alignBucket` (`result-diff.ts:175-206`): for each source row in order, the first unused v1
-/// row whose `result` matches, else the first unused v1 row, else none. Unused v1 rows follow.
-fn align_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Vec<Pair<'a>> {
+/// row for which `matches` holds, else the first unused v1 row, else none. Unused v1 rows follow.
+/// The tool's match test is `result_matches`.
+fn align_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs], matches: fn(&Obs, &V1Obs) -> bool) -> Vec<Pair<'a>> {
     let mut used = vec![false; v1.len()];
     let mut pairs = Vec::new();
     for &d in source {
-        let best = (0..v1.len()).find(|&i| !used[i] && result_matches(d, v1[i]));
+        let best = (0..v1.len()).find(|&i| !used[i] && matches(d, v1[i]));
         match best.or_else(|| used.iter().position(|u| !u)) {
             Some(i) => {
                 used[i] = true;
@@ -524,7 +537,7 @@ fn latest_pairs<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Option<(Vec<Pair<'a
         return None;
     }
     let (earlier, latest) = source.split_at(source.len() - v1.len());
-    let pairs = earlier.iter().map(|&d| (Some(d), None)).chain(align_bucket(latest, v1)).collect();
+    let pairs = earlier.iter().map(|&d| (Some(d), None)).chain(align_bucket(latest, v1, result_matches)).collect();
     Some((pairs, earlier.len()))
 }
 
@@ -750,11 +763,18 @@ fn bucket_rows(panel: &str, param: &str, pairs: Vec<Pair<'_>>, earlier_runs: usi
 }
 
 /// `diffResults` (`result-diff.ts:336-472`) on the kept source observations
-/// (`supersede(flatten(req, false))`) and the twin's v1 observations. Each bucket is paired by
-/// `align_bucket`, as the tool pairs. Where that leaves a row holding a v1 row that is not a
-/// match, and the latest-rows pairing (`latest_pairs`) gives one in which every such row matches,
-/// the bucket takes that one (ruling P15). So the latest rows can turn a failing bucket into a
-/// passing one, and never the reverse.
+/// (`supersede(flatten(req, false))`) and the twin's v1 observations. Each bucket is paired in up
+/// to three attempts, and the first in which every row holding a v1 row is a match wins:
+/// 1. `align_bucket` with the tool's match test (`result_matches`), as the tool pairs.
+/// 2. The latest-rows pairing (`latest_pairs`, ruling P15), where it applies.
+/// 3. `align_bucket` with the format marks set aside in the match test
+///    (`result_matches_marks_aside`, catalogue A23).
+///
+/// A later attempt runs only where the ones before it leave such a row that is not a match. If
+/// none wins, the first stands, byte for byte. So for the same kept rows a later attempt can turn
+/// a failing bucket into a passing one, and never the reverse. Where the plugin keeps more rows
+/// of a bucket than the tool did (`runs-per-order`), the first attempt is not the tool's pairing
+/// of the tool's rows, and a request the tool passed can still fail there.
 pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
     let panels = synthesis_panels(kept);
     let key = |panel: &str, param: &str| format!("{panel}\t{param}");
@@ -787,13 +807,18 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
         let param = parts.next().unwrap_or("").to_string();
         let source_bucket = bucket(&source_groups, k);
         let v1_bucket = bucket(&v1_groups, k);
-        let mut rows = bucket_rows(&panel, &param, align_bucket(source_bucket, v1_bucket), 0, source_bucket, &panels);
+        let mut rows = bucket_rows(&panel, &param, align_bucket(source_bucket, v1_bucket, result_matches), 0, source_bucket, &panels);
         if !v1_rows_match(&rows) {
-            if let Some((pairs, earlier_runs)) = latest_pairs(source_bucket, v1_bucket) {
-                let latest = bucket_rows(&panel, &param, pairs, earlier_runs, source_bucket, &panels);
-                if v1_rows_match(&latest) {
-                    rows = latest;
-                }
+            let latest = || {
+                let (pairs, earlier_runs) = latest_pairs(source_bucket, v1_bucket)?;
+                Some(bucket_rows(&panel, &param, pairs, earlier_runs, source_bucket, &panels))
+            };
+            let marks_aside = || {
+                let aside = bucket_rows(&panel, &param, align_bucket(source_bucket, v1_bucket, result_matches_marks_aside), 0, source_bucket, &panels);
+                v1_rows_match(&aside).then_some(aside)
+            };
+            if let Some(won) = latest().filter(|r| v1_rows_match(r)).or_else(marks_aside) {
+                rows = won;
             }
         }
         for row in &rows {
@@ -1618,12 +1643,14 @@ mod tests {
         assert!(!d.passed());
     }
 
-    /// The pairing reads the stored text, as the tool's does, so a mark never moves it. The first
-    /// line matches no v1 row on its stored text and takes the first one, as in the tool; the
-    /// second takes the other. Neither pair matches with the marks set aside either, so both fail,
-    /// as in the tool.
+    /// The first pairing reads the stored text, as the tool's does. The first line matches no v1
+    /// row on its stored text and takes the first one, as in the tool; the second takes the other.
+    /// Neither pair matches with the marks set aside either, so that pairing fails. Before
+    /// `pairs-marks-aside` this test pinned it. Now the bucket is paired again with the marks set
+    /// aside in the match test: the first line meets `Smear negative` and the second `Smear
+    /// positive`, both match, and the bucket takes that pairing.
     #[test]
-    fn the_pairing_reads_the_stored_text_as_the_tool_does() {
+    fn the_first_pairing_reads_the_stored_text_and_the_marks_aside_pairing_follows() {
         let d = run(
             &[line(0, "Smear ^Bnegative"), line(1, "Smear positive")],
             vec![v1("P1", 1.0, 1.0, "FXT01", Some("Smear positive")), v1("P1", 1.0, 2.0, "FXT01", Some("Smear negative"))],
@@ -1632,13 +1659,13 @@ mod tests {
         assert_eq!(
             rows(&d),
             json!([
-                ["P1","FXT01",0,"mismatch",null,[["result","mismatch",s1,p,DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","mismatch",s1,p,DIFFERS]]],
-                ["P1","FXT01",1,"mismatch",null,[["result","mismatch",s2,n,DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","mismatch",s2,n,DIFFERS]]]
+                ["P1","FXT01",0,"match",null,[["result","match",s1,n,ASIDE],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s1,n,ASIDE]]],
+                ["P1","FXT01",1,"match",null,[["result","match",s2,p,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s2,p,null]]]
             ])
         );
         let obx: Vec<Option<f64>> = d.observations.iter().map(|o| o.v1.as_ref().and_then(|v| v.obx_set_id)).collect();
-        assert_eq!(obx, vec![Some(1.0), Some(2.0)]);
-        assert!(!d.passed());
+        assert_eq!(obx, vec![Some(2.0), Some(1.0)]);
+        assert!(d.passed());
     }
 
     /// The review's shape, made-up values: a line opening with a mark is inside an earlier v1 line
@@ -1682,6 +1709,173 @@ mod tests {
         // A graphic result (type 6) is a text line too.
         let graphic = run(&[obs("P1", 0, "FXT01", 6, ObsValue::Text("A ^Ibig^S one".into()), "", None)], vec![v1("P1", 1.0, 1.0, "FXT01", Some("A big one"))]);
         assert!(graphic.passed());
+    }
+
+    // ---- the pairing of text lines with the format marks set aside (`pairs-marks-aside`) ----
+    //
+    // One panel and parameter, P1/FXT01, text lines of type 5 and v1 rows of one OBX with sub ids
+    // 1, 2, ... and only a reported text, as `line` and `one_line` above. Expected rows worked out
+    // by hand: `align_bucket` on the stored text first; where that leaves a v1 row not a match and
+    // the latest-rows pairing does not apply or fails, `align_bucket` again with the marks set aside
+    // in its match test, taken only when every v1 row then matches. Each pair's fields as in the
+    // format-marks tests: `result` and `text_value` with one candidate a side, the description the
+    // code, the numeric and coded fields empty on both sides and left out.
+
+    /// v1's text line at sub id `sub` of P1/FXT01.
+    fn v1_line(sub: f64, text: &str) -> V1Obs {
+        let mut v = v1("P1", 1.0, 1.0, "FXT01", Some(text));
+        v.obx_sub_id = Some(sub);
+        v
+    }
+
+    /// The bucket of the lines `source`, in order, against v1's lines `v1_texts`, by sub id.
+    fn lines(source: &[&str], v1_texts: &[&str]) -> ResultDiff {
+        let kept: Vec<Obs> = source.iter().enumerate().map(|(j, s)| line(j, s)).collect();
+        run(&kept, v1_texts.iter().enumerate().map(|(k, t)| v1_line((k + 1) as f64, t)).collect())
+    }
+
+    /// One row of a line paired with a v1 line, as `rows` prints it.
+    fn paired(i: usize, s: &str, v: &str, status: &str, reason: Option<&str>) -> Value {
+        json!(["P1","FXT01",i,status,null,[["result",status,s,v,reason],["observation_desc","match","FXT01","FXT01",null],["text_value",status,s,v,reason]]])
+    }
+
+    /// The sub id of the v1 line each row holds, in row order.
+    fn subs(d: &ResultDiff) -> Vec<Option<f64>> {
+        d.observations.iter().map(|o| o.v1.as_ref().and_then(|v| v.obx_sub_id)).collect()
+    }
+
+    /// `^BBeta` already matches `Beta` on the stored text ("beta" is inside "^bbeta"), so today's
+    /// pairing passes and stands.
+    #[test]
+    fn a_marked_line_keeps_its_own_v1_line() {
+        let d = lines(&["Alpha", "^BBeta", "Gamma", "Delta"], &["Alpha", "Beta", "Gamma", "Delta"]);
+        let sub = Some("substring match");
+        assert_eq!(
+            rows(&d),
+            json!([
+                paired(0, "Alpha", "Alpha", "match", None),
+                paired(1, "^BBeta", "Beta", "match", sub),
+                paired(2, "Gamma", "Gamma", "match", None),
+                paired(3, "Delta", "Delta", "match", None)
+            ])
+        );
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":4,"observations_match":4,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"fields_total":12,"fields_match":12,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn a_marked_first_line_keeps_its_own() {
+        let d = lines(&["^BAlpha", "Beta"], &["Alpha", "Beta"]);
+        assert_eq!(rows(&d), json!([paired(0, "^BAlpha", "Alpha", "match", Some("substring match")), paired(1, "Beta", "Beta", "match", None)]));
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0)]);
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn equal_lines_once_marks_are_aside_use_each_v1_row_once() {
+        let d = lines(&["^BSame", "Same"], &["Same", "Same"]);
+        assert_eq!(rows(&d), json!([paired(0, "^BSame", "Same", "match", Some("substring match")), paired(1, "Same", "Same", "match", None)]));
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0)]);
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn a_bucket_that_passes_today_is_not_touched() {
+        let d = lines(&["Alpha", "Beta"], &["Alpha", "Beta"]);
+        assert_eq!(rows(&d), json!([paired(0, "Alpha", "Alpha", "match", None), paired(1, "Beta", "Beta", "match", None)]));
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0)]);
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":2,"observations_match":2,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"fields_total":6,"fields_match":6,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+    }
+
+    /// `^BBeta` is not `Other`, with or without its mark: no pairing makes every v1 row a match, so
+    /// today's pairing stands.
+    #[test]
+    fn a_line_that_differs_still_fails() {
+        let d = lines(&["Alpha", "^BBeta"], &["Alpha", "Other"]);
+        assert_eq!(rows(&d), json!([paired(0, "Alpha", "Alpha", "match", None), paired(1, "^BBeta", "Other", "mismatch", Some(DIFFERS))]));
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0)]);
+        assert!(!d.passed());
+    }
+
+    /// A marks-aside pairing that differs from today's and still fails is not taken. Today's:
+    /// `Beta ^Bone` holds "bone" and takes v1's `Bone`, a match; `Gamma` is left `Beta one`, a
+    /// mismatch. With the marks aside `Beta ^Bone` takes `Beta one` and `Gamma` is left `Bone`, a
+    /// mismatch too. So today's pairing stands, byte for byte.
+    #[test]
+    fn a_marks_aside_pairing_that_still_fails_is_not_taken() {
+        let d = lines(&["Beta ^Bone", "Gamma"], &["Beta one", "Bone"]);
+        assert_eq!(rows(&d), json!([paired(0, "Beta ^Bone", "Bone", "match", Some("substring match")), paired(1, "Gamma", "Beta one", "mismatch", Some(DIFFERS))]));
+        assert_eq!(subs(&d), vec![Some(2.0), Some(1.0)]);
+        assert!(!d.passed());
+    }
+
+    /// Three lines of one run against two v1 lines. Today's pairing: `Beta ^Bone` holds "bone", so
+    /// it takes v1's `Bone`, and `Bone` is left v1's `Beta one`, a mismatch. The latest-rows
+    /// pairing (the last two lines against v1's two) makes both v1 rows a match, and so would the
+    /// marks-aside pairing (`Beta ^Bone` with `Beta one`, `Bone` with `Bone`, the third line alone).
+    /// The latest rows are tried first, so they win. The numeric P15 case stands as today.
+    #[test]
+    fn the_latest_rows_pairing_still_wins_where_it_fits() {
+        let d = lines(&["Beta ^Bone", "Bone", "Beta one"], &["Beta one", "Bone"]);
+        let lone = |i: usize, s: &str| {
+            json!(["P1","FXT01",i,"only_disa",EARLIER,[["result","only_disa",s,null,EARLIER],["observation_desc","only_disa","FXT01",null,EARLIER],["text_value","only_disa",s,null,EARLIER]]])
+        };
+        assert_eq!(rows(&d), json!([lone(0, "Beta ^Bone"), paired(1, "Bone", "Bone", "match", None), paired(2, "Beta one", "Beta one", "match", None)]));
+        assert_eq!(subs(&d), vec![None, Some(2.0), Some(1.0)]);
+        assert!(d.passed());
+        // The P15 case of `v1_with_one_row_meets_the_latest_run`, as today.
+        let n = run(&[run_of(1.0, 4.1), run_of(2.0, 5.2)], vec![v1_of(1.0, "5.2", 5.2)]);
+        assert_eq!(n.observations[0].reason.as_deref(), Some(EARLIER));
+        assert_eq!(n.observations[1].source.as_ref().map(|o| o.panel_index), Some(2.0));
+        assert!(n.passed());
+    }
+
+    /// Where the latest-rows pairing applies and fails, the marks-aside pairing is tried after it.
+    /// Three lines against two: today's pairing gives `Beta ^Bone` v1's `Bone` (it holds "bone")
+    /// and `Bone` v1's `Beta one`, a mismatch; the latest rows give `Bone` v1's `Bone` and `Extra`
+    /// v1's `Beta one`, a mismatch; the marks aside give `Beta ^Bone` v1's `Beta one` and `Bone`
+    /// v1's `Bone`, with `Extra` alone (no earlier-row reason: it is not the latest-rows pairing).
+    #[test]
+    fn the_marks_aside_pairing_follows_a_latest_rows_pairing_that_fails() {
+        let d = lines(&["Beta ^Bone", "Bone", "Extra"], &["Beta one", "Bone"]);
+        let lone = json!(["P1","FXT01",2,"only_disa",null,[["result","only_disa","Extra",null,null],["observation_desc","only_disa","FXT01",null,null],["text_value","only_disa","Extra",null,null]]]);
+        assert_eq!(rows(&d), json!([paired(0, "Beta ^Bone", "Beta one", "match", Some(ASIDE)), paired(1, "Bone", "Bone", "match", None), lone]));
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0), None]);
+        assert!(d.passed());
+    }
+
+    /// The real shape (made-up words): five lines, the second holds a mark. On the stored text
+    /// `Beta ^Bone` does not match its own `Beta one` but holds v1's third line, `Bone`, so it takes
+    /// it; `Bone` then takes v1's fourth, `Bone again`, which holds it; `Bone again` is left v1's
+    /// `Beta one`, a mismatch. With the marks set aside each line meets its own v1 line, all five
+    /// match, and the bucket takes that pairing.
+    #[test]
+    fn a_marked_line_that_shifts_the_lines_after_it_pairs_with_the_marks_aside() {
+        let d = lines(&["Alpha", "Beta ^Bone", "Bone", "Bone again", "Epsilon"], &["Alpha", "Beta one", "Bone", "Bone again", "Epsilon"]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                paired(0, "Alpha", "Alpha", "match", None),
+                paired(1, "Beta ^Bone", "Beta one", "match", Some(ASIDE)),
+                paired(2, "Bone", "Bone", "match", None),
+                paired(3, "Bone again", "Bone again", "match", None),
+                paired(4, "Epsilon", "Epsilon", "match", None)
+            ])
+        );
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)]);
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":5,"observations_match":5,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"fields_total":15,"fields_match":15,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0})
+        );
+        assert!(d.passed());
     }
 
     #[test]

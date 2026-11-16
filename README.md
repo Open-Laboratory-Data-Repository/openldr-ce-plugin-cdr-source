@@ -182,18 +182,25 @@ A row only in the source does not.
 
 Three rules differ from the old check:
 
-- The rows of one test and parameter are paired as the old check pairs them first (main's
-  pairing). Only where the source keeps more of them than v1 holds, v1 holds at least one, and
-  that pairing leaves a row of v1 whose status is not match, are v1's rows met with the source's
-  last rows instead, and they are taken only if every row of v1 then matches. Each earlier source
-  row then stands alone, only in the source, with the reason `earlier row of this test; v1 holds
-  fewer rows`. Where the old check and this one keep the same rows, this rule can turn a failing
-  group into a passing one, never the reverse. Where the runs fix keeps more rows of a group than
-  the old check had, a request can still fail for the pairing, and it fails closed: it goes to
-  the operator.
+- The rows of one test and parameter are paired in up to three attempts, in order. The first
+  that makes every row holding a v1 row a match wins:
+  1. Main's pairing, as the old check pairs them: each source row, in order, takes the first
+     unused v1 row whose `result` matches on the stored text, else the first unused v1 row.
+  2. The latest rows, only where the source keeps more rows than v1 holds and v1 holds at least
+     one: v1's rows meet the source's last rows, and each earlier source row stands alone, only in
+     the source, with the reason `earlier row of this test; v1 holds fewer rows`.
+  3. Main's pairing again, with the format marks set aside in its match test: a text line meets
+     the first unused v1 row that its `result` matches once its marks are set aside, on the source
+     side only.
+
+  A later attempt runs only where the ones before it leave a row of v1 whose status is not match.
+  If none wins, main's pairing stands. Where the old check and this one keep the same rows, this
+  rule can turn a failing group into a passing one, never the reverse. Where the runs fix keeps
+  more rows of a group than the old check had, a request can still fail for the pairing, and it
+  fails closed: it goes to the operator.
 - In a text result, `result` and `text_value` are compared on the stored text first. Only where
-  that fails are the source's format marks set aside, and the reason then says so. The pairing of
-  the rows reads the stored text.
+  that fails are the source's format marks set aside, and the reason then says so. The printed
+  values keep their marks.
 - Where registration frame 11 holds clinical text, `clinical_info` also takes the frame 11 text
   and the frame 12 text, each as its own candidate, after the old four. A match on one of them is
   noted as a `registration text` fallback.

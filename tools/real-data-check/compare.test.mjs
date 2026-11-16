@@ -4804,14 +4804,25 @@ const SMEAR = {
   tool: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)],
   plugin: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'match', MARKS_ASIDE)],
 };
-// The pairing reads the stored text, as the tool's does: the first line takes v1's first row,
-// and neither pair matches even with the mark set aside. The plugin is the tool. `swapped` is the
-// pairing the marks would give, which may not happen.
+// The first pairing reads the stored text, as the tool's does: the first line takes v1's first
+// row, and neither pair matches even with the mark set aside. So the plugin pairs the group again
+// with the marks set aside in the match test (`pairs-marks-aside`, A23): the first line meets
+// `Smear negative`, the second `Smear positive`, both match, and the plugin takes it. Before A23
+// the plugin was the tool here.
 const SWAP = {
   kept: [S1, S2], v1: [textV1(1, 'Smear positive'), textV1(2, 'Smear negative')],
   tool: () => [textPaired(0, S1, textV1(1, 'Smear positive'), 'mismatch', PAIRS_DIFFERS), textPaired(1, S2, textV1(2, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)],
-  plugin: () => SWAP.tool(),
+  plugin: () => SWAP.swapped(),
   swapped: () => [textPaired(0, S1, textV1(2, 'Smear negative'), 'match', MARKS_ASIDE), textPaired(1, S2, textV1(1, 'Smear positive'), 'match')],
+};
+// The same marked line where v1's second row is other words: with the marks set aside the first
+// line still matches no v1 row and takes the first, so no pairing makes every v1 row a match and
+// the tool's pairing stands. `swapped` may not happen.
+const STUCK = {
+  kept: [S1, S2], v1: [textV1(1, 'Smear positive'), textV1(2, 'Other words')],
+  tool: () => [textPaired(0, S1, textV1(1, 'Smear positive'), 'mismatch', PAIRS_DIFFERS), textPaired(1, S2, textV1(2, 'Other words'), 'mismatch', PAIRS_DIFFERS)],
+  plugin: () => STUCK.tool(),
+  swapped: () => [textPaired(0, S1, textV1(2, 'Other words'), 'mismatch', PAIRS_DIFFERS), textPaired(1, S2, textV1(1, 'Smear positive'), 'match')],
 };
 // A mark that opens a line: the stored text matches, so the plugin is the tool, reason and all.
 const LEADING = {
@@ -4839,13 +4850,15 @@ test('format-marks: the check alone and the whole plugin set the marks aside in 
   const r = compareWith(d, ownAllowed);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const alone = stageOnly(r.stdout, 'check_alone');
-  // Only SMEAR moves; the other three are the tool's.
-  assert.match(alone, /requests identical: 3\n/);
-  assert.match(alone, marksAllowed(1));
+  // SMEAR and SWAP move; the other two are the tool's. SWAP's pairing is `pairs-marks-aside`'s, and
+  // its marked line's fields this rule's.
+  assert.match(alone, /requests identical: 2\n/);
+  assert.match(alone, marksAllowed(2));
   assert.match(alone, marksNotHeld(0));
+  assert.match(alone, /allowed pairs-marks-aside: requests 1, /);
   const whole = stageOnly(r.stdout, 'check');
   assert.match(whole, marksNotHeld(0));
-  assert.match(whole, /verdict passed in both: 2\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 1\n/);
+  assert.match(whole, /verdict passed in both: 2\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 2\n/);
   assert.doesNotMatch(r.stdout, /layer 3 fails/);
   // Without the allowed file the check alone may not differ from the tool.
   const plain = compareWith(d, null);
@@ -4853,15 +4866,15 @@ test('format-marks: the check alone and the whole plugin set the marks aside in 
 });
 
 test('format-marks: a check in the gate that has not moved, or that moved the pairing, fails the run', () => {
-  // The pairing the marks would give, in either block: the moved rows are refused and the probe fails.
+  // A pairing no attempt gives, in either block: the moved rows are refused and the probe fails.
   for (const where of ['check_alone', 'check']) {
-    const swapped = textCheck(SWAP, SWAP.swapped());
-    const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: SWAP, ...(where === 'check' ? { rs: swapped } : { alone: swapped }) }]), ownAllowed);
+    const swapped = textCheck(STUCK, STUCK.swapped());
+    const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: STUCK, ...(where === 'check' ? { rs: swapped } : { alone: swapped }) }]), ownAllowed);
     assert.equal(r.status, 1, r.stdout);
     assert.match(stageOnly(r.stdout, where), marksNotHeld(1), where);
     if (where === 'check_alone') assert.match(stageOnly(r.stdout, where), marksAllowed(0));
   }
-  for (const c of [SMEAR]) {
+  for (const c of [SMEAR, SWAP]) {
     for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
       const old = textCheck(c, c.tool());
       const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: old } : { alone: old }) }]), ownAllowed);
@@ -5120,6 +5133,234 @@ test('explain: a request where the format-marks rule fails names the rule and ho
   // The audit's finding is refused by every rule that lists its paths; the payload has none.
   const named = out.rows.map((l) => `${l.stage} ${l.rule}`);
   assert.ok(named.includes('audit format-marks') && named.includes('payload format-marks'), named.join(', '));
+});
+
+// ---- pairs-marks-aside ----
+//
+// Text lines of FXP01/FXT01 as in the format-marks check above. Where a marked line fails its own
+// v1 line on the stored text and meets another, the lines after it shift and the tool's pairing
+// leaves a v1 row that is not a match. The plugin then tries the latest rows where they apply, and
+// then pairs the group again with the marks set aside in the match test, taken only when every v1
+// row matches (A23). Every row below is worked out by hand from `align_bucket`, `compare_field` and
+// `diff_results` in `src/check_results.rs`: `result` and `text_value` have one candidate a side,
+// equal or a substring as `string_ci_loose` reads them.
+
+const ASIDE_ALLOWED = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault === 'pairs-marks-aside');
+const asideNotHeld = (n) => new RegExp(`pairing with the format marks set aside not held: ${n} requests`);
+const asideAllowed = (n) => new RegExp(`allowed pairs-marks-aside: requests ${n}, `);
+const SUBSTRING = 'substring match';
+// The real shape, made-up words: five lines, the second holds a mark. On the stored text `Beta
+// ^Bone` holds "bone" and takes v1's third line, `Bone` then takes v1's fourth, `Bone again`, which
+// holds it, and `Bone again` is left v1's second, `Beta one`: a mismatch. With the marks set aside
+// each line meets its own v1 line.
+const RK = ['Alpha', 'Beta ^Bone', 'Bone', 'Bone again', 'Epsilon'].map((t, j) => textKept(j, t));
+const RV = ['Alpha', 'Beta one', 'Bone', 'Bone again', 'Epsilon'].map((t, k) => textV1(k + 1, t));
+const REAL = {
+  kept: RK, v1: RV,
+  tool: () => [
+    textPaired(0, RK[0], RV[0], 'match'), textPaired(1, RK[1], RV[2], 'match', SUBSTRING), textPaired(2, RK[2], RV[3], 'match', SUBSTRING),
+    textPaired(3, RK[3], RV[1], 'mismatch', PAIRS_DIFFERS), textPaired(4, RK[4], RV[4], 'match'),
+  ],
+  plugin: () => [
+    textPaired(0, RK[0], RV[0], 'match'), textPaired(1, RK[1], RV[1], 'match', MARKS_ASIDE), textPaired(2, RK[2], RV[2], 'match'),
+    textPaired(3, RK[3], RV[3], 'match'), textPaired(4, RK[4], RV[4], 'match'),
+  ],
+};
+/** `rows` of FXP01/FXT01 moved to the parameter `param`, as the check writes a row of that group. */
+const inParam = (rows, param) => rows.map((row) => ({
+  ...row, param_code: param, disa: row.disa && { ...row.disa, param_code: param }, openldr_v1: row.openldr_v1 && { ...row.openldr_v1, param_code: param },
+  fields: row.fields.map((x) => (x.field === 'observation_desc' ? { ...x, disa: x.disa && param, openldr_v1: x.openldr_v1 && param } : x)),
+}));
+
+test('pairs-marks-aside: the check alone and the whole plugin pair each marked line with its own v1 line', () => {
+  const d = pairsRun([{ key: 'ZZFIX00001', c: REAL }, { key: 'ZZFIX00002', c: SWAP }]);
+  const r = compareWith(d, ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, /requests identical: 0\n/);
+  assert.match(alone, asideAllowed(2));
+  assert.match(alone, asideNotHeld(0));
+  assert.match(alone, marksNotHeld(0));
+  const whole = stageOnly(r.stdout, 'check');
+  assert.match(whole, asideNotHeld(0));
+  assert.match(whole, /verdict passed in both: 0\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 2\n/);
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
+  // Without this rule's entries the moved v1 column is refused.
+  const without = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault !== 'pairs-marks-aside');
+  const no = compareWith(d, allowedFile(without));
+  assert.equal(no.status, 1, no.stdout);
+  assert.match(stageOnly(no.stdout, 'check_alone'), /requests identical: 0\n[\s\S]*differs \d+ of \d+  \.results\.observations\[\]\.openldr_v1\.rpt_result /);
+});
+
+test('pairs-marks-aside: a request in the gate that has not moved fails the run', () => {
+  for (const c of [REAL, SWAP]) {
+    for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
+      const old = textCheck(c, c.tool());
+      const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: old } : { alone: old }) }]), ownAllowed);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(stageOnly(r.stdout, where), asideNotHeld(1), where);
+      assert.match(stageOnly(r.stdout, other), asideNotHeld(0), other);
+      assert.match(r.stdout, /result: FAIL/);
+    }
+  }
+});
+
+/** A copy of `check` with a wrong value at one place the generic `path` names, in the second row. */
+function asideWrongAt(check, path) {
+  const c = structuredClone(check);
+  const row = c.results.observations[1];
+  const wrong = (v) => (v === null || v === undefined ? 'ZZ wrong' : typeof v === 'number' ? v + 7 : `${v} ZZ`);
+  const m = path.match(/^\.results\.observations\[\]\.(.*)$/);
+  if (path === '.passed') c.passed = !c.passed;
+  else if (path.startsWith('.results.summary.')) c.results.summary[path.split('.').at(-1)] += 1;
+  else if (m[1] === 'status') row.status = 'mismatch';
+  else if (m[1].startsWith('openldr_v1.')) row.openldr_v1[m[1].split('.')[1]] = wrong(row.openldr_v1[m[1].split('.')[1]]);
+  else if (m[1] === 'fields[#len]') row.fields.pop();
+  else if (m[1].startsWith('fields[].')) row.fields[0][m[1].split('.')[1]] = wrong(row.fields[0][m[1].split('.')[1]]);
+  else throw new Error(`no wrong value for ${path}`);
+  return c;
+}
+
+test('pairs-marks-aside: a wrong value at each allowed path fails the run, in both check blocks', () => {
+  assert.deepEqual(ASIDE_ALLOWED.map((e) => e.stage), ['check_alone', 'check']);
+  for (const stage of ['check_alone', 'check']) {
+    const { paths } = ASIDE_ALLOWED.find((e) => e.stage === stage);
+    assert.equal(paths.length, 30, stage);
+    const good = textCheck(REAL, REAL.plugin());
+    const requests = paths.map((p, i) => {
+      const bad = asideWrongAt(good, p);
+      assert.notDeepEqual(bad, good, p);
+      return { key: `ZZFIX${String(i + 1).padStart(5, '0')}`, c: REAL, ...(stage === 'check' ? { rs: bad } : { alone: bad }) };
+    });
+    const r = compareWith(pairsRun(requests), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageOnly(r.stdout, stage), asideNotHeld(paths.length), stage);
+    if (stage === 'check_alone') assert.match(stageOnly(r.stdout, stage), asideAllowed(0));
+  }
+});
+
+test('pairs-marks-aside: where the marks aside do not make every v1 row a match, the tool\'s pairing stands', () => {
+  // STUCK and the brief's `Alpha`, `^BBeta` against `Alpha`, `Other`: in the gate, and the plugin is the tool.
+  const a = textKept(0, 'Alpha');
+  const b = textKept(1, '^BBeta');
+  const OTHER = {
+    kept: [a, b], v1: [textV1(1, 'Alpha'), textV1(2, 'Other')],
+    tool: () => [textPaired(0, a, textV1(1, 'Alpha'), 'match'), textPaired(1, b, textV1(2, 'Other'), 'mismatch', PAIRS_DIFFERS)],
+    plugin: () => OTHER.tool(),
+  };
+  // FAILS: the marks-aside pairing differs from the tool's and still fails. The tool's: `Beta ^Bone`
+  // holds "bone" and takes `Bone`; `Gamma` is left `Beta one`. With the marks aside `Beta ^Bone`
+  // takes `Beta one` and `Gamma` is left `Bone`, a mismatch too, so it is not taken.
+  const f1 = textKept(0, 'Beta ^Bone');
+  const f2 = textKept(1, 'Gamma');
+  const one = textV1(1, 'Beta one');
+  const bone = textV1(2, 'Bone');
+  const FAILS = {
+    kept: [f1, f2], v1: [one, bone],
+    tool: () => [textPaired(0, f1, bone, 'match', SUBSTRING), textPaired(1, f2, one, 'mismatch', PAIRS_DIFFERS)],
+    plugin: () => FAILS.tool(),
+    swapped: () => [textPaired(0, f1, one, 'match', MARKS_ASIDE), textPaired(1, f2, bone, 'mismatch', PAIRS_DIFFERS)],
+  };
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: STUCK }, { key: 'ZZFIX00002', c: OTHER }, { key: 'ZZFIX00003', c: FAILS }]), ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), asideNotHeld(0), stage);
+  assert.match(stageOnly(r.stdout, 'check_alone'), /requests identical: 3\n/);
+  assert.match(stageOnly(r.stdout, 'check_alone'), asideAllowed(0));
+  // A plugin that moves the pairing there anyway: refused, and the probe fails, in both blocks.
+  for (const c of [STUCK, FAILS]) {
+    for (const where of ['check_alone', 'check']) {
+      const moved = textCheck(c, c.swapped());
+      const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: moved } : { alone: moved }) }]), ownAllowed);
+      assert.equal(bad.status, 1, bad.stdout);
+      assert.match(stageOnly(bad.stdout, where), asideNotHeld(1), where);
+      assert.match(stageOnly(bad.stdout, where), asideAllowed(0), where);
+    }
+  }
+});
+
+test('pairs-marks-aside: a group with no marked line, or one the tool\'s pairing passes, is outside the gate and may not move', () => {
+  // PLAIN holds no mark and fails in the tool; INSIDE holds a mark and passes in the tool. Each
+  // check alone moves the pairing: refused, and nothing is in the gate.
+  const p1 = textKept(0, 'Plain words');
+  const p2 = textKept(1, 'Other text');
+  const w1 = textV1(1, 'Other words');
+  const w2 = textV1(2, 'Plain text');
+  const PLAIN = {
+    kept: [p1, p2], v1: [w1, w2],
+    tool: () => [textPaired(0, p1, w1, 'mismatch', PAIRS_DIFFERS), textPaired(1, p2, w2, 'mismatch', PAIRS_DIFFERS)],
+    moved: () => [textPaired(0, p1, w2, 'mismatch', PAIRS_DIFFERS), textPaired(1, p2, w1, 'mismatch', PAIRS_DIFFERS)],
+  };
+  const R1v = textV1(1, 'Cells seen in smear');
+  const R2v = textV1(2, 'Cells');
+  const inside = { ...INSIDE, moved: () => [textPaired(0, R1, R1v, 'match', 'substring match once format marks are set aside'), textPaired(1, R2, R2v, 'mismatch', PAIRS_DIFFERS)] };
+  for (const c of [PLAIN, inside]) {
+    const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: { ...c, plugin: c.tool }, alone: textCheck(c, c.moved()) }]), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    const alone = stageOnly(r.stdout, 'check_alone');
+    assert.match(alone, asideAllowed(0));
+    assert.match(alone, asideNotHeld(0));
+    assert.match(alone, /requests identical: 0\n/);
+  }
+});
+
+test('pairs-marks-aside: beside format-marks and pairs-latest-runs on one request, each rule holds its own group', () => {
+  // FXN01: two runs, v1 holds the latest (`pairs-latest-runs`). FXT01: one line whose mid-line
+  // mark turns a mismatch into a match (`format-marks`). FXT03: the real shape (this rule). The
+  // groups sort FXN01, FXT01, FXT03.
+  const real = { kept: RK.map((o) => ({ ...o, paramCode: 'FXT03' })), v1: RV.map((r) => ({ ...r, paramCode: 'FXT03' })) };
+  const MIX = {
+    kept: [K41, K52, S1, ...real.kept], v1: [v1Row(1, 5.2), textV1(1, 'Smear negative'), ...real.v1],
+    tool: () => [...LATEST.tool(), ...SMEAR.tool(), ...inParam(REAL.tool(), 'FXT03')],
+    plugin: () => [...LATEST.plugin(), ...SMEAR.plugin(), ...inParam(REAL.plugin(), 'FXT03')],
+  };
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: MIX }]), ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), pairsNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), marksNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), asideNotHeld(0), stage);
+  }
+  const alone = stageOnly(r.stdout, 'check_alone');
+  for (const allowed of [pairsAllowed(1), marksAllowed(1), asideAllowed(1)]) assert.match(alone, allowed);
+  // The plugin wrong in one group: the rule that owns it fails the run. In the whole plugin's check
+  // the others hold, each over its own groups. In the check alone each probe also holds every
+  // field the rebuild of all three groups moves, so there the others fail too and are not asserted.
+  const cases = [
+    [[...LATEST.tool(), ...SMEAR.plugin(), ...inParam(REAL.plugin(), 'FXT03')], pairsNotHeld, [asideNotHeld]],
+    [[...LATEST.plugin(), ...SMEAR.tool(), ...inParam(REAL.plugin(), 'FXT03')], marksNotHeld, [asideNotHeld, pairsNotHeld]],
+    [[...LATEST.plugin(), ...SMEAR.plugin(), ...inParam(REAL.tool(), 'FXT03')], asideNotHeld, [pairsNotHeld]],
+  ];
+  for (const where of ['check_alone', 'check']) {
+    for (const [rows, owner, others] of cases) {
+      const check = textCheck(MIX, rows);
+      const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c: MIX, ...(where === 'check' ? { rs: check } : { alone: check }) }]), ownAllowed);
+      assert.equal(bad.status, 1, bad.stdout);
+      assert.match(stageOnly(bad.stdout, where), owner(1), where);
+      if (where === 'check') for (const o of others) assert.match(stageOnly(bad.stdout, where), o(0), where);
+    }
+  }
+});
+
+test('pairs-marks-aside: it may name a check stage, as pairs-latest-runs may', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  for (const stage of ['check', 'check_alone']) {
+    const ok = compareWith(d, allowedFile([{ fault: 'pairs-marks-aside', stage, paths: ['.passed'] }]));
+    assert.equal(ok.status, 0, stage + ok.stdout + ok.stderr);
+    assert.match(stageOnly(ok.stdout, stage), asideNotHeld(0), stage);
+  }
+});
+
+test('explain: a check block where the marks-aside probe fails names the rule and holds no value', () => {
+  // ZZFIX00001: the real shape, its check alone still the tool's pairing.
+  const d = pairsRun([{ key: 'ZZFIX00001', c: REAL, alone: textCheck(REAL, REAL.tool()) }]);
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  assert.match(stageOnly(out.r.stdout, 'check_alone'), asideNotHeld(1));
+  holdsNoSecret(out.text);
+  assert.doesNotMatch(out.text, /\^B|Alpha|Bone|Epsilon/);
+  assert.ok(out.rows.some((l) => l.stage === 'check_alone' && l.rule === 'pairs-marks-aside'), out.text);
+  assert.equal(out.last.summary.lines.check_alone['pairs-marks-aside'], 1);
 });
 
 // ---- information-missing-kept ----
@@ -5609,4 +5850,49 @@ test('information-missing-kept: it may name the whole plugin\'s check, and not t
   const e = compareWith(none, allowedFile([{ fault: 'information-missing-kept', stage: 'observations', paths: ['.kept[#len]'] }]));
   assert.equal(e.status, 2, e.stdout);
   assert.match(e.stderr, /information-missing-kept, and .*dict\.json cannot be read/);
+});
+
+test('pairs-marks-aside: beside information-missing-kept on one request, the whole plugin\'s check holds both rebuilds', () => {
+  // FXP01 run 1 holds the two lines of SWAP, the first with a mark (frames 2 and 3); VLID run 1 the
+  // two coded results, FXQ01 "Information missing". The plugin adds the marks finding after ROUTED
+  // and keeps FXQ01. The check: the lines pair with the marks set aside in both blocks; the kept
+  // FXQ01 pairs with v1's row in the whole plugin only. The FXP01 group sorts before VLID's.
+  const l1 = { ...lineItem(0, 'FXT01', 'Smear ^Bnegative'), paramDesc: null };
+  const l2 = { ...lineItem(1, 'FXT01', 'Smear positive'), paramDesc: null };
+  const all = [l1, l2, IM_R, IM_Q];
+  const tool = imSide({ all, kept: [l1, l2, IM_Q] });
+  const plugin = imSide({ all, kept: [l1, l2, IM_R, IM_Q], findings: [ROUTED, marksFinding(1, ['^B'])] });
+  const pos = textV1(1, 'Smear positive');
+  const neg = textV1(2, 'Smear negative');
+  const v1 = [pos, neg, V_R, V_Q];
+  const toolLines = [textPaired(0, l1, pos, 'mismatch', PAIRS_DIFFERS), textPaired(1, l2, neg, 'mismatch', PAIRS_DIFFERS)];
+  const lines = [textPaired(0, l1, neg, 'match', MARKS_ASIDE), textPaired(1, l2, pos, 'match')];
+  const check = {
+    tool: pairsCheck(v1, [...toolLines, imV1Only(0, V_R), imPaired(0, IM_Q, V_Q)]),
+    plugin: pairsCheck(v1, [...lines, imPaired(0, IM_R, V_R), imPaired(0, IM_Q, V_Q)]),
+  };
+  const alone = pairsCheck(v1, [...lines, imV1Only(0, V_R), imPaired(0, IM_Q, V_Q)]);
+  const rows = {
+    tests: [marksTest([['FXT01', 5], ['FXT01', 5]]), imTest(IM_SLOTS)], texts: [marksText(2, 'Smear ^Bnegative'), marksText(3, 'Smear positive')],
+    dict: { params: [{ code: 'FXT01', context: 0 }, ...IM_DICT.params], comments: IM_DICT.comments }, check, alone,
+  };
+  const r = imRun(tool, plugin, rows);
+  missingPasses(r, ['observations', 'audit', 'fhir', 'check']);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), asideAllowed(1), stage);
+    assert.match(stageOnly(r.stdout, stage), asideNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), marksNotHeld(0), stage);
+  }
+  // The lines still the tool's pairing, or the kept row still only in v1, each with its summary
+  // and verdict counted from its rows: the rule that owns it fails the whole plugin's check, and
+  // the other holds.
+  for (const [edit, owner, other] of [
+    [(p) => (p.check = pairsCheck(v1, [...toolLines, imPaired(0, IM_R, V_R), imPaired(0, IM_Q, V_Q)])), asideNotHeld, missingNotHeld],
+    [(p) => (p.check = pairsCheck(v1, [...lines, imV1Only(0, V_R), imPaired(0, IM_Q, V_Q)])), missingNotHeld, asideNotHeld],
+  ]) {
+    const bad = imRun(tool, plugin, { ...rows, edit });
+    assert.equal(bad.status, 1, bad.stdout);
+    assert.match(stageOnly(bad.stdout, 'check'), owner(1));
+    assert.match(stageOnly(bad.stdout, 'check'), other(0));
+  }
 });
