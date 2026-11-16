@@ -1971,7 +1971,10 @@ test('taken-date-by-collected: the plugin\'s own check reads the taken date as i
 // and 194), and runs at indexes 1 to 3, a day apart, each with one count FXN01 equal to its index.
 // The tool kept the latest run of the code across its orders; the plugin keeps each order's own
 // latest run, and a spare run joins the last order. `runsSide` writes one side's four stages for
-// a list of kept and dropped runs, the status of each order and each result as [run, order].
+// a list of kept and dropped runs, each order's run fields and each result as [run, order]. Each
+// test row's header holds the reviewer's initials ZZT at bytes 77 to 79 unless given others, so an
+// order with a result is reviewed (F) and authorised by ZZT. No user is in the dictionary, so the
+// initials are the name.
 
 const RUN_DAYS = ['2019-03-06T10:11:12.000Z', '2019-03-07T10:11:12.000Z', '2019-03-08T10:11:12.000Z'];
 const runObs = (index) => ({
@@ -1988,11 +1991,20 @@ const droppedFinding = (index, by) => ({
   details: { superseded_by_panel_index: by, observation_count: 1, panel_description: 'Fake panel one' },
 });
 const ordersReg = (n) => regRecord(Array.from({ length: n }, (_, i) => [187 + i * 7, [...Buffer.from('FXP01')]]));
-const testRows = (...indexes) => indexes.map((i) => ({ TESTCODE: 'FXP01', TESTINDEX: i }));
+/** A test row's 80 header bytes: reviewer initials at 77, tester initials at 74. */
+function runHeader({ reviewer = 'ZZT', tester = '' } = {}) {
+  const b = Buffer.alloc(80);
+  b.write(reviewer, 77, 'latin1');
+  b.write(tester, 74, 'latin1');
+  return b.toString('base64');
+}
+/** The test rows of runs `indexes`, dated as the runs, each header as `headers[index]` gives it. */
+const testRows = (indexes, headers = {}) =>
+  indexes.map((i) => ({ TESTCODE: 'FXP01', TESTINDEX: i, DATESTAMP: RUN_DAYS[i - 1].slice(0, -1), TESTDATA_STATUS: runHeader(headers[i]) }));
 const EFFECTIVE = '2019-03-04T07:05:00+03:00';
 const labResult = (index, obr) => ({
   source_test_code: 'FXP01', obr_set_id: obr, obx_set_id: 1, observation_code: { concept_code: 'FXN01' },
-  result_value: String(index), numeric_value: index, raw_result: { disa_type_code: 1, raw_value: 'r' },
+  result_value: String(index), numeric_value: index, isolate_index: null, raw_result: { disa_type_code: 1, raw_value: 'r' },
 });
 const obsResource = (n, index, obr) => ({
   resourceType: 'Observation', id: `R-obs-${n}`, status: 'final', code: { coding: [{ code: 'FXN01' }] },
@@ -2000,22 +2012,45 @@ const obsResource = (n, index, obr) => ({
   effectiveDateTime: EFFECTIVE, valueQuantity: { value: index },
 });
 
-function runsSide({ all, kept, dropped, statuses, results }) {
+/** An order's run fields: a status alone, or { status, by, tester, rejection: [code, reason] }. */
+const orderOf = (o) => ({ by: 'ZZT', tester: null, rejection: null, ...(typeof o === 'string' ? { status: o } : o) });
+const REPORT = { I: 'partial', F: 'final', R: 'registered', X: 'cancelled' };
+const EXT = 'urn:openldr:ext:';
+/** A coded rejection reason in run `index`: the decoder drops it from the kept list. */
+const rejectionObs = (index) => ({
+  panelCode: 'FXP01', panelIndex: index, datestamp: RUN_DAYS[index - 1], orderIndex: 1, paramCode: 'RJREA',
+  paramDesc: 'Made up rejection reason', value: 'Made up unsuitable', valueStr: 'Made up unsuitable', rawValue: 'FXRJ', type: '\u0003', isResulted: true,
+});
+
+function runsSide({ all, kept, dropped, statuses, results, extra = [] }) {
   const found = dropped.map(([i, by]) => droppedFinding(i, by));
   const worst = found.length ? 'info' : null;
+  const orders = statuses.map(orderOf);
   const resources = [{ resourceType: 'Patient', id: 'P' }];
-  statuses.forEach((s, i) => {
+  orders.forEach((o, i) => {
     const obr = i + 1;
-    const mine = results.map(([, o], n) => [o, n + 1]).filter(([o]) => o === obr).map(([, n]) => ({ reference: `Observation/R-obs-${n}` }));
-    resources.push({ resourceType: 'ServiceRequest', id: `R-obr${obr}`, status: 'completed' });
-    resources.push({ resourceType: 'DiagnosticReport', id: `R-obr${obr}`, status: { I: 'partial', F: 'final', R: 'registered' }[s], effectiveDateTime: EFFECTIVE, ...(mine.length ? { result: mine } : {}) });
+    const mine = results.map(([, r], n) => [r, n + 1]).filter(([r]) => r === obr).map(([, n]) => ({ reference: `Observation/R-obs-${n}` }));
+    const extension = [
+      ...(o.tester ? [{ url: EXT + 'tested-by', valueString: o.tester }] : []),
+      ...(o.rejection ? [{ url: EXT + 'rejection', extension: [{ url: 'code', valueCode: o.rejection[0] }, { url: 'reason', valueString: o.rejection[1] }] }] : []),
+    ];
+    resources.push({ resourceType: 'ServiceRequest', id: `R-obr${obr}`, status: o.status === 'X' ? 'revoked' : 'completed', ...(extension.length ? { extension } : {}) });
+    resources.push({
+      resourceType: 'DiagnosticReport', id: `R-obr${obr}`, status: REPORT[o.status], effectiveDateTime: EFFECTIVE,
+      ...(o.by ? { resultsInterpreter: [{ display: o.by }] } : {}), ...(mine.length ? { result: mine } : {}),
+    });
   });
   results.forEach(([index, obr], n) => resources.push(obsResource(n + 1, index, obr)));
+  const labRequest = (o, i) => ({
+    obr_set_id: i + 1, panel_code: { concept_code: 'FXP01' }, analysis_at: null, authorised_at: null, result_status: o.status,
+    tested_by: o.tester, authorised_by: o.by,
+    source_payload: { request_facts: { registered_by: 'Fake user', ...(o.rejection ? { rejection_code: o.rejection[0], rejection_reason: o.rejection[1] } : {}) } },
+  });
   return {
-    observations: { kept: kept.map(runObs), superseded: dropped.map(([i, by]) => droppedRun(i, by)), all: all.map(runObs) },
+    observations: { kept: kept.map(runObs), superseded: dropped.map(([i, by]) => droppedRun(i, by)), all: [...all.map(runObs), ...extra] },
     audit: { scanned_observations: kept.length, anomalies: found, max_severity: worst },
     payload: {
-      lab_requests: statuses.map((s, i) => ({ obr_set_id: i + 1, panel_code: { concept_code: 'FXP01' }, result_status: s })),
+      lab_requests: orders.map(labRequest),
       lab_results: results.map(([index, obr]) => labResult(index, obr)),
       ...(found.length ? { data_quality: { max_severity: worst, audited_at: NOW, anomalies: found } } : {}),
     },
@@ -2033,14 +2068,14 @@ const TWICE = {
 const SPARE = {
   tool: runsSide({ all: [1, 2, 3], kept: [3], dropped: [[1, 3], [2, 3]], statuses: ['I', 'I'], results: [] }),
   plugin: runsSide({ all: [1, 2, 3], kept: [1, 3], dropped: [[2, 3]], statuses: ['F', 'F'], results: [[1, 1], [3, 2]] }),
-  tests: testRows(1, 2, 3),
+  tests: testRows([1, 2, 3]),
 };
 // Ordered twice, runs 1 to 3, run 1 with no result: it still holds order 1, so runs 2 and 3 share
 // order 2. The kept runs are the tool's; run 3's result now links to order 2.
 const EMPTY_FIRST = {
   tool: runsSide({ all: [2, 3], kept: [3], dropped: [[2, 3]], statuses: ['I', 'I'], results: [] }),
   plugin: runsSide({ all: [2, 3], kept: [3], dropped: [[2, 3]], statuses: ['I', 'F'], results: [[3, 2]] }),
-  tests: testRows(1, 2, 3),
+  tests: testRows([1, 2, 3]),
 };
 // Ordered once, runs 1 and 2: run 2 is a spare run of the one order, and its result now links to it.
 const ONCE = {
@@ -2048,10 +2083,32 @@ const ONCE = {
   plugin: runsSide({ all: [1, 2], kept: [2], dropped: [[1, 2]], statuses: ['F'], results: [[2, 1]] }),
   reg: ordersReg(1),
 };
+// Ordered once, runs 1 and 2, run 2 with no result and another reviewer and a tester in its header.
+// The kept runs are the tool's, but run 2 now joins the order and is its latest run, so the order's
+// reviewer and tester are run 2's.
+const HEADER_ONLY = {
+  tool: runsSide({ all: [1], kept: [1], dropped: [], statuses: ['F'], results: [[1, 1]] }),
+  plugin: runsSide({ all: [1], kept: [1], dropped: [], statuses: [{ status: 'F', by: 'ZZR', tester: 'TT1' }], results: [[1, 1]] }),
+  reg: ordersReg(1),
+  tests: testRows([1, 2], { 2: { reviewer: 'ZZR', tester: 'TT1' } }),
+};
+// Ordered once, runs 1 and 2, run 2 with only a coded rejection: run 2 now joins the order, so the
+// order is rejected.
+const REJECTED = {
+  tool: runsSide({ all: [1], kept: [1], dropped: [], statuses: ['F'], results: [[1, 1]], extra: [rejectionObs(2)] }),
+  plugin: runsSide({ all: [1], kept: [1], dropped: [], statuses: [{ status: 'X', rejection: ['FXRJ', 'Made up unsuitable'] }], results: [[1, 1]], extra: [rejectionObs(2)] }),
+  reg: ordersReg(1),
+};
+// Ordered twice, runs 1 and 2, run 1 with no result: the order numbers fit the orders, so nothing
+// moves.
+const STILL = {
+  tool: runsSide({ all: [2], kept: [2], dropped: [], statuses: ['I', 'F'], results: [[2, 2]] }),
+  plugin: runsSide({ all: [2], kept: [2], dropped: [], statuses: ['I', 'F'], results: [[2, 2]] }),
+};
 
 const RUNS_STAGES = ['observations', 'audit', 'payload', 'fhir'];
 /** One request of `c`, its plugin side changed by `edit`, compared with the own allowed file. */
-function runsRun(c, edit = () => {}, { reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows(1, 2) } = {}) {
+function runsRun(c, edit = () => {}, { reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows([1, 2]) } = {}) {
   const plugin = structuredClone(c.plugin);
   edit(plugin);
   const also = Object.fromEntries(RUNS_STAGES.slice(1).map((s) => [s, { ts: c.tool[s], rs: plugin[s] }]));
@@ -2162,10 +2219,154 @@ test('runs-per-order: a result of a dropped run in the payload fails', () => {
   failsAt(runsRun(TWICE, (p) => {
     p.payload.lab_requests[1].result_status = 'R';
   }), 'payload');
-  assert.equal(runsRun(TWICE, (p) => {
+  // Order 1's winner header holds reviewer initials, so it is F: an R there fails, in the payload
+  // and in the report that follows it.
+  failsAt(runsRun(TWICE, (p) => {
     p.payload.lab_requests[0].result_status = 'R';
     p.fhir.resources[2].status = 'registered';
-  }).status, 0);
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[0].result_status = 'R';
+    p.fhir.resources[2].status = 'registered';
+  }), 'fhir');
+  // With no reviewer initials in run 1's header, R is right and F is wrong.
+  const unreviewed = {
+    tool: runsSide({ all: [1, 2], kept: [2], dropped: [[1, 2]], statuses: [{ status: 'I', by: null }, 'F'], results: [[2, 2]] }),
+    plugin: runsSide({ all: [1, 2], kept: [1, 2], dropped: [], statuses: [{ status: 'R', by: null }, 'F'], results: [[1, 1], [2, 2]] }),
+    tests: testRows([1, 2], { 1: { reviewer: '' } }),
+  };
+  const r = runsRun(unreviewed);
+  assert.equal(r.status, 0, r.stdout);
+  failsAt(runsRun(unreviewed, (p) => {
+    p.payload.lab_requests[0].result_status = 'F';
+    p.fhir.resources[2].status = 'final';
+  }), 'payload');
+});
+
+test('runs-per-order: an order\'s header facts are worked out again', () => {
+  // The authoriser or the tester of an order that moved, wrong in the payload or in FHIR.
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[0].authorised_by = 'ZZX';
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[0].tested_by = 'TT9';
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[0].analysis_at = '2019-03-06T10:00:00';
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.fhir.resources[2].resultsInterpreter = [{ display: 'ZZX' }];
+  }), 'fhir');
+  failsAt(runsRun(HEADER_ONLY, (p) => {
+    p.fhir.resources[1].extension[0].valueString = 'TT9';
+  }), 'fhir');
+});
+
+test('runs-per-order: a spare run with no result that changes its order\'s header', () => {
+  const ok = runsRun(HEADER_ONLY);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  assert.match(stageBlock(ok.stdout, 'payload'), /allowed runs-per-order: requests 1, fields 2/);
+  // The tool's header facts, kept by the plugin: the guard counts it in the payload and FHIR.
+  const old = runsRun(HEADER_ONLY, (p) => Object.assign(p, structuredClone(HEADER_ONLY.tool)));
+  assert.equal(old.status, 1, old.stdout);
+  for (const stage of ['payload', 'fhir']) assert.match(stageBlock(old.stdout, stage), runsNotHeld(1), stage);
+  // The new reviewer without the new tester fails.
+  failsAt(runsRun(HEADER_ONLY, (p) => {
+    p.payload.lab_requests[0].tested_by = null;
+  }), 'payload');
+});
+
+test('runs-per-order: a rejection a spare run brings is worked out again', () => {
+  const ok = runsRun(REJECTED);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  const old = runsRun(REJECTED, (p) => Object.assign(p, structuredClone(REJECTED.tool)));
+  assert.equal(old.status, 1, old.stdout);
+  for (const stage of ['payload', 'fhir']) assert.match(stageBlock(old.stdout, stage), runsNotHeld(1), stage);
+  // A wrong reason, no rejection code, or a ServiceRequest that is not revoked.
+  failsAt(runsRun(REJECTED, (p) => {
+    p.payload.lab_requests[0].source_payload.request_facts.rejection_reason = 'Another reason';
+  }), 'payload');
+  failsAt(runsRun(REJECTED, (p) => {
+    delete p.payload.lab_requests[0].source_payload.request_facts.rejection_code;
+  }), 'payload');
+  failsAt(runsRun(REJECTED, (p) => {
+    p.fhir.resources[1].status = 'completed';
+  }), 'fhir');
+});
+
+// Ordered twice, runs 1 and 2, each with one organism FXECO: each order keeps its run, so there are
+// now two isolates, one per order, numbered by run.
+const ORGANISM = 'Made up rod bacterium';
+const orgObs = (index) => ({ ...runObs(index), paramCode: 'ORGS', paramDesc: 'Made up organism', value: ORGANISM, valueStr: ORGANISM, rawValue: 'FXECO', type: '\u0003' });
+/** One side of the organism request: the kept runs, each order's status, each isolate as [run, order]. */
+function orgSide(kept, statuses, isolates) {
+  const side = runsSide({ all: [1, 2], kept: [], dropped: kept.length === 1 ? [[1, 2]] : [], statuses, results: [] });
+  side.observations.all = [1, 2].map(orgObs);
+  side.observations.kept = kept.map(orgObs);
+  side.audit.scanned_observations = kept.length;
+  side.payload.lab_results = isolates.map(([run, obr], n) => ({
+    source_test_code: 'FXP01', obr_set_id: obr, obx_set_id: 1, observation_code: { concept_code: 'ORGS' }, result_value: ORGANISM,
+    numeric_value: null, coded_value: 'FXECO', isolate_index: n + 1, raw_result: { disa_type_code: 3, raw_value: 'FXECO' },
+  }));
+  side.payload.isolates = isolates.map(([run, obr], n) => ({
+    isolate_index: n + 1, obr_set_id: obr, source_test_code: 'FXP01',
+    organism_code: { system_id: 'DEFAULT_ORG', concept_code: 'FXECO', display_name: ORGANISM, concept_class: 'organism', datatype: 'coded' },
+    organism_type: 'bacteria', isolate_number: String(n + 1), serotype: null, patient_age_days: null, patient_sex: null, ward: null,
+    ward_type: null, origin: null, beta_lactamase: null, esbl: null, carbapenemase: null, mrsa_screen: null, inducible_clinda: null,
+    custom_fields: null, raw_result: { panel_index: run, order_index: 0 },
+  }));
+  const results = isolates.map(([run, obr], n) => ({
+    resourceType: 'Observation', id: `R-obs-${n + 1}`, status: 'final', code: { coding: [{ code: 'ORGS' }] },
+    identifier: [{ system: 'urn:openldr:obx-set-id', value: '1' }], basedOn: [{ reference: `ServiceRequest/R-obr${obr}` }],
+    effectiveDateTime: EFFECTIVE, valueCodeableConcept: { coding: [{ code: 'FXECO', display: ORGANISM }], text: ORGANISM },
+  }));
+  const isos = isolates.map(([, obr], n) => ({
+    resourceType: 'Observation', id: `R-iso-${n + 1}`, status: 'final',
+    code: { coding: [{ system: 'http://loinc.org', code: '634-6', display: 'Bacteria identified' }, { system: 'urn:openldr:default_test', code: 'FXP01' }], text: 'Bacteria identified' },
+    basedOn: [{ reference: `ServiceRequest/R-obr${obr}` }], effectiveDateTime: EFFECTIVE,
+    valueCodeableConcept: { coding: [{ system: 'urn:openldr:default_org', code: 'FXECO', display: ORGANISM }], text: ORGANISM },
+  }));
+  const head = side.fhir.resources;
+  head.filter((x) => x.resourceType === 'DiagnosticReport').forEach((dr) => {
+    const refs = [...results, ...isos].filter((x) => x.basedOn[0].reference === `ServiceRequest/${dr.id}`).map((x) => ({ reference: `Observation/${x.id}` }));
+    if (refs.length) dr.result = refs;
+  });
+  side.fhir.resources = [...head, ...results, ...isos];
+  return side;
+}
+const ISOLATES = { tool: orgSide([2], ['I', 'F'], [[2, 2]]), plugin: orgSide([1, 2], ['F', 'F'], [[1, 1], [2, 2]]) };
+
+test('runs-per-order: the isolates are worked out again', () => {
+  const ok = runsRun(ISOLATES);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  // The tool's single isolate kept, a wrong isolate on a result, a wrong order or type on an
+  // isolate, or a FHIR isolate on the wrong order.
+  const old = runsRun(ISOLATES, (p) => {
+    p.payload.isolates = structuredClone(ISOLATES.tool.payload.isolates);
+  });
+  failsAt(old, 'payload');
+  failsAt(runsRun(ISOLATES, (p) => {
+    p.payload.lab_results[1].isolate_index = 1;
+  }), 'payload');
+  failsAt(runsRun(ISOLATES, (p) => {
+    p.payload.isolates[0].obr_set_id = 2;
+  }), 'payload');
+  failsAt(runsRun(ISOLATES, (p) => {
+    p.payload.isolates[0].organism_type = 'fungus';
+  }), 'payload');
+  failsAt(runsRun(ISOLATES, (p) => {
+    p.fhir.resources[7].basedOn = [{ reference: 'ServiceRequest/R-obr2' }];
+  }), 'fhir');
+});
+
+test('runs-per-order: a gated request where nothing moved and that equals the tool passes', () => {
+  const r = runsRun(STILL);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(r.stdout, stage), runsNotHeld(0), stage);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(r.stdout, stage), /requests identical: 1/, stage);
 });
 
 test('runs-per-order: FHIR reports and observations follow the results', () => {
@@ -2184,14 +2385,19 @@ test('runs-per-order: FHIR reports and observations follow the results', () => {
   failsAt(runsRun(ONCE, (p) => {
     p.fhir.resources[3].basedOn = [{ reference: 'ServiceRequest/R-obr2' }];
   }), 'fhir');
-  // A ServiceRequest is not this fault's: the checks hold, and the request still differs there.
-  const r = runsRun(TWICE, (p) => {
+  // A ServiceRequest is revoked only for a rejected order.
+  failsAt(runsRun(TWICE, (p) => {
     p.fhir.resources[1].status = 'revoked';
+  }), 'fhir');
+  // A ServiceRequest field the runs do not give is not this fault's: the checks hold, and the
+  // request still differs there.
+  const r = runsRun(TWICE, (p) => {
+    p.fhir.resources[1].priority = 'stat';
   });
   assert.equal(r.status, 1, r.stdout);
   assert.match(stageBlock(r.stdout, 'fhir'), runsNotHeld(0));
   assert.match(stageBlock(r.stdout, 'fhir'), /allowed runs-per-order: requests 0/);
-  assert.match(stageBlock(r.stdout, 'fhir'), /differs 3 of 6 {2}\.resources\[\]\.status/);
+  assert.match(stageBlock(r.stdout, 'fhir'), /differs 1 of 1 {2}\.resources\[\]\.priority/);
 });
 
 test('runs-per-order: a gated request that equals the tool fails', () => {
@@ -2214,7 +2420,7 @@ test('runs-per-order: a request outside the gate with a differing kept list fail
   };
   // No test rows, so no order number; one order number only; the code not on the registration.
   outside({ tests: [] });
-  outside({ tests: testRows(1, 101) });
+  outside({ tests: testRows([1]).concat(testRows([1]).map((row) => ({ ...row, TESTINDEX: 101 }))) });
   outside({ reg: regRecord([[187, [...Buffer.from('FXP02')]]]) });
   // No registration row at all.
   outside({ reg: null });

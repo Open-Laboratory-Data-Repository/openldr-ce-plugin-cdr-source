@@ -316,7 +316,7 @@ all its differing fields are listed under `fields different`.
 | `birth-date-estimated` | The birth rows give no date, and the stored age gives a date of birth from a collected date the plugin reads: days above 0, or days 0 and years above 0, with or without a time. The field is in a lab request's `source_payload.request_facts` (payload) or a ServiceRequest's `extension` (FHIR). That object or list on the plugin's side is the tool's with exactly one item added last to the list: `{ code: "birth-date-estimated", valueBoolean: true }` in `attributes`, or the `urn:openldr:ext:request-attribute` extension with the code `birth-date-estimated` in `urn:openldr:cs:request-attribute` and `valueBoolean` true. A request facts object the tool has empty may gain `attributes` with that one item. Nothing else in it may change |
 | `birth-date-by-age` | The birth rows give two or more distinct days. The date of birth is the first of them, earliest first, that is the collected day less the stored days, else the earliest (`birth_date`). A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` with the year padded to four digits in the request, `YYYY-MM-DD` in the payload, and in FHIR for a real date with a year of 1000 or more, no raw text), whatever `a` is. An age: as under `age-in-days`, against this date. A finding list may end with `birth_dates_disagree` exactly when no day was confirmed: see below |
 | `taken-date-by-collected` | The registration has no taken date of its own (bytes 615 to 618) and the taken rows give two or more distinct days. The taken date is the first of them, earliest first, on the collected day, else the earliest, as `YYYY-MM-DD` with the year not padded. `.TakenDateTime` and each `lab_requests[].taken_datetime`: `b` is that text, whatever `a` is. An age, where the first lab request has no `received_at` and no `collected_datetime` and its `taken_datetime` is that text: `b` is the age the plugin's own date of birth and that date give. A FHIR `effectiveDateTime` of a DiagnosticReport or an Observation, where no lab request of the plugin's payload has a `collected_datetime`, or a QuestionnaireResponse's `authored`, where none has a `received_at` either: `b` is the taken text, or absent when it is not a real date with a four-digit year. A finding: see below |
-| `runs-per-order` | A test code whose `tests` rows hold two or more order numbers (`TESTINDEX`, less 100 above 100) is ordered on the registration at least once. The kept runs and the dropped runs are worked out again from the tool's own `observations.all` (below). The field is in the part of its stage this fault moves, and the whole of that part holds: the observations' `kept` and `superseded`; the audit's and the payload block's findings, worst severity and `scanned_observations`; the payload's `lab_requests[].result_status` and `lab_results`; the FHIR reports' `status` and `result`, the Observations of the results and the resources after them |
+| `runs-per-order` | A test code whose `tests` rows hold two or more order numbers (`TESTINDEX`, less 100 above 100) is ordered on the registration at least once. The kept runs and the dropped runs are worked out again from the tool's own `observations.all` (below). The field is in the part of its stage this fault moves, and the whole of that part holds: the observations' `kept` and `superseded`; the audit's and the payload block's findings, worst severity and `scanned_observations`; each lab request's run fields (status, times, tester, authoriser, analyzer, rejection), `lab_results`, `isolates` and the isolates of `susceptibility_tests`; in FHIR the reports' `status`, `issued`, `resultsInterpreter` and `result`, the ServiceRequests' `status` and run extensions, the Observations of the results and isolates, and the resources after them |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -368,31 +368,57 @@ kept runs differ between the two rules. Then:
   `scanned_observations` is the count of kept observations. The payload's block is there exactly
   when a finding is, with the tool's `audited_at`, or the `now` of `run.json` where the tool has
   none.
-- Payload: the same orders in the same order. An order that did not move keeps its status and its
-  results, in order. An order that moved keeps `X`; else it is `I` exactly when no kept
-  observation links to it, and `F` or `R` when one does. Its results are, one for each kept
-  observation that links to it and is not documentation (a form panel of the site, or a
-  questionnaire parameter of `<dir>/dict.json`), its test code, order, number in its run,
-  parameter code, type byte, raw text and value text, or a limit where one censored it. No other
-  lab request field may differ under this rule.
-- FHIR: one Observation per lab result of each side's own payload, after the reports, and that
-  payload must pass the payload check. The resources after them (isolates, susceptibility tests,
-  documentation) are the tool's. Every Observation's `effectiveDateTime` is that of the first
-  report, and is not compared with the tool's here. An Observation of an order that did not move
-  is the tool's, in order, but for its `id`.
-  One of an order that moved names its order, its number and its parameter code, and holds its
-  result's value. Each `id` is its place in the list. A report keeps its `status`, or for an order
-  that moved takes the one its lab request's `result_status` gives, and its `result` lists its own
-  Observations, in order, then the tool's isolates of it. No field of a Patient, Specimen,
-  Organization or ServiceRequest, and no other field of a report, is this fault's.
+- Each order's run fields are worked out again from the raw `tests` rows, under both rules, as
+  `status_by_obr` in `src/payload.rs` does. Every run is an iteration, linked to an order by its
+  index with 100 taken off once more (A14), by the same linking as the results: a spare run goes to
+  the last order. The winner is the latest linked run (the later `DATESTAMP`, then the higher
+  index), the first the lowest index. A test row's header is the first 80 bytes of
+  `TESTDATA_STATUS`: the reviewer's initials at bytes 77 to 79, the reviewed time a long date and
+  time at 21, the analysis time one at 15, the analyzer code at 56 to 60 and the tester's initials
+  at 74 to 76, NUL dropped and trimmed, a year 2000 to 2100 only and 00:00 none. An order holding a
+  coded rejection (`RJREA` in the tool's `observations.all`, first per order) is `X`, one with no
+  kept observation `I`, else `F` with the winner's reviewed time when the winner's header holds
+  reviewer initials, and `R` when not. `analysis_at` is the first run's, `tested_by`,
+  `authorised_by` and the request facts' `analyzer_code` the winner's, the two people named by
+  the users of `<dir>/dict.json`, and `rejection_code` and `rejection_reason` the rejection's. The
+  tool's rule must give the tool's own values on every order, or the request is not allowed. The
+  isolates are worked out the same way: one per kept ORGS observation with a value that links to
+  an order and is not documentation, by run then slot, its code the raw text or the value, its
+  display the value text, and its display and type otherwise those of the tool's own isolate of
+  that code. An order moved when its kept runs or any of these fields differ between the rules.
+- Payload: the same orders in the same order, and every lab request's run fields are the plugin's
+  rule's, whether or not they differ from the tool's. A result of an order that did not move is
+  the tool's, in order, but for `isolate_index`. Every result is, one for one, a kept observation
+  that links to an order and is not documentation (a form panel of the site, or a questionnaire
+  parameter of `<dir>/dict.json`): its test code, order, number in its run, parameter code, type
+  byte, raw text and value text, or a limit where one censored it, and its isolate: an ORGS
+  result's own, an antibiotic's with S, I or R the nearest isolate with growth, else none. The
+  isolates are the plugin's rule's, with the first lab request's sex and ward and one age on all.
+  The susceptibility tests are the tool's, in order, each with the nearest isolate among each
+  side's own. No other lab request field may differ under this rule.
+- FHIR: each side's own payload must pass the payload check. One Observation per lab result, one
+  per isolate and one per susceptibility test follow the reports, then documentation. The
+  susceptibility tests and documentation are the tool's. Every Observation's `effectiveDateTime`
+  is that of the first report, and is not compared with the tool's here. A result Observation of
+  an order that did not move is the tool's, in order, but for its `id`; one of an order that moved
+  names its order, its number and its parameter code, and holds its result's value. Each `id` is
+  its place in the list. Each isolate is the one `src/fhir.rs` writes for the plugin's own isolate,
+  with the susceptibility tests that name it as members. A ServiceRequest is `revoked` exactly
+  when its order is `X`, and its extensions are the tool's with the analysis time, tester,
+  analyzer and rejection its lab request gives in their places, and the mark of an estimated date
+  of birth last where that fault's gate holds. A report's `status`, `issued` and
+  `resultsInterpreter` are the ones its lab request gives, and its `result` lists its own result
+  Observations, then its own isolates. No other field of a Patient, Specimen, Organization,
+  ServiceRequest or report is this fault's. Where this rule holds, the `birth-date-estimated` rule
+  leaves the run fields out of the lists it compares.
 
 The rule reads `<dir>/dict.json` and the site in `run.json`; when the allowed file names this
-fault and `dict.json` cannot be read, the run stops with exit code 2. A request in this gate and
-in another fault's gate whose change reaches the same part (a finding of the date of birth, a
-context fix in a result that moved place) is not allowed, and fails the run. So is a spare run
-whose header gives its order other initials or times, a rejection that a spare run now links to an
-order, and an isolate or a documentation resource that a moved order changes: those are not
-worked out again here.
+fault and `dict.json` cannot be read, the run stops with exit code 2. A site other than
+`tanzania` has no header slots here, so its gated requests are not allowed. A request in this gate
+and in another fault's gate whose change reaches the same part (a finding of the date of birth, a
+context fix in a result that moved place) is not allowed, and fails the run. So is a
+susceptibility test a moved run brings, an isolate whose organism code the tool shows on no
+isolate, and a documentation resource a moved order changes: those are not worked out again here.
 
 The text of a date with no time is the one each stage writes: `MM/DD/YYYY` in the request stage
 and in a finding's details, and `YYYY-MM-DD` in the payload and in FHIR, with no time and no zone.

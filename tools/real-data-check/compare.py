@@ -418,11 +418,13 @@ class Facts:
     rows give (`taken_days`) and `taken` the date `taken_from_index` takes from them."""
 
     def __init__(self, zero_time=None, age=(1, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None,
-                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None):
+                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None, iterations=None):
         self.birth = birth
         # The registration's test orders (`registration_orders`) and every run's test code and
         # index (`run_keys_of`), for `runs-per-order`. `cache` keeps that rule's recompute.
         self.orders, self.runs = list(orders or ()), list(runs or ())
+        # Every run with its datestamp and header (`run_iterations`), for the same rule.
+        self.iterations = list(iterations or ())
         self.cache = {}
         self.birth_count, self.noted = birth_count, noted
         self.taken_count, self.taken = taken_count, taken
@@ -521,7 +523,7 @@ def registration_facts(path):
                 out[obj['key']] = Facts(
                     zero_time, age_of(record), birth is not None, True, timed, datetimes, birth,
                     len(birth_days(rows)), births_noted(rows, record), len(taken), taken_from_index(taken, record),
-                    registration_orders(record), run_keys_of(rows),
+                    registration_orders(record), run_keys_of(rows), run_iterations(rows),
                 )
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
@@ -1348,7 +1350,13 @@ def marked_list_holds(f, holder):
     ServiceRequest."""
     if f.stage == 'fhir' and f.plugin.get(holder[:-len('.extension')] + '.resourceType') != 'ServiceRequest':
         return False
+    # On a request whose order fields `runs-per-order` works out again, those fields are left out
+    # here: the analyzer code and the rejection in the request facts, and the extensions they give.
+    if f.stage == 'fhir' and runs_vouch(f):
+        return runs_marked_extensions(f, holder)
     tool, plugin = leaves_under(f.tool, holder), leaves_under(f.plugin, holder)
+    if f.stage == 'payload' and runs_vouch(f):
+        tool, plugin = ({k: v for k, v in d.items() if k not in RUNS_FACT_KEYS} for d in (tool, plugin))
     rel = MARK_LIST[f.stage][1]
     want = {k: v for k, v in tool.items() if k != '{#len}'}
     n = tool.get(rel + '[#len]', 0)
@@ -1358,6 +1366,23 @@ def marked_list_holds(f, holder):
     for k, v in MARK_ITEM[f.stage].items():
         want[f'{rel}[{n}]{k}'] = v
     return set(plugin) == set(want) and all(same(plugin[k], want[k]) for k in want)
+
+
+# The request facts an order's runs give (`lab_requests` in `src/payload.rs:709-711`).
+RUNS_FACT_KEYS = ('.analyzer_code', '.rejection_code', '.rejection_reason')
+
+
+def runs_marked_extensions(f, holder):
+    """A ServiceRequest's extension list, without the extensions an order's runs give
+    (`SR_EXTENSIONS`), is the tool's without them with the mark added last."""
+    i = int(re.match(r'\.resources\[(\d+)\]', holder)[1])
+    given = {EXT + n for n, from_runs in SR_EXTENSIONS if from_runs}
+    try:
+        t, p = (stages['fhir']['resources'][i] for stages in (f.tool_stages, f.own_stages))
+    except (TypeError, KeyError, IndexError):
+        return False
+    rest = lambda x: [e for e in x.get('extension') or [] if not (isinstance(e, dict) and e.get('url') in given)]
+    return same_json(rest(p), rest(t) + [MARK_EXTENSION])
 
 
 def birth_date_estimated(f):
@@ -1703,28 +1728,43 @@ DOC_PANELS = {'tanzania': {'ARTID', 'EIDID', 'VLID'}}
 # The parameter contexts of a questionnaire item (`QUESTIONNAIRE_CONTEXTS` in `src/codebook.rs`).
 QUESTIONNAIRE_CONTEXTS = {77, 88, 101, 102, 108, 110, 112, 131, 132, 133, 134, 135, 136, 137, 150, 155}
 # `toReportStatus` in `src/fhir.rs`.
+# The parameter contexts of an antibiotic (`CTX_GENERIC_ANTIBIOTIC`, `CTX_TB_ANTIBIOTIC` in `src/codebook.rs`).
+ANTIBIOTIC_CONTEXTS = {79, 60}
 REPORT_STATUS = {'F': 'final', 'P': 'preliminary', 'C': 'corrected', 'X': 'cancelled', 'R': 'registered', 'I': 'partial'}
 
 
-def questionnaire_codes(path):
-    """The codes of the parameters in <dir>/dict.json whose context is a questionnaire context, as
-    `Codebook::from_rows` keys them: bytes 4 to 10, Latin-1, a control byte or DEL read as space,
-    trimmed, the first record of a code winning. Context is byte 121, and 0 or 32 is none. None
-    when the file cannot be read."""
+def dictionary_facts(path):
+    """What `runs-per-order` reads from <dir>/dict.json, as `Codebook::from_rows` in
+    `src/codebook.rs` (:214-282) reads it. A parameter's code is bytes 4 to 10 of its record,
+    Latin-1, a control byte or DEL read as space, trimmed, the first record of a code winning, and
+    its context byte 121, 0 or 32 being none. A user's code and description are `CODE` and
+    `DESCRIPTION` trimmed, a blank description being the code, the first row of a code winning.
+    Returns { questionnaire: codes, antibiotic: codes, users: code -> name }: the parameters whose
+    context is a questionnaire context or an antibiotic one (79, 60), and the users. A dictionary
+    with no users holds none. None when the file cannot be read."""
     try:
         with open(path, encoding='utf-8') as f:
-            rows = json.load(f)['parameters']
-        seen, out = set(), set()
-        for row in rows:
+            dicts = json.load(f)
+        seen, questionnaire, antibiotic = set(), set(), set()
+        for row in dicts['parameters']:
             record = base64.b64decode(row['PARMDICT_STATUS'])
             code = js_trim(''.join(' ' if b <= 0x1f or b == 0x7f else chr(b) for b in record[4:11]))
             if not code or code in seen:
                 continue
             seen.add(code)
-            if len(record) > 121 and record[121] not in (0, 32) and record[121] in QUESTIONNAIRE_CONTEXTS:
-                out.add(code)
-        return out
-    except (OSError, ValueError, KeyError, TypeError):
+            context = record[121] if len(record) > 121 and record[121] not in (0, 32) else -1
+            if context in QUESTIONNAIRE_CONTEXTS:
+                questionnaire.add(code)
+            if context in ANTIBIOTIC_CONTEXTS:
+                antibiotic.add(code)
+        users = {}
+        for row in dicts.get('users') or []:
+            text = lambda k: row.get(k) if isinstance(row.get(k), str) else ''
+            code = js_trim(text('CODE'))
+            if code and code not in users:
+                users[code] = js_trim(text('DESCRIPTION')) or code
+        return {'questionnaire': questionnaire, 'antibiotic': antibiotic, 'users': users}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -1899,6 +1939,263 @@ def recompute_runs(f):
     return Recompute(obs, tool_kept, ordered(tool_dropped), kept, ordered(dropped), old, new)
 
 
+# The site's test-record header (`TANZANIA` in `src/site.rs:107-114`), bytes 0 to 79: the
+# reviewer's initials at 77 to 79, the reviewed time a long date and time at 21, the analysis time
+# one at 15, the analyzer code at 56 to 60 and the tester's initials at 74 to 76. `end` is
+# exclusive.
+HEADER_SLOTS = {'tanzania': {'reviewer': (77, 80), 'reviewed_at': 21, 'analysis_at': 15, 'analyzer': (56, 61), 'tester': (74, 77)}}
+
+
+def run_iterations(rows):
+    """Every `tests` row as `status_by_obr` in `src/payload.rs` (:364-376) sees it: (test code,
+    index, datestamp, header). The code and index are `run_key`'s (`run_keys_of`), the datestamp
+    the `DATESTAMP` text with `Z` added (`as_utc` in `src/request.rs`) or None, and the header the
+    first 80 bytes of `TESTDATA_STATUS` (`test_header` in `src/records.rs`), empty when the column
+    is not text, None when it does not decode."""
+    tests = rows.get('tests') if isinstance(rows, dict) else None
+    out = []
+    for row in tests if isinstance(tests, list) else []:
+        if not isinstance(row, dict):
+            continue
+        (code, index), = run_keys_of({'tests': [row]})
+        stamp = row.get('DATESTAMP')
+        blob = row.get('TESTDATA_STATUS')
+        try:
+            header = base64.b64decode(blob)[:80] if isinstance(blob, str) else b''
+        except ValueError:
+            header = None
+        out.append((code, index, stamp + 'Z' if isinstance(stamp, str) else None, header))
+    return out
+
+
+def header_initials(header, slot):
+    """`initials_at` in `src/payload.rs:301-309`: the slot's bytes with NUL dropped, then trimmed.
+    Empty is none."""
+    return js_trim(''.join(chr(b) for b in header[slot[0]:slot[1]] if b != 0)) or None
+
+
+def header_time(header, at):
+    """`header_long_datetime` in `src/payload.rs:262-280`, printed as `local_iso` (:312-314): the
+    long date at `at` (day, month, year low byte, year high byte, a year 0 to 99 read as 1900 to
+    1999, JavaScript's rollover), a year 2000 to 2100 only, then minute and hour; an hour above
+    23, a minute above 59, or 00:00 is none. Returns `YYYY-MM-DDTHH:MM:00`, the year not padded,
+    or None."""
+    b = header[at:at + 4]
+    if len(b) != 4 or all(x in (0, 0x20) for x in b):
+        return None
+    year = b[2] + b[3] * 256
+    y, m0, d, _, _ = js_build(1900 + year if 0 <= year <= 99 else year, b[1] - 1, b[0], 0, 0)
+    if not 2000 <= y <= 2100 or len(header) < at + 6:
+        return None
+    minute, hour = header[at + 4], header[at + 5]
+    if hour > 23 or minute > 59 or (hour == 0 and minute == 0):
+        return None
+    return f'{y}-{m0 + 1:02d}-{d:02d}T{hour:02d}:{minute:02d}:00'
+
+
+def iteration_later(a, b):
+    """`is_later` in `src/payload.rs:338-343`: the later datestamp, none being earliest, then the
+    higher index."""
+    if a[2] != b[2]:
+        return (a[2] is not None, a[2] or '') > (b[2] is not None, b[2] or '')
+    return a[1] > b[1]
+
+
+def iteration_first(a, b):
+    """`is_first_run` in `src/payload.rs:346-355`: the lower index, then the earlier datestamp,
+    none being latest."""
+    if a[1] != b[1]:
+        return a[1] < b[1]
+    return a[2] is not None and (b[2] is None or a[2] < b[2])
+
+
+# The paths of a lab request that its order's runs give (`lab_requests` in `src/payload.rs`).
+ORDER_PATHS = ['.result_status', '.analysis_at', '.authorised_at', '.tested_by', '.authorised_by',
+               '.source_payload.request_facts.analyzer_code', '.source_payload.request_facts.rejection_code',
+               '.source_payload.request_facts.rejection_reason']
+
+
+def order_facts(f, links, kept, everything):
+    """Per order of the registration, the lab request fields its runs give, keyed by
+    `ORDER_PATHS`, as `status_by_obr` (`src/payload.rs:364-437`), `rejections` (:566-586) and
+    `lab_requests` (:709-711, :740-759) work them out, under `links`. `kept` is the kept
+    observation list, `everything` the full one (`observations.all`). Every run of the request is
+    an iteration, linked by its index with 100 taken off once more (A14), the winner the latest
+    linked run and the first the lowest. An order holding a coded rejection (RJREA, first per
+    order) is `X`; one with no kept observation `I`; else `F` with the winner's reviewed time when
+    its header holds reviewer initials, `R` when not. The analysis time is the first run's, the
+    analyzer code, tester and reviewer the winner's, the two people named by the users dictionary.
+    None when the site's header is not known, the dictionary cannot be read, or a header does not
+    decode."""
+    site = HEADER_SLOTS.get(f.run.get('site'))
+    users = (f.run.get('dictionary') or {}).get('users')
+    iterations = f.facts.iterations
+    if site is None or users is None or any(it[3] is None for it in iterations):
+        return None
+    winner, first = {}, {}
+    for it in iterations:
+        obr = links.obr(it[0], base_index(it[1]))
+        if obr is None:
+            continue
+        if obr not in winner or iteration_later(it, winner[obr]):
+            winner[obr] = it
+        if obr not in first or iteration_first(it, first[obr]):
+            first[obr] = it
+    counts = collections.Counter(links.obr(o['panelCode'], o['panelIndex']) for o in kept)
+    rejected = {}
+    for o in everything:
+        if o['paramCode'] != 'RJREA' or (js_trim(o['rawValue']) == '' and js_trim(o['valueStr']) == ''):
+            continue
+        obr = links.obr(o['panelCode'], o['panelIndex'])
+        if obr is not None and obr not in rejected:
+            # The reason is the trimmed text, or `String(n)` of a number, which `valueStr` holds.
+            rejected[obr] = (js_trim(o['rawValue']), js_trim(o['value']) if isinstance(o['value'], str) else o['valueStr'])
+    person = lambda initials: None if initials is None else users.get(js_trim(initials), initials)
+    out = {}
+    for obr in range(1, len(f.facts.orders) + 1):
+        w, h = winner.get(obr), first.get(obr)
+        at = lambda it, name: header_initials(it[3], site[name]) if it is not None else None
+        reviewer = at(w, 'reviewer')
+        if obr in rejected:
+            status, authorised = 'X', None
+        elif counts.get(obr, 0) == 0:
+            status, authorised = 'I', None
+        elif reviewer is not None:
+            status, authorised = 'F', header_time(w[3], site['reviewed_at'])
+        else:
+            status, authorised = 'R', None
+        code, reason = rejected.get(obr, ('', ''))
+        out[obr] = dict(zip(ORDER_PATHS, [
+            status,
+            header_time(h[3], site['analysis_at']) if h is not None else None,
+            authorised,
+            person(at(w, 'tester')),
+            person(reviewer),
+            at(w, 'analyzer') or MISSING,
+            code or MISSING,
+            reason or MISSING,
+        ]))
+    return out
+
+
+def sir(o):
+    """`sir` in `src/payload_results.rs:120-127`: the raw text trimmed and upper-cased, when S, I or R."""
+    s = js_trim(o['rawValue']).upper()
+    return s if s in ('S', 'I', 'R') else None
+
+
+def isolates_of(f, links, kept, named):
+    """`isolates` in `src/payload_results.rs:182-232`, without the fields of the request
+    (`patient_age_days`, `patient_sex`, `ward`): one per kept observation that is not
+    documentation, of parameter ORGS with a value text, linked to an order, by run index then slot,
+    numbered from 1. The code is the raw text trimmed, else the value text. The display is the
+    value text trimmed, else the organism's description, and the organism's type: both read from
+    `named`, the tool's own isolates by code, as the code book gives the same for a code. None when
+    an observation's documentation cannot be told, or a code the display or type is needed for is
+    not in `named`."""
+    orgs = []
+    for o in kept:
+        doc = is_documentation(o, f)
+        if doc is None:
+            return None
+        obr = links.obr(o['panelCode'], o['panelIndex'])
+        if not doc and o['paramCode'] == 'ORGS' and o['valueStr'] != '' and obr is not None:
+            orgs.append((o, obr))
+    orgs.sort(key=lambda t: (t[0]['panelIndex'], t[0]['orderIndex']))
+    out = []
+    for i, (o, obr) in enumerate(orgs, 1):
+        code = js_trim(o['rawValue']) or o['valueStr']
+        text = js_trim(o['value']) if isinstance(o['value'], str) else ''
+        if code not in named:
+            return None
+        display, kind_of = named[code]
+        out.append({
+            'isolate_index': i, 'obr_set_id': obr, 'source_test_code': o['panelCode'],
+            'organism_code': {'system_id': 'DEFAULT_ORG', 'concept_code': code, 'display_name': text or display, 'concept_class': 'organism', 'datatype': 'coded'},
+            'organism_type': kind_of, 'isolate_number': str(i), 'serotype': None,
+            'ward_type': None, 'origin': None, 'beta_lactamase': None, 'esbl': None, 'carbapenemase': None,
+            'mrsa_screen': None, 'inducible_clinda': None, 'custom_fields': None,
+            'raw_result': {'panel_index': o['panelIndex'], 'order_index': o['orderIndex']},
+        })
+    return out
+
+
+def nearest_isolate(panel_index, isolates):
+    """`nearest_isolate` in `src/payload_results.rs:158-173`: the isolate with growth (a type that
+    is not `none`) whose run is nearest, on a tie the lower run, the first on an equal pair."""
+    best = None
+    for iso in isolates:
+        if iso['organism_type'] == 'none':
+            continue
+        run, delta = iso['raw_result']['panel_index'], abs(iso['raw_result']['panel_index'] - panel_index)
+        if best is None or delta < best[2] or (delta == best[2] and run < best[0]):
+            best = (run, iso['isolate_index'], delta)
+    return None if best is None else best[1]
+
+
+def result_isolate(o, isolates, f):
+    """A lab result's `isolate_index` (`lab_results` in `src/payload_results.rs:291-297`): an ORGS
+    result's own isolate, an antibiotic's with S, I or R the nearest isolate, else none."""
+    if o['paramCode'] == 'ORGS':
+        return next((iso['isolate_index'] for iso in isolates if iso['raw_result']['panel_index'] == o['panelIndex'] and iso['raw_result']['order_index'] == o['orderIndex']), None)
+    if o['paramCode'] in f.run['dictionary']['antibiotic'] and sir(o) is not None:
+        return nearest_isolate(o['panelIndex'], isolates)
+    return None
+
+
+class OrderFacts:
+    """What each order's runs give under both rules: `tool` and `now` are `order_facts` per order,
+    `tool_isolates` and `isolates` the isolates without the request's fields. The tool's side equals
+    the tool's own payload. `moved` is every order whose kept runs or whose lab request fields
+    differ between the two."""
+
+    def __init__(self, tool, now, tool_isolates, isolates, moved):
+        self.tool, self.now, self.tool_isolates, self.isolates, self.moved = tool, now, tool_isolates, isolates, moved
+
+
+def without_request_fields(iso):
+    return {k: v for k, v in iso.items() if k not in ('.patient_age_days', '.patient_sex', '.ward')}
+
+
+def runs_orders(f, r):
+    """The `OrderFacts` of the request, or None when they cannot be worked out, or when the tool's
+    rule does not give the tool's own lab request fields and isolates (`tool_payload_holds`)."""
+    if 'orders' not in f.facts.cache:
+        f.facts.cache['orders'] = orders_of(f, r)
+    return f.facts.cache['orders']
+
+
+def orders_of(f, r):
+    pay = (f.tool_stages or {}).get('payload')
+    if not isinstance(pay, dict) or (f.run.get('dictionary') is None):
+        return None
+    flat = flatten(pay, '', {})
+    everything = f.tool_stages['observations']['all']
+    try:
+        tool = order_facts(f, r.old, r.tool_kept, everything)
+        now = order_facts(f, r.new, r.kept, everything)
+        named = {}
+        for iso in pay.get('isolates') or []:
+            c = iso['organism_code']
+            named.setdefault(c['concept_code'], (c['display_name'], iso['organism_type']))
+        tool_isolates = isolates_of(f, r.old, r.tool_kept, named)
+        isolates = isolates_of(f, r.new, r.kept, named)
+    except (TypeError, KeyError, AttributeError):
+        return None
+    if tool is None or now is None or tool_isolates is None or isolates is None:
+        return None
+    rows = findings(flat, '.lab_requests')
+    if [x.get('.obr_set_id') for x in rows] != list(tool):
+        return None
+    for x in rows:
+        if not all(same(x.get(p, MISSING), tool[x['.obr_set_id']][p]) for p in ORDER_PATHS):
+            return None
+    if not same_items([without_request_fields(x) for x in findings(flat, '.isolates')], [flatten(i, '', {}) for i in tool_isolates]):
+        return None
+    moved = set(r.moved) | {obr for obr in now if any(not same(now[obr][p], tool[obr][p]) for p in ORDER_PATHS)}
+    return OrderFacts(tool, now, tool_isolates, isolates, moved)
+
+
 def js_number_text(n):
     """`String(n)` for a run index: a whole number without a point."""
     return str(int(n)) if float(n).is_integer() else repr(float(n))
@@ -1957,10 +2254,10 @@ def runs_findings_hold(f, r):
 def is_documentation(o, f):
     """`is_documentation` in `src/payload.rs`: the panel is a form panel of the site, or the
     parameter a questionnaire item. None when the site or the dictionary is not known."""
-    panels, codes = DOC_PANELS.get(f.run.get('site')), f.run.get('questionnaire')
-    if panels is None or codes is None:
+    panels, dictionary = DOC_PANELS.get(f.run.get('site')), f.run.get('dictionary')
+    if panels is None or dictionary is None:
         return None
-    return o['panelCode'] in panels or o['paramCode'] in codes
+    return o['panelCode'] in panels or o['paramCode'] in dictionary['questionnaire']
 
 
 def result_skeleton(o, obr, number):
@@ -1981,130 +2278,276 @@ def result_of(x):
             x.get('.raw_result.disa_type_code'), x.get('.raw_result.raw_value', MISSING), value)
 
 
-def runs_results_hold(f, r):
-    """The lab requests and results of the payload. The two sides hold the same orders in the same
-    order. Each order whose kept runs differ (`Recompute.moved`) may change its `result_status`:
-    `X` stays `X`, and otherwise it is `I` exactly when no kept observation links to it, else `F`
-    or `R`. Every other order keeps its status. The results of the other orders are the tool's,
-    in order. The results of the orders that moved are, as a multiset, one for each kept
-    observation of the recompute that links to such an order and is not documentation, with its
-    test code, order, number in its run, parameter code, type byte, raw text and value text."""
-    treq, preq = findings(f.tool, '.lab_requests'), findings(f.plugin, '.lab_requests')
-    if len(treq) != len(preq):
+def request_isolates(isolates, flat):
+    """The isolates of `isolates_of` with the request's fields of one side's payload: the first lab
+    request's sex and ward (`isolates` in `src/payload_results.rs:192-194`). Its age is left to
+    the rules of the date of birth, and must only be one value on every isolate."""
+    sex = flat.get('.lab_requests[0].sex')
+    ward = flat.get('.lab_requests[0].source_payload.ward')
+    return [flatten(dict(iso, patient_sex=sex, ward=ward), '', {}) for iso in isolates]
+
+
+def runs_results_hold(f, r, o):
+    """The lab requests, results, isolates and susceptibility tests of the payload.
+
+    The two sides hold the same orders in the same order, and every lab request's fields that its
+    order's runs give (`ORDER_PATHS`) are exactly the plugin's rule's (`order_facts`), whether or
+    not they differ from the tool's. The results of an order that did not move (`OrderFacts.moved`)
+    are the tool's, in order, but for `isolate_index`. Every result is, one for one, a kept
+    observation of the recompute that links to an order and is not documentation: its test code,
+    order, number in its run, parameter code, type byte, raw text and value text, and the isolate
+    `result_isolate` gives it. The isolates are the plugin's rule's (`isolates_of`), with the
+    request's sex and ward and one age on all. The susceptibility tests are the tool's, in order,
+    each with the isolate nearest its run among the plugin's isolates, as the tool's has among its
+    own: a test a moved run brings is not worked out here."""
+    preq, treq = findings(f.plugin, '.lab_requests'), findings(f.tool, '.lab_requests')
+    if [x.get('.obr_set_id') for x in preq] != list(o.now) or [x.get('.obr_set_id') for x in treq] != list(o.now):
         return False
-    for t, p in zip(treq, preq):
-        obr = p.get('.obr_set_id')
-        if not same(t.get('.obr_set_id', MISSING), obr):
-            return False
-        was, now = t.get('.result_status', MISSING), p.get('.result_status', MISSING)
-        if obr not in r.moved:
-            if not same(was, now):
-                return False
-        elif was == 'X' or now == 'X':
-            if was != now:
-                return False
-        elif now != 'I' if r.counts.get(obr, 0) == 0 else now not in ('F', 'R'):
+    for p in preq:
+        if not all(same(p.get(path, MISSING), o.now[p['.obr_set_id']][path]) for path in ORDER_PATHS):
             return False
     tres, pres = findings(f.tool, '.lab_results'), findings(f.plugin, '.lab_results')
-    still = lambda items: [x for x in items if x.get('.obr_set_id') not in r.moved]
+    still = lambda items: [{k: v for k, v in x.items() if k != '.isolate_index'} for x in items if x.get('.obr_set_id') not in o.moved]
     if not same_items(still(tres), still(pres)):
         return False
     linked = []
-    for o in r.kept:
-        obr = r.new.obr(o['panelCode'], o['panelIndex'])
-        doc = is_documentation(o, f)
+    for ob in r.kept:
+        obr = r.new.obr(ob['panelCode'], ob['panelIndex'])
+        doc = is_documentation(ob, f)
         if doc is None:
             return False
         if obr is not None and not doc:
-            linked.append((o, obr))
-    want = []
-    for o, obr in linked:
-        if obr in r.moved:
-            number = 1 + sum(1 for x, _ in linked if x['panelCode'] == o['panelCode'] and x['panelIndex'] == o['panelIndex'] and x['orderIndex'] < o['orderIndex'])
-            want.append(result_skeleton(o, obr, number))
+            linked.append((ob, obr))
     # A result's test code, order and number in its run name one kept observation, so each is
     # matched by those six fields. A result a limit censored holds the limit, not the value text.
-    want = {t[:6]: t[6] for t in want}
-    got = [result_of(x) for x in pres if x.get('.obr_set_id') in r.moved]
-    if len(got) != len(want) or len({t[:6] for t in got}) != len(got):
+    want = {}
+    for ob, obr in linked:
+        number = 1 + sum(1 for x, _ in linked if x['panelCode'] == ob['panelCode'] and x['panelIndex'] == ob['panelIndex'] and x['orderIndex'] < ob['orderIndex'])
+        t = result_skeleton(ob, obr, number)
+        want[t[:6]] = (t[6], result_isolate(ob, o.isolates, f))
+    got = [(result_of(x), x.get('.isolate_index', MISSING)) for x in pres]
+    if len(got) != len(want) or len({t[:6] for t, _ in got}) != len(got):
         return False
-    return all(t[:6] in want and (t[6] == want[t[:6]] or t[6] == 'censored') for t in got)
+    for t, iso in got:
+        value, isolate = want.get(t[:6], (MISSING, MISSING))
+        if not (t[6] == value or (t[6] == 'censored' and value is not MISSING)) or not same(iso, isolate):
+            return False
+    plugin_isolates = findings(f.plugin, '.isolates')
+    if not same_items([without_request_fields(x) for x in plugin_isolates], [without_request_fields(x) for x in request_isolates(o.isolates, f.plugin)]):
+        return False
+    if not same_items([{k: v for k, v in x.items() if k in ('.patient_sex', '.ward')} for x in plugin_isolates],
+                      [{k: v for k, v in x.items() if k in ('.patient_sex', '.ward')} for x in request_isolates(o.isolates, f.plugin)]):
+        return False
+    if len({json.dumps(x.get('.patient_age_days', MISSING), default=str) for x in plugin_isolates}) > 1:
+        return False
+    ttests, ptests = findings(f.tool, '.susceptibility_tests'), findings(f.plugin, '.susceptibility_tests')
+    if not same_items([{k: v for k, v in x.items() if k != '.isolate_index'} for x in ttests], [{k: v for k, v in x.items() if k != '.isolate_index'} for x in ptests]):
+        return False
+    for t, p in zip(ttests, ptests):
+        run = p.get('.raw_result.panel_index')
+        if not same(t.get('.isolate_index'), nearest_isolate(run, o.tool_isolates)) or not same(p.get('.isolate_index'), nearest_isolate(run, o.isolates)):
+            return False
+    return True
 
 
-def fhir_value_holds(o, lr):
+def fhir_value_holds(ob, lr):
     """An Observation holds its lab result's value as `observation` in `src/fhir.rs` writes it."""
     if lr.get('numeric_value') is not None:
-        return same((o.get('valueQuantity') or {}).get('value', MISSING), lr['numeric_value'])
+        return same((ob.get('valueQuantity') or {}).get('value', MISSING), lr['numeric_value'])
     coded = lr.get('coded_value')
     if isinstance(coded, str) and js_trim(coded):
-        coding = (o.get('valueCodeableConcept') or {}).get('coding') or [{}]
+        coding = (ob.get('valueCodeableConcept') or {}).get('coding') or [{}]
         return coding[0].get('code') == js_trim(coded)
     text = next((js_trim(v) for v in (lr.get('result_value'), lr.get('text_value')) if isinstance(v, str) and js_trim(v)), None)
-    return o.get('valueString', None) == text
+    return ob.get('valueString', None) == text
 
 
-def runs_fhir_holds(f, r):
-    """The FHIR resources. Each side is its head (Patient, Specimen, Organizations, and one
-    ServiceRequest and DiagnosticReport per lab request), one Observation per lab result of its own
-    payload, and a tail (isolates, susceptibility tests, documentation). The tails are equal, but
-    for `effectiveDateTime`, which on every Observation of the plugin is that of its first report.
-    Each Observation of a result of an order that did not move is the tool's, in order, but for its
-    `id` and `effectiveDateTime`. Each of an order that moved names its order, its number in its
-    run and its parameter code, and holds its result's value. Each Observation's `id` is its place
-    in the plugin's list. Each report's `status` is the tool's, or for an order that moved the one
-    its lab request's `result_status` gives, and its `result` lists its own Observations, in order,
-    then the tool's isolates of it. Nothing else is checked here: the head's other fields stay in
-    place, so each is left to the rule of its own fault."""
+EXT = 'urn:openldr:ext:'
+# The extensions of a ServiceRequest, in the order `request_extensions` in `src/fhir.rs:293-339`
+# writes them; the request attributes come last. Those an order's runs give are marked.
+SR_EXTENSIONS = [('analysis-time', True), ('registered-by', False), ('tested-by', True), ('request-type', False),
+                 ('age-at-request', False), ('analyzer', True), ('rejection', True)]
+# The mark of an estimated date of birth as the extension list holds it (`birth-date-estimated`).
+MARK_EXTENSION = {
+    'url': 'urn:openldr:ext:request-attribute',
+    'extension': [{'url': 'code', 'valueCoding': {'system': 'urn:openldr:cs:request-attribute', 'code': MARK_FAULT}}, {'url': 'value', 'valueBoolean': True}],
+}
+
+
+def fhir_text(v):
+    """`fhir_text` in `src/text.rs`: trimmed text, none when empty or not text."""
+    return js_trim(v) or None if isinstance(v, str) else None
+
+
+def header_fhir_time(v, tz):
+    """`fhir_datetime` in `src/text.rs:172-219` of a time `header_time` writes: a local wall clock
+    of a real date, so it gains the site's offset."""
+    t = fhir_text(v)
+    return None if t is None or tz is None else t + tz
+
+
+def order_extensions(lr, tz):
+    """The ServiceRequest extensions a lab request's run fields give (`request_extensions` in
+    `src/fhir.rs:298-336`), by name: the analysis time, the tester, the analyzer code and the
+    rejection's code and reason."""
+    facts = ((lr.get('source_payload') or {}).get('request_facts') or {})
+    out = {}
+    analysis = header_fhir_time(lr.get('analysis_at'), tz)
+    if analysis is not None:
+        out['analysis-time'] = {'url': EXT + 'analysis-time', 'valueDateTime': analysis}
+    if fhir_text(lr.get('tested_by')) is not None:
+        out['tested-by'] = {'url': EXT + 'tested-by', 'valueString': fhir_text(lr.get('tested_by'))}
+    if fhir_text(facts.get('analyzer_code')) is not None:
+        out['analyzer'] = {'url': EXT + 'analyzer', 'valueCode': fhir_text(facts.get('analyzer_code'))}
+    rejection = []
+    if fhir_text(facts.get('rejection_code')) is not None:
+        rejection.append({'url': 'code', 'valueCode': fhir_text(facts.get('rejection_code'))})
+    if fhir_text(facts.get('rejection_reason')) is not None:
+        rejection.append({'url': 'reason', 'valueString': fhir_text(facts.get('rejection_reason'))})
+    if rejection:
+        out['rejection'] = {'url': EXT + 'rejection', 'extension': rejection}
+    return out
+
+
+def expected_extensions(tool, lr, tz):
+    """A ServiceRequest's extension list: the tool's, with the extensions an order's runs give
+    replaced, in their places, by those the plugin's own lab request gives."""
+    mine = order_extensions(lr, tz)
+    names = {EXT + n: n for n, _ in SR_EXTENSIONS}
+    out = []
+    for name, from_runs in SR_EXTENSIONS:
+        if from_runs:
+            out += [mine[name]] if name in mine else []
+        else:
+            out += [e for e in tool if isinstance(e, dict) and e.get('url') == EXT + name]
+    return out + [e for e in tool if not (isinstance(e, dict) and e.get('url') in names)]
+
+
+def service_request_holds(t, p, lr, f):
+    """A ServiceRequest whose order's run fields are the plugin's own lab request's: `revoked` for a
+    rejected order, else `completed` (`to_request_status` in `src/fhir.rs:195-201`), and its
+    extension list `expected_extensions`, with the estimated date of birth's mark added last where
+    that fault's gate holds. Its other fields stay in place, so each is left to the rule of its own
+    fault."""
+    status = 'revoked' if js_trim(lr.get('result_status') or '').upper() == 'X' else 'completed'
+    want = expected_extensions(t.get('extension') or [], lr, f.tz)
+    got = p.get('extension') or []
+    if not (same_json(got, want) or (f.facts.estimated_dob is not None and same_json(got, want + [MARK_EXTENSION]))):
+        return False
+    return p.get('status') == status
+
+
+def isolate_resource(iso, report, root, tests):
+    """`isolate` in `src/fhir.rs:519-531` of one isolate of the plugin's payload, with `hasMember`
+    the susceptibility tests that name it (:666-677). The subject, specimen and time are the
+    report's, as every Observation here shares them."""
+    coding = [{'system': 'http://loinc.org', 'code': '634-6', 'display': 'Bacteria identified'}]
+    if fhir_text(iso.get('source_test_code')) is not None:
+        coding.append({'system': 'urn:openldr:default_test', 'code': fhir_text(iso.get('source_test_code'))})
+    c = iso.get('organism_code') if isinstance(iso.get('organism_code'), dict) else None
+    if c is not None and fhir_text(c.get('concept_code')) is not None:
+        system = fhir_text(c.get('system_id'))
+        code = {k: v for k, v in (('system', None if system is None else 'urn:openldr:' + system.lower()), ('code', fhir_text(c.get('concept_code'))), ('display', fhir_text(c.get('display_name')))) if v is not None}
+        value = {'coding': [code], **({'text': code['display']} if 'display' in code else {})}
+    else:
+        value = {'coding': [{'system': 'http://terminology.hl7.org/CodeSystem/data-absent-reason', 'code': 'unknown'}], 'text': 'unknown'}
+    out = {'resourceType': 'Observation', 'id': f'{root}-iso-{js_number_text(iso["isolate_index"])}', 'status': 'final',
+           'code': {'coding': coding, 'text': 'Bacteria identified'}}
+    if report.get('subject') is not None:
+        out['subject'] = report['subject']
+    out['basedOn'] = [{'reference': f'ServiceRequest/{root}-obr{js_number_text(iso["obr_set_id"])}'}]
+    for k, v in (('specimen', (report.get('specimen') or [None])[0]), ('effectiveDateTime', report.get('effectiveDateTime'))):
+        if v is not None:
+            out[k] = v
+    out['valueCodeableConcept'] = value
+    members = [{'reference': f'Observation/{a["id"]}'} for a, s in tests if same(s.get('isolate_index'), iso['isolate_index'])]
+    if members:
+        out['hasMember'] = members
+    return out
+
+
+def runs_fhir_holds(f, o):
+    """The FHIR resources, against each side's own payload. Each side is its head (Patient,
+    Specimen, Organizations, and one ServiceRequest and DiagnosticReport per lab request), one
+    Observation per lab result, one per isolate, one per susceptibility test, then documentation.
+
+    The documentation and the susceptibility tests are the tool's, but for `effectiveDateTime`,
+    which on every Observation of the plugin is that of its first report. Each Observation of a
+    result of an order that did not move is the tool's, in order, but for its `id`. Each of an
+    order that moved names its order, its number in its run and its parameter code, and holds its
+    result's value. Each `id` is its place in the list. Each isolate is `isolate_resource` of the
+    plugin's own isolate. Each ServiceRequest passes `service_request_holds`. Each report's
+    `status` is the one its lab request's `result_status` gives (`to_report_status`), its `issued`
+    the authorised time and its `resultsInterpreter` the authoriser, and its `result` lists its own
+    result Observations, in order, then its own isolates. A report's other fields stay in place,
+    so each is left to the rule of its own fault."""
     tool_stages, own = f.tool_stages or {}, f.own_stages or {}
     tf, pf, tp, pp = tool_stages.get('fhir'), own.get('fhir'), tool_stages.get('payload'), own.get('payload')
     try:
         TR, PR = tf['resources'], pf['resources']
         tl, pl, plr = tp['lab_results'], pp['lab_results'], pp['lab_requests']
+        t_iso, p_iso = tp.get('isolates') or [], pp.get('isolates') or []
+        t_ast, p_ast = tp.get('susceptibility_tests') or [], pp.get('susceptibility_tests') or []
         head = lambda rs: next((i for i, x in enumerate(rs) if x.get('resourceType') not in ('Patient', 'Specimen', 'Organization', 'ServiceRequest', 'DiagnosticReport')), len(rs))
         h = head(TR)
-        if head(PR) != h or len(TR) < h + len(tl) or len(PR) < h + len(pl):
+        if head(PR) != h or len(TR) < h + len(tl) + len(t_iso) + len(t_ast) or len(PR) < h + len(pl) + len(p_iso) + len(p_ast):
             return False
-        t_obs, p_obs = TR[h:h + len(tl)], PR[h:h + len(pl)]
+        p_obs, t_obs = PR[h:h + len(pl)], TR[h:h + len(tl)]
+        p_isos = PR[h + len(pl):h + len(pl) + len(p_iso)]
+        t_asts, p_asts = TR[h + len(tl) + len(t_iso):h + len(tl) + len(t_iso) + len(t_ast)], PR[h + len(pl) + len(p_iso):h + len(pl) + len(p_iso) + len(p_ast)]
+        t_docs, p_docs = TR[h + len(tl) + len(t_iso) + len(t_ast):], PR[h + len(pl) + len(p_iso) + len(p_ast):]
         reports = [x for x in PR[:h] if x.get('resourceType') == 'DiagnosticReport']
         if not reports:
-            return not p_obs
+            return not PR[h:] and not TR[h:]
         root = re.fullmatch(r'(.*)-obr\d+', reports[0]['id'])[1]
         effective = reports[0].get('effectiveDateTime', MISSING)
         bare = lambda x: {k: v for k, v in x.items() if k not in ('id', 'effectiveDateTime')}
         timeless = lambda x: {k: v for k, v in x.items() if k != 'effectiveDateTime'}
-        if not same_json([timeless(x) for x in TR[h + len(tl):]], [timeless(x) for x in PR[h + len(pl):]]):
+        if not same_json([timeless(x) for x in t_asts + t_docs], [timeless(x) for x in p_asts + p_docs]):
             return False
         if any(x.get('effectiveDateTime', MISSING) != effective for x in PR[h:] if x.get('resourceType') == 'Observation' and 'effectiveDateTime' in x):
             return False
-        still_t = [bare(o) for o, lr in zip(t_obs, tl) if lr.get('obr_set_id') not in r.moved]
-        still_p = [bare(o) for o, lr in zip(p_obs, pl) if lr.get('obr_set_id') not in r.moved]
+        still_t = [bare(x) for x, lr in zip(t_obs, tl) if lr.get('obr_set_id') not in o.moved]
+        still_p = [bare(x) for x, lr in zip(p_obs, pl) if lr.get('obr_set_id') not in o.moved]
         if not same_json(still_t, still_p):
             return False
-        for i, (o, lr) in enumerate(zip(p_obs, pl), 1):
-            if o.get('resourceType') != 'Observation' or o.get('id') != f'{root}-obs-{i}':
+        for i, (x, lr) in enumerate(zip(p_obs, pl), 1):
+            if x.get('resourceType') != 'Observation' or x.get('id') != f'{root}-obs-{i}':
                 return False
-            if lr.get('obr_set_id') in r.moved:
-                code = ((o.get('code') or {}).get('coding') or [{}])[0].get('code')
-                if o.get('basedOn') != [{'reference': f'ServiceRequest/{root}-obr{lr["obr_set_id"]}'}] or code != (lr.get('observation_code') or {}).get('concept_code'):
+            if lr.get('obr_set_id') in o.moved:
+                code = ((x.get('code') or {}).get('coding') or [{}])[0].get('code')
+                if x.get('basedOn') != [{'reference': f'ServiceRequest/{root}-obr{lr["obr_set_id"]}'}] or code != (lr.get('observation_code') or {}).get('concept_code'):
                     return False
-                if o.get('identifier') != [{'system': 'urn:openldr:obx-set-id', 'value': js_number_text(lr['obx_set_id'])}] or not fhir_value_holds(o, lr):
+                if x.get('identifier') != [{'system': 'urn:openldr:obx-set-id', 'value': js_number_text(lr['obx_set_id'])}] or not fhir_value_holds(x, lr):
                     return False
-        t_ids = {o.get('id') for o in t_obs}
+        tests = list(zip(p_asts, p_ast))
+        for x, iso in zip(p_isos, p_iso):
+            if not same_json(x, isolate_resource(iso, reports[0], root, tests)):
+                return False
         for t, p in zip(TR[:h], PR[:h]):
             if t.get('resourceType') != p.get('resourceType') or t.get('id') != p.get('id'):
                 return False
-            if p.get('resourceType') != 'DiagnosticReport':
+            kind_of = p.get('resourceType')
+            if kind_of not in ('ServiceRequest', 'DiagnosticReport'):
                 continue
             obr = int(re.fullmatch(r'.*-obr(\d+)', p['id'])[1])
             lab = next((x for x in plr if x.get('obr_set_id') == obr), None)
             if lab is None:
                 return False
-            status = REPORT_STATUS.get(js_trim(lab.get('result_status') or '').upper(), 'unknown') if obr in r.moved else t.get('status')
-            if p.get('status') != status:
+            if kind_of == 'ServiceRequest':
+                if not service_request_holds(t, p, lab, f):
+                    return False
+                continue
+            if p.get('status') != REPORT_STATUS.get(js_trim(lab.get('result_status') or '').upper(), 'unknown'):
                 return False
-            mine = [{'reference': f'Observation/{o["id"]}'} for o in p_obs if o.get('basedOn') == [{'reference': f'ServiceRequest/{p["id"]}'}]]
-            isolates = [x for x in t.get('result', []) if x.get('reference', '')[len('Observation/'):] not in t_ids]
-            if p.get('result', []) != mine + isolates:
+            if p.get('issued', None) != header_fhir_time(lab.get('authorised_at'), f.tz):
+                return False
+            by = fhir_text(lab.get('authorised_by'))
+            if p.get('resultsInterpreter', None) != (None if by is None else [{'display': by}]):
+                return False
+            mine = [{'reference': f'Observation/{x["id"]}'} for x in p_obs if x.get('basedOn') == [{'reference': f'ServiceRequest/{p["id"]}'}]]
+            mine += [{'reference': f'Observation/{x["id"]}'} for x, iso in zip(p_isos, p_iso) if iso.get('obr_set_id') == obr]
+            if p.get('result', []) != mine:
                 return False
     except (TypeError, KeyError, AttributeError, IndexError, ValueError):
         return False
@@ -2116,6 +2559,7 @@ def runs_stage_holds(f):
     if 'holds:' + f.stage in f.facts.cache:
         return f.facts.cache['holds:' + f.stage]
     r = runs_recompute(f)
+    o = runs_orders(f, r) if r is not None and f.stage in ('payload', 'fhir') else None
     if r is None:
         holds = False
     elif f.stage == 'observations':
@@ -2123,17 +2567,24 @@ def runs_stage_holds(f):
     elif f.stage == 'audit':
         holds = runs_findings_hold(f, r)
     elif f.stage == 'payload':
-        holds = runs_findings_hold(f, r) and runs_results_hold(f, r)
+        holds = o is not None and runs_findings_hold(f, r) and runs_results_hold(f, r, o)
     elif f.stage == 'fhir':
         # FHIR is checked against the plugin's own payload, so that payload must hold too.
         pay = lambda stages: flatten((stages or {}).get('payload'), '', {}) if isinstance((stages or {}).get('payload'), dict) else {}
         probe = Field('payload', '', pay(f.tool_stages), pay(f.own_stages), f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
                       f.tool_stages, f.own_stages)
-        holds = runs_fhir_holds(f, r) and runs_stage_holds(probe)
+        holds = o is not None and runs_fhir_holds(f, o) and runs_stage_holds(probe)
     else:
         holds = False
     f.facts.cache['holds:' + f.stage] = holds
     return holds
+
+
+def runs_vouch(f):
+    """True when the request is in the `runs-per-order` gate and every check of the stage holds:
+    then the fields an order's runs give are worked out, and the rule of another fault that reads
+    the same list or object leaves them out."""
+    return f.facts.runs_gate and f.stage in ('payload', 'fhir') and f.tool_stages is not None and runs_stage_holds(f)
 
 
 def leaves_hold(flat, prefix, value):
@@ -2146,20 +2597,23 @@ def leaves_hold(flat, prefix, value):
 RUNS_PARTS = {
     'observations': ('.kept', '.superseded'),
     'audit': ('.anomalies', '.max_severity', '.scanned_observations'),
-    'payload': ('.data_quality', '.lab_requests[', '.lab_results'),
+    'payload': ('.data_quality', '.lab_requests[', '.lab_results', '.isolates', '.susceptibility_tests['),
     'fhir': ('.resources',),
 }
+# The lab request fields an order's runs give, as generic paths.
+ORDER_GENERIC = {'.lab_requests[]' + p for p in ORDER_PATHS}
 
 
 def runs_per_order(f):
     """A test code holds runs in two or more order numbers and is ordered (`Facts.runs_gate`). The
     field is in the part of its stage this fault moves, and every check of the stage holds
-    (`runs_stage_holds`). In the payload a lab request may differ only at `result_status`; in FHIR
-    a field of a Patient, Specimen, Organization or ServiceRequest is not this fault's, nor any
-    field of a report but its `status` and `result`."""
+    (`runs_stage_holds`). In the payload a lab request may differ only at a field its runs give
+    (`ORDER_PATHS`) and a susceptibility test only at its isolate; in FHIR see `fhir_field_moves`."""
     if not f.facts.runs_gate or not f.path.startswith(RUNS_PARTS.get(f.stage, ())):
         return False
-    if f.stage == 'payload' and f.path.startswith('.lab_requests[') and not f.generic == '.lab_requests[].result_status':
+    if f.stage == 'payload' and f.path.startswith('.lab_requests[') and f.generic not in ORDER_GENERIC:
+        return False
+    if f.stage == 'payload' and f.path.startswith('.susceptibility_tests[') and f.generic != '.susceptibility_tests[].isolate_index':
         return False
     if f.stage == 'fhir' and not fhir_field_moves(f):
         return False
@@ -2172,19 +2626,27 @@ def runs_per_order(f):
 
 
 def fhir_field_moves(f):
-    """The FHIR field is the list's length, a report's `status` or `result`, or in a resource after
-    the reports: an Observation of a result, or one the tail moved down or up."""
+    """The FHIR field is the list's length; a report's `status`, `issued`, `resultsInterpreter` or
+    `result`; a ServiceRequest's `status`, or its `extension` where the extensions its order's
+    runs give differ between the two sides; or in a resource after the reports: an Observation of
+    a result or an isolate, or one the tail moved down or up."""
     m = re.match(r'\.resources\[(\d+)\](.*)', f.path)
     if m is None:
         return f.path == '.resources[#len]'
     i, rest = int(m[1]), m[2]
-    kinds = set()
+    found = []
     for stages in (f.tool_stages or {}, f.own_stages or {}):
         resources = (stages.get('fhir') or {}).get('resources') if isinstance(stages.get('fhir'), dict) else None
-        if isinstance(resources, list) and i < len(resources) and isinstance(resources[i], dict):
-            kinds.add(resources[i].get('resourceType'))
+        found.append(resources[i] if isinstance(resources, list) and i < len(resources) and isinstance(resources[i], dict) else {})
+    kinds = {x.get('resourceType') for x in found if x}
     if kinds <= {'DiagnosticReport'}:
-        return rest == '.status' or rest.startswith('.result[')
+        return rest in ('.status', '.issued') or rest.startswith(('.result[', '.resultsInterpreter['))
+    if kinds == {'ServiceRequest'}:
+        if rest == '.status':
+            return True
+        runs_urls = {EXT + n for n, from_runs in SR_EXTENSIONS if from_runs}
+        given = lambda x: [e for e in x.get('extension') or [] if isinstance(e, dict) and e.get('url') in runs_urls]
+        return rest.startswith('.extension[') and not same_json(given(found[0]), given(found[1]))
     return not kinds & {'Patient', 'Specimen', 'Organization', 'ServiceRequest', 'DiagnosticReport'}
 
 
@@ -2705,7 +3167,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 age_missing += 1
                 missing = True
         if check_mark:
-            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'),
+                          stages_of(other).get('payload'), None, stages_of(line), stages_of(other))
             if estimated_mark_wrong(probe):
                 mark_missing += 1
                 missing = True
@@ -2851,8 +3314,8 @@ def main():
     regs = registration_facts(d + '/raw.ndjson')
     run = run_clock(d + '/run.json')
     if any(e['fault'] == RUNS_FAULT for e in allowed):
-        run['questionnaire'] = questionnaire_codes(d + '/dict.json')
-        if run['questionnaire'] is None:
+        run['dictionary'] = dictionary_facts(d + '/dict.json')
+        if run['dictionary'] is None:
             print(f'the --allowed file names {RUNS_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
             return 2
 
