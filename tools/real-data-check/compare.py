@@ -4285,9 +4285,8 @@ def pairs_text_line(o):
     return isinstance(o.value, str) and o.code() in (5, 6)
 
 
-def pairs_loose(source, v1, aside=False):
-    """`loose_multi_candidate`: (status, reason). With `aside`, the string comparison reads each
-    source text with its format marks set aside (`without_format_marks`); nothing else does."""
+def pairs_loose(source, v1):
+    """`loose_multi_candidate`: (status, reason)."""
     source = [c for c in source if not pairs_empty(c)]
     v1 = [c for c in v1 if not pairs_empty(c)]
     if not source or not v1:
@@ -4305,11 +4304,34 @@ def pairs_loose(source, v1, aside=False):
                 return 'match', f'DISA {js_string(d_num)} satisfies v1 bound {v_bound[0]}{js_string(v_bound[1])}'
             if v_num is not None and d_bound is not None and PAIRS_OPS[d_bound[0]](v_num, d_bound[1]):
                 return 'match', f'v1 {js_string(v_num)} satisfies DISA bound {d_bound[0]}{js_string(d_bound[1])}'
-            r = pairs_ci_loose(pairs_normal(without_format_marks(d) if aside and isinstance(d, str) else d), pairs_normal(v))
+            r = pairs_ci_loose(pairs_normal(d), pairs_normal(v))
             if r[0] == 'match':
                 return r
             last = r
     return last
+
+
+def pairs_aside_match(source, v1):
+    """`marks_aside_match` in `src/check_results.rs`: each non-empty source candidate with its
+    format marks set aside against each non-empty v1 candidate, by `string_ci_loose` only; the
+    first match, with its reason, or None."""
+    v1 = [c for c in v1 if not pairs_empty(c)]
+    for d in (c for c in source if not pairs_empty(c)):
+        d = without_format_marks(d) if isinstance(d, str) else d
+        for v in v1:
+            status, how = pairs_ci_loose(pairs_normal(d), pairs_normal(v))
+            if status == 'match':
+                return 'match', f'{how} once format marks are set aside' if how else 'equal once format marks are set aside'
+    return None
+
+
+def pairs_field(name, d, sc, vc):
+    """`compare_field` in `src/check_results.rs`: the stored text first, as the tool; in a text
+    line's `result` or `text_value`, where that is no match, the marks set aside."""
+    r = pairs_loose(sc, vc)
+    if r[0] == 'match' or name not in MARKS_FIELDS or not pairs_text_line(d):
+        return r
+    return pairs_aside_match(sc, vc) or r
 
 
 def pairs_si(r):
@@ -4366,8 +4388,9 @@ def pairs_text_v1(r):
     return [r.rpt]
 
 
-# The fields of `RESULT_FIELDS` whose `marks_aside` is set: in a text line they compare the
-# source's text with its format marks set aside (`sets_marks_aside` in `src/check_results.rs`).
+# The fields of `RESULT_FIELDS` whose `marks_aside` is set: in a text line, where the stored text
+# does not match, they try again with the source's format marks set aside (`compare_field` in
+# `src/check_results.rs`).
 MARKS_FIELDS = ('result', 'text_value')
 
 # `RESULT_FIELDS` in `src/check_results.rs`: (field, skip when both are empty, source, v1).
@@ -4444,12 +4467,12 @@ def pairs_source_cmp(x, y):
 
 
 def pairs_align(source, v1):
-    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches (`result_matches`,
-    the marks of a text line set aside), else the first unused one; unused v1 rows follow."""
+    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches on the
+    stored text (`result_matches`), else the first unused one; unused v1 rows follow."""
     used = [False] * len(v1)
     out = []
     for d in source:
-        best = next((i for i in range(len(v1)) if not used[i] and pairs_loose(pairs_result_source(d), pairs_result_v1(v1[i]), pairs_text_line(d))[0] == 'match'), None)
+        best = next((i for i in range(len(v1)) if not used[i] and pairs_loose(pairs_result_source(d), pairs_result_v1(v1[i]))[0] == 'match'), None)
         if best is None:
             best = next((i for i in range(len(v1)) if not used[i]), None)
         if best is None:
@@ -4500,7 +4523,7 @@ def pairs_row(panel, param, i, d, v, earlier, panels, source_bucket):
             if (s_empty and v_empty) or (s_empty and d is not None and v is not None):
                 continue
         if d is not None and v is not None:
-            status, reason = pairs_loose(sc, vc, name in MARKS_FIELDS and pairs_text_line(d))
+            status, reason = pairs_field(name, d, sc, vc)
         elif d is None:
             reason = PAIRS_V1_SYNTHESISED if synthesised else PAIRS_OVERFLOW if overflow else None
             status = 'match' if reason else 'only_v1'
@@ -4694,7 +4717,10 @@ def pairs_wrong(f):
         return True
     if f.rs_stage != 'check_alone':
         return False
-    rebuilt = pairs_rebuilt(f)
+    # Where a bucket holds a marked text line (`format-marks`), the plugin's check moves there too:
+    # the rebuild of both, worked out by the same port, is the one to hold.
+    marks = marks_worked_out(f)
+    rebuilt = marks_check_rebuilt(f) if marks is not None and marks[1] else pairs_rebuilt(f)
     if rebuilt is None:
         return True
     return any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
@@ -4737,13 +4763,16 @@ def pairs_forgive(f):
 #   those slots with that value (`marks_wanted`). The tool's side is rebuilt with the finding and
 #   the worst severity (`marks_rebuilt`); a field it moves must hold the rebuilt value, or be a
 #   change the rule of another fault allows on it (`marks_leaf_holds`).
-# - the check, in a text line, compares the `result` and `text_value` fields with the source's
-#   marks set aside, and the pairing reads `result` (`sets_marks_aside` in `src/check_results.rs`).
-#   The port of the check's result level above follows it (`pairs_loose`, `pairs_text_line`). In
-#   both check blocks, a bucket holding a kept text line with a mark in a value it compares
-#   (`marks_worked_out`) is worked out again with the port, and the tool's check rebuilt with it
-#   (`marks_check_rebuilt`): a row of such a bucket, the summary or `passed` may move only to the
-#   rebuilt value. The kept rows are those of `pairs-latest-runs`.
+# - the check, in a text line, compares the `result` and `text_value` fields on the stored text
+#   first, as the tool does, and where that is no match tries again with the source's marks set
+#   aside (`compare_field` in `src/check_results.rs`). The pairing reads the stored text, so it is
+#   the tool's. The port of the check's result level above follows it (`pairs_field`,
+#   `pairs_aside_match`). In both check blocks, a bucket holding a kept text line with a mark in a
+#   value it compares (`marks_worked_out`) is worked out again with the port, and the tool's check
+#   rebuilt with it (`marks_check_rebuilt`). Only these may move, each to the rebuilt value: the
+#   status and reason of the `result` and `text_value` fields of a marked line, that line's row
+#   status, the summary and `passed`. The v1 column, the printed values and every other row are the
+#   tool's. The kept rows are those of `pairs-latest-runs`.
 
 MARKS_FAULT = 'format-marks'
 MARKS_CLASS = 'result_text_format_marks'
@@ -4880,11 +4909,21 @@ def marks_leaf_holds(f, rebuilt, p):
 MARKS_CACHE = {}
 
 
+def marks_line_key(disa):
+    """A kept row's place, from its `disa` as the check writes it, or from a `PairsObs`."""
+    if isinstance(disa, PairsObs):
+        return (disa.panel, float(disa.panel_index), float(disa.item['orderIndex']), disa.param)
+    if not isinstance(disa, dict) or kind(disa.get('panel_index')) != 'number' or kind(disa.get('order_index')) != 'number':
+        return None
+    return (disa.get('panel_code'), float(disa['panel_index']), float(disa['order_index']), disa.get('param_code'))
+
+
 def marks_worked_out(f):
-    """(rows, marked, gated) for the request of a check block's probe or field `f`: the rows of
-    every bucket worked out again by the port (`pairs_results`), the (panel, param) of each bucket
-    that holds a kept text line with a format mark in a text its `result` or `text_value` field
-    compares (value, raw text, description), and the buckets `pairs-latest-runs` gates. The kept
+    """(rows, marked, gated, lines) for the request of a check block's probe or field `f`: the rows
+    of every bucket worked out again by the port (`pairs_results`), the (panel, param) of each
+    bucket that holds a kept text line with a format mark in a text its `result` or `text_value`
+    field compares (value, raw text, description), the buckets `pairs-latest-runs` gates, and the
+    place (`marks_line_key`) of each such marked line. The kept
     rows and v1's rows are those of `pairs_worked_out`. None when they cannot be read or the tool
     found no twin. Cached on the request's two lines."""
     key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
@@ -4903,12 +4942,13 @@ def marks_worked_out(f):
     if f.rs_stage in CHECK_STAGES and isinstance(v1_items, list) and isinstance(kept, list):
         worked = pairs_results(kept, v1_items, every=True)
         if worked is not None:
-            marked = set()
+            marked, lines = set(), set()
             for o in (PairsObs(x) for x in kept):
                 texts = [c for name, _, of_source, _ in PAIRS_FIELDS if name in MARKS_FIELDS for c in of_source(o) if isinstance(c, str)]
                 if pairs_text_line(o) and any(FORMAT_MARK.search(c) for c in texts):
                     marked.add((o.panel, o.param))
-            out = (worked[0], marked, worked[1])
+                    lines.add(marks_line_key(o))
+            out = (worked[0], marked, worked[1], lines)
     MARKS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
     return out
 
@@ -4925,7 +4965,7 @@ def marks_check_rebuilt(f):
     hit = MARKS_CACHE.get(key)
     if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
         return hit[3]
-    rows, marked, gated = worked
+    rows, marked, gated, _ = worked
     tool_check = f.tool_stages.get('check')
     tool_rows = pairs_check_rows(tool_check)
     out = None
@@ -4950,27 +4990,45 @@ def marks_check_rebuilt(f):
 
 def marks_check_field(f):
     """A field of a check block that the marks move: the rebuild (`marks_check_rebuilt`) changes
-    it, it is in a row of a marked bucket, the summary or `passed`, and the plugin holds the rebuilt
-    value. A row of a bucket only `pairs-latest-runs` gates is left to that rule."""
+    it, and the plugin holds the rebuilt value. It is `passed`, a count of the summary, the status
+    of the row of a marked line, or the status or reason of that row's `result` or `text_value`
+    field (the tool's row at that place names the field). Nothing else: the v1 column, the printed
+    values and every other row must be the tool's. A row of a bucket only `pairs-latest-runs`
+    gates is that rule's."""
     rebuilt = marks_check_rebuilt(f)
     if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
         return False
-    m = re.match(r'\.results\.observations\[(\d+)\]', f.path)
+    m = re.fullmatch(r'\.results\.observations\[(\d+)\](?:\.status|\.fields\[(\d+)\]\.(?:status|reason))', f.path)
     if m:
         rows = pairs_check_rows(f.tool_stages.get('check'))
         i = int(m[1])
-        if i >= len(rows) or (rows[i].get('panel_code'), rows[i].get('param_code')) not in marks_worked_out(f)[1]:
+        if i >= len(rows) or marks_line_key(rows[i].get('disa')) not in marks_worked_out(f)[3]:
             return False
+        if m[2] is not None:
+            fields = rows[i].get('fields') if isinstance(rows[i].get('fields'), list) else []
+            k = int(m[2])
+            if k >= len(fields) or not isinstance(fields[k], dict) or fields[k].get('field') not in MARKS_FIELDS:
+                return False
     elif f.path != '.passed' and not f.path.startswith('.results.summary.'):
         return False
     return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def marks_runs_vouch(f):
+    """True when `runs-per-order` is allowed for the stage, the request is in its gate and every
+    check of it holds (`runs_stage_holds`). That rule rebuilt the finding list and asked this one
+    about each leaf of it that differs (`older_rules_allow`), so this one takes those leaves, the
+    worst severity and the block's stamp as they are; its probe still holds the finding itself."""
+    runs_here = any(e['fault'] == RUNS_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ())
+    return runs_here and f.facts.runs_gate and f.tool_stages is not None and runs_stage_holds(f)
 
 
 def format_marks(f):
     """In the audit and the payload: the request is in the gate (`marks_wanted`), the field is one
     the rebuild of the tool's side with the finding moves (`marks_rebuilt`), and the plugin holds
     the rebuilt value there, or the rule of another fault allows the difference (`marks_leaf_holds`).
-    In a check block: `marks_check_field`."""
+    Where `runs-per-order` vouches for the stage (`marks_runs_vouch`), a leaf of the finding list,
+    the worst severity or the block's stamp. In a check block: `marks_check_field`."""
     if f.rs_stage in CHECK_STAGES:
         return marks_check_field(f)
     if f.stage not in FINDING_LISTS:
@@ -4978,6 +5036,10 @@ def format_marks(f):
     want = marks_wanted(f)
     if want is None or want is MARKS_UNKNOWN:
         return False
+    base = FINDING_LISTS[f.stage]
+    if (under(f.path, base) or f.generic in (SEVERITY_PATHS[f.stage], '.data_quality.audited_at')) and marks_runs_vouch(f):
+        f.finding_change = True
+        return True
     rebuilt = marks_rebuilt(f, want)
     if rebuilt is None or not number_touched(f.tool, rebuilt, f.path) or not marks_leaf_holds(f, rebuilt, f.path):
         return False
@@ -5001,7 +5063,7 @@ def marks_wrong(f):
         worked = marks_worked_out(f)
         if worked is None or not worked[1]:
             return False
-        rows, marked, gated = worked
+        rows, marked, gated, _ = worked
         if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), rows, marked | gated):
             return True
         if f.rs_stage != 'check_alone':
@@ -5023,8 +5085,7 @@ def marks_wrong(f):
     shown = f.plugin.get(SEVERITY_PATHS[f.stage], MISSING)
     if (None if absent(shown) else shown) != worst(plugin) or (f.stage == 'payload' and has_block(f.plugin) != bool(plugin)):
         return True
-    runs_here = any(e['fault'] == RUNS_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ())
-    if runs_here and f.facts.runs_gate and f.tool_stages is not None and runs_stage_holds(f):
+    if marks_runs_vouch(f):
         return False
     rebuilt = marks_rebuilt(f, want)
     return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not marks_leaf_holds(f, rebuilt, p) for p in set(rebuilt) | set(f.tool))

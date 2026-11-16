@@ -251,6 +251,12 @@ fn is_time_shape(s: &str) -> bool {
         && b.iter().enumerate().all(|(i, c)| if i == 2 || i == 5 { *c == b':' } else { c.is_ascii_digit() })
 }
 
+/// A text line: a text value of type 5 (Text) or 6 (Graphic), the value the check's `text_value`
+/// field reads. One line is one kept observation. Format marks are read in it (catalogue A21).
+pub fn is_text_line(o: &Obs) -> bool {
+    matches!(o.value, ObsValue::Text(_)) && matches!(o.type_char as u32, 5 | 6)
+}
+
 /// `isObservationStructurallyEmpty` at `result-mapping.ts:71-98`.
 fn is_structurally_empty(t: u32, value: &ObsValue, raw_value: &str) -> bool {
     let value_empty = is_value_empty(value);

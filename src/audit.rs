@@ -11,10 +11,9 @@ use crate::audit_vocab::{
     is_invalid_decoded_sentinel, is_microscopy_count_param, is_microscopy_panel, is_numeric_type_char, is_unrealistic_numeric,
     is_valid_microscopy_count, kinds_compatible, list_control_chars,
 };
-use crate::check_results::is_text_line;
 use crate::codebook::Codebook;
 use crate::dates::{date_parse, fixed_digits, time_value, DAY_MS};
-use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
+use crate::observations::{flatten, is_text_line, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
 use crate::payload::{order_row_times, payload_time, run_keys, OrderRowTimes};
 use crate::request::{js_number, BirthDatesDisagree, Request};
 use crate::site::SiteProfile;

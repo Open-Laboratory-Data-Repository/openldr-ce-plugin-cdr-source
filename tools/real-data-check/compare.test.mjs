@@ -4365,6 +4365,60 @@ test('format-marks: beside the plugin\'s dates finding, which comes after it, ea
   }
 });
 
+test('format-marks: beside runs-per-order on one request, the runs rule asks this one about the finding', () => {
+  // TWICE (FXP01 ordered twice, runs 1 and 2) and one more run, FXP02 run 1, not ordered, whose
+  // text line FXT01 holds two marks. The tool's audit has the dropped-run finding; the plugin's
+  // has none of those and the marks finding. The runs rule rebuilds the list and asks this rule
+  // about the finding on its rebuilt list; this rule's probe holds the finding itself.
+  const line = { ...lineItem(0, 'FXT01', LINE_1), panelCode: 'FXP02' };
+  const withLine = (side, findings) => {
+    const out = structuredClone(side);
+    out.observations.all.push(line);
+    out.observations.kept.push(line);
+    out.audit.scanned_observations = out.observations.kept.length;
+    out.audit.anomalies = findings;
+    out.audit.max_severity = findings.length ? 'info' : null;
+    if (findings.length) out.payload.data_quality = { max_severity: 'info', audited_at: NOW, anomalies: structuredClone(findings) };
+    else delete out.payload.data_quality;
+    return out;
+  };
+  const c = {
+    tool: withLine(TWICE.tool, TWICE.tool.audit.anomalies),
+    plugin: withLine(TWICE.plugin, [marksFinding(1, ['^B', '^S'])]),
+    tests: [...testRows([1, 2]), { ...marksTest([['FXT01', 5]]), TESTCODE: 'FXP02' }],
+    dict: { params: ['FXN01', 'FXT01'].map((code) => ({ code, context: 0 })), comments: [] },
+  };
+  const texts = [{ ...marksText(2, LINE_1), TESTCODE: 'FXP02' }];
+  const run = (edit) => {
+    const plugin = structuredClone(c.plugin);
+    edit(plugin);
+    const also = Object.fromEntries(RUNS_STAGES.slice(1).map((st) => [st, { ts: c.tool[st], rs: plugin[st] }]));
+    const d = runWithDict([{ key: 'ZZFIX00001', ts: c.tool.observations, rs: plugin.observations, reg: ordersReg(2), tests: c.tests, texts, also }], { stage: 'observations' });
+    writeDict(d, c.dict.params, c.dict.comments);
+    return compareWith(d, ownAllowed);
+  };
+  const r = run(() => {});
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) {
+    assert.match(stageBlock(r.stdout, stage), runsNotHeld(0), stage);
+    assert.match(stageBlock(r.stdout, stage), marksNotHeld(0), stage);
+    assert.match(stageBlock(r.stdout, stage), /allowed runs-per-order: requests 1,/, stage);
+  }
+  // The finding with a wrong value: the runs rule asks this one, which refuses, so both fail in
+  // that stage. The finding missing: the runs rule's own rebuild holds (it has no finding to miss),
+  // and this rule's probe fails the run.
+  for (const [stage, edit, runs] of [
+    ['audit', (p) => (p.audit.anomalies[0].details.lines = 2), 1],
+    ['payload', (p) => (p.payload.data_quality.anomalies[0].details.marks = ['^B']), 1],
+    ['audit', (p) => { p.audit.anomalies = []; p.audit.max_severity = null; }, 0],
+  ]) {
+    const bad = run(edit);
+    assert.equal(bad.status, 1, bad.stdout);
+    assert.match(stageBlock(bad.stdout, stage), runsNotHeld(runs), stage);
+    assert.match(stageBlock(bad.stdout, stage), marksNotHeld(1), stage);
+  }
+});
+
 test('format-marks: an allowed file naming the rule with no dict.json is an error', () => {
   const r = marksRun(MARKS_TOOL, MARKS_PLUGIN, { dict: null, allowed: allowedFile(MARKS_ALLOWED) });
   assert.equal(r.status, 2, r.stdout + r.stderr);
@@ -4395,47 +4449,74 @@ function textPaired(i, o, r, status, reason) {
     openldr_v1: openldrOf(r), fields: rows,
   };
 }
+const MARKS_ASIDE = 'equal once format marks are set aside';
 const S1 = textKept(0, 'Smear ^Bnegative');
 const S2 = textKept(1, 'Smear positive');
-// A mark inside a line: the tool failed it, the plugin matches it.
+// A mark inside a line: the tool failed it; the plugin's stored text fails too, then matches with
+// the mark set aside, and says so.
 const SMEAR = {
   kept: [S1], v1: [textV1(1, 'Smear negative')],
   tool: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)],
-  plugin: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'match')],
+  plugin: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'match', MARKS_ASIDE)],
 };
-// The mark changes the pairing: the first line now meets v1's second row.
+// The pairing reads the stored text, as the tool's does: the first line takes v1's first row,
+// and neither pair matches even with the mark set aside. The plugin is the tool. `swapped` is the
+// pairing the marks would give, which may not happen.
 const SWAP = {
   kept: [S1, S2], v1: [textV1(1, 'Smear positive'), textV1(2, 'Smear negative')],
   tool: () => [textPaired(0, S1, textV1(1, 'Smear positive'), 'mismatch', PAIRS_DIFFERS), textPaired(1, S2, textV1(2, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)],
-  plugin: () => [textPaired(0, S1, textV1(2, 'Smear negative'), 'match'), textPaired(1, S2, textV1(1, 'Smear positive'), 'match')],
+  plugin: () => SWAP.tool(),
+  swapped: () => [textPaired(0, S1, textV1(2, 'Smear negative'), 'match', MARKS_ASIDE), textPaired(1, S2, textV1(1, 'Smear positive'), 'match')],
 };
-// A mark that opens a line: both pass, and only the reason moves.
+// A mark that opens a line: the stored text matches, so the plugin is the tool, reason and all.
 const LEADING = {
   kept: [textKept(0, '^BDiagnosis')], v1: [textV1(1, 'Diagnosis')],
   tool: () => [textPaired(0, textKept(0, '^BDiagnosis'), textV1(1, 'Diagnosis'), 'match', 'substring match')],
-  plugin: () => [textPaired(0, textKept(0, '^BDiagnosis'), textV1(1, 'Diagnosis'), 'match')],
+  plugin: () => LEADING.tool(),
+};
+// The review's shape: a marked line inside an earlier v1 line. The tool pairs it with the later
+// row and passes; so does the plugin.
+const R1 = textKept(0, '^BCells');
+const R2 = textKept(1, 'Seen in smear');
+const INSIDE = {
+  kept: [R1, R2], v1: [textV1(1, 'Cells seen in smear'), textV1(2, 'Cells')],
+  tool: () => [textPaired(0, R1, textV1(2, 'Cells'), 'match', 'substring match'), textPaired(1, R2, textV1(1, 'Cells seen in smear'), 'match', 'substring match')],
+  plugin: () => INSIDE.tool(),
 };
 const textCheck = (c, rows) => pairsCheck(c.v1, rows);
 const asText = (c) => ({ ...c, tool: () => c.tool(), plugin: () => c.plugin() });
 
 test('format-marks: the check alone and the whole plugin set the marks aside in a text line', () => {
-  const d = pairsRun([{ key: 'ZZFIX00001', c: asText(SMEAR) }, { key: 'ZZFIX00002', c: asText(SWAP) }, { key: 'ZZFIX00003', c: asText(LEADING) }]);
+  const d = pairsRun([
+    { key: 'ZZFIX00001', c: asText(SMEAR) }, { key: 'ZZFIX00002', c: asText(SWAP) },
+    { key: 'ZZFIX00003', c: asText(LEADING) }, { key: 'ZZFIX00004', c: asText(INSIDE) },
+  ]);
   const r = compareWith(d, ownAllowed);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const alone = stageOnly(r.stdout, 'check_alone');
-  assert.match(alone, marksAllowed(3));
+  // Only SMEAR moves; the other three are the tool's.
+  assert.match(alone, /requests identical: 3\n/);
+  assert.match(alone, marksAllowed(1));
   assert.match(alone, marksNotHeld(0));
   const whole = stageOnly(r.stdout, 'check');
   assert.match(whole, marksNotHeld(0));
-  assert.match(whole, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\n[^\n]*\nverdict failed in the tool, passed in the plugin: 2\n/);
+  assert.match(whole, /verdict passed in both: 2\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\n[^\n]*\nverdict failed in the tool, passed in the plugin: 1\n/);
   assert.doesNotMatch(r.stdout, /layer 3 fails/);
   // Without the allowed file the check alone may not differ from the tool.
   const plain = compareWith(d, null);
   assert.equal(plain.status, 1, plain.stdout);
 });
 
-test('format-marks: a check in the gate that has not moved fails the run', () => {
-  for (const c of [SMEAR, SWAP, LEADING]) {
+test('format-marks: a check in the gate that has not moved, or that moved the pairing, fails the run', () => {
+  // The pairing the marks would give, in either block: the moved rows are refused and the probe fails.
+  for (const where of ['check_alone', 'check']) {
+    const swapped = textCheck(SWAP, SWAP.swapped());
+    const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: SWAP, ...(where === 'check' ? { rs: swapped } : { alone: swapped }) }]), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageOnly(r.stdout, where), marksNotHeld(1), where);
+    if (where === 'check_alone') assert.match(stageOnly(r.stdout, where), marksAllowed(0));
+  }
+  for (const c of [SMEAR]) {
     for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
       const old = textCheck(c, c.tool());
       const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: old } : { alone: old }) }]), ownAllowed);
@@ -4457,16 +4538,16 @@ function textLone(i, o, reason) {
 
 test('format-marks: a bucket the pairing of the latest runs also gates pairs and compares with the marks set aside', () => {
   // Two runs of a marked line, v1 holds the latest only. The tool paired v1's row with the first
-  // run and failed; the plugin sets the first run aside as earlier and matches the second, once
-  // its mark is set aside. The port of `pairs-latest-runs` must set the mark aside too, or its
-  // probe fails here.
+  // run and failed; the plugin sets the first run aside as earlier and matches the second once its
+  // mark is set aside. The port of `pairs-latest-runs` must try the marks aside too, or its probe
+  // fails here.
   const r1 = { ...textKept(0, 'Smear ^Bnegative'), panelIndex: 1 };
   const r2 = { ...textKept(0, 'Smear ^Bnegative'), panelIndex: 2 };
   const v = textV1(1, 'Smear negative');
   const BOTH = {
     kept: [r1, r2], v1: [v],
     tool: () => [textPaired(0, r1, v, 'mismatch', PAIRS_DIFFERS), textLone(1, r2)],
-    plugin: () => [textLone(0, r1, PAIRS_EARLIER), textPaired(1, r2, v, 'match')],
+    plugin: () => [textLone(0, r1, PAIRS_EARLIER), textPaired(1, r2, v, 'match', MARKS_ASIDE)],
   };
   const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: BOTH }]), ownAllowed);
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -4492,10 +4573,6 @@ function marksWrongAt(check, path) {
   if (path === '.passed') c.passed = !c.passed;
   else if (path.startsWith('.results.summary.')) c.results.summary[path.split('.').at(-1)] += 1;
   else if (m[1] === 'status') row.status = 'mismatch';
-  else if (m[1] === 'reason') row.reason = 'ZZ made up';
-  else if (m[1] === 'openldr_v1') row.openldr_v1 = null;
-  else if (m[1].startsWith('openldr_v1.')) row.openldr_v1[m[1].split('.')[1]] = wrong(row.openldr_v1[m[1].split('.')[1]]);
-  else if (m[1] === 'fields[#len]') row.fields.pop();
   else if (m[1].startsWith('fields[].')) row.fields[0][m[1].split('.')[1]] = wrong(row.fields[0][m[1].split('.')[1]]);
   else throw new Error(`no wrong value for ${path}`);
   return c;
@@ -4514,6 +4591,81 @@ test('format-marks: a wrong value at each allowed path of a check fails the run,
     assert.equal(r.status, 1, r.stdout);
     assert.match(stageOnly(r.stdout, stage), marksNotHeld(paths.length), stage);
     if (stage === 'check_alone') assert.match(stageOnly(r.stdout, stage), marksAllowed(0));
+  }
+});
+
+test('format-marks: the v1 column, a printed value or a row with no mark that moves fails the run', () => {
+  // In SMEAR's own row: v1's row, its result text, the line's printed text, the description field.
+  const good = () => textCheck(SMEAR, SMEAR.plugin());
+  const edits = [
+    (c) => (c.results.observations[0].openldr_v1.obx_set_id = 2),
+    (c) => (c.results.observations[0].openldr_v1.rpt_result = 'Smear negative ZZ'),
+    (c) => (c.results.observations[0].fields[0].openldr_v1 = 'Smear negative ZZ'),
+    (c) => (c.results.observations[0].fields[0].disa = 'Smear negative'),
+    (c) => (c.results.observations[0].fields[1].status = 'mismatch'),
+  ];
+  // A second bucket, FXT02, with no mark: the tool failed it, and the plugin may not pass it.
+  const plain = { ...textKept(0, 'Plain words'), paramCode: 'FXT02' };
+  const other = { ...textV1(2, 'Other words'), paramCode: 'FXT02' };
+  const plainRow = (status, reason) => {
+    const row = textPaired(0, plain, other, status, reason);
+    row.param_code = 'FXT02';
+    row.fields[1] = { field: 'observation_desc', status: 'match', disa: 'FXT02', openldr_v1: 'FXT02' };
+    return row;
+  };
+  const TWO = {
+    kept: [S1, plain], v1: [textV1(1, 'Smear negative'), other],
+    tool: () => [...SMEAR.tool(), plainRow('mismatch', PAIRS_DIFFERS)],
+    plugin: () => [...SMEAR.plugin(), plainRow('mismatch', PAIRS_DIFFERS)],
+  };
+  const ok = compareWith(pairsRun([{ key: 'ZZFIX00001', c: TWO }]), ownAllowed);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // In the marked row: refused, and the probe fails, in both blocks.
+  for (const where of ['check_alone', 'check']) {
+    for (const e of edits) {
+      const check = good();
+      e(check);
+      const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: SMEAR, ...(where === 'check' ? { rs: check } : { alone: check }) }]), ownAllowed);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(stageOnly(r.stdout, where), marksNotHeld(1), where);
+      assert.match(stageOnly(r.stdout, where), marksAllowed(0), where);
+    }
+  }
+  // The row with no mark that passes: the check alone refuses it and the run fails. Its group is
+  // outside the gate, so no probe counts it. In the whole plugin the rule allows it neither; the
+  // block reports it under the verdicts, as every difference there (layer 3 fails only on a
+  // request passed in the tool and failed in the plugin).
+  const moved = textCheck(TWO, [...SMEAR.plugin(), plainRow('match', MARKS_ASIDE)]);
+  const alone = compareWith(pairsRun([{ key: 'ZZFIX00001', c: TWO, alone: moved }]), ownAllowed);
+  assert.equal(alone.status, 1, alone.stdout);
+  assert.match(stageOnly(alone.stdout, 'check_alone'), marksAllowed(0));
+  assert.match(stageOnly(alone.stdout, 'check_alone'), /requests identical: 0\n/);
+  const whole = compareWith(pairsRun([{ key: 'ZZFIX00001', c: TWO, rs: moved }]), ownAllowed);
+  assert.match(stageOnly(whole.stdout, 'check'), marksAllowed(0));
+  // Both rows' statuses are listed: a request with a field no rule allows counts every field.
+  assert.match(stageOnly(whole.stdout, 'check'), /differs 2 of 2  \.results\.observations\[\]\.status /);
+});
+
+test('format-marks: a request with a paired numeric group and a separate marked group holds both rules', () => {
+  // FXP01/FXN01: two runs, v1 holds the latest (`pairs-latest-runs`). FXP01/FXT01: one line whose
+  // mid-line mark turns a mismatch into a match (`format-marks`).
+  const MIX = {
+    kept: [K41, K52, S1], v1: [v1Row(1, 5.2), textV1(1, 'Smear negative')],
+    tool: () => [...LATEST.tool(), ...SMEAR.tool()],
+    plugin: () => [...LATEST.plugin(), ...SMEAR.plugin()],
+  };
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: MIX }]), ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), pairsNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), marksNotHeld(0), stage);
+  }
+  // The plugin wrong in the marked group: the marks probe fails. Wrong in the paired group: the
+  // pairing probe fails.
+  for (const [rows, probe] of [[[...LATEST.plugin(), ...SMEAR.tool()], marksNotHeld], [[...LATEST.tool(), ...SMEAR.plugin()], pairsNotHeld]]) {
+    const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c: MIX, alone: textCheck(MIX, rows) }]), ownAllowed);
+    assert.equal(bad.status, 1, bad.stdout);
+    assert.match(stageOnly(bad.stdout, 'check_alone'), probe(1));
   }
 });
 

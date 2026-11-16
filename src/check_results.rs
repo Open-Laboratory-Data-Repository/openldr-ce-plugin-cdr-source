@@ -9,17 +9,18 @@
 //! Two deliberate differences from the tool. Fault `pairs-latest-runs`, catalogue A12: where a
 //! panel and parameter hold more kept source rows than v1 rows, and v1 holds at least one, v1's
 //! rows meet the latest source rows (`pair_bucket`). Everywhere else the pairing is the tool's.
-//! Fault `format-marks`, catalogue A21: in a text line (`is_text_line`) the `result` and
-//! `text_value` fields compare the source's text with its format marks set aside
-//! (`without_format_marks`). The pairing reads `result`, so it can change with them. The values
-//! the check prints keep their marks.
+//! Fault `format-marks`, catalogue A21: in a text line (`is_text_line`) a `result` or
+//! `text_value` field that does not match on the stored text is tried once more with the source's
+//! format marks set aside (`marks_aside_match`). So a mark can turn a mismatch into a match and
+//! nothing else. The pairing reads the stored text, as the tool's does. The values the check
+//! prints keep their marks.
 //!
 //! A reason text is kept word for word in the tool form, source name and all, because the
 //! fixtures compare it. The output form runs every reason through `output_reason`.
 
 use crate::check_cmp::{is_empty, output_reason, string_ci_loose, without_format_marks, Cell, Outcome, Status};
 use crate::check_request::OutputField;
-use crate::observations::{js_string, parse_number, stringify_num, Obs, ObsValue};
+use crate::observations::{is_text_line, js_string, parse_number, stringify_num, Obs, ObsValue};
 use crate::request::js_number;
 use crate::text::js_trim;
 use crate::twin::{Twin, V1Obs};
@@ -163,9 +164,8 @@ fn marks_set_aside(c: &Cell) -> Cell {
 /// `looseMultiCandidate` (`result-mapping.ts:268-305`). Empty candidates are dropped first.
 /// Then every source candidate against every v1 candidate, and the first of these that holds
 /// wins: numbers within tolerance, a source number inside a v1 bound, a v1 number inside a
-/// source bound, `stringCiLoose`. With none, the last `stringCiLoose` answer. With `marks_aside`,
-/// `stringCiLoose` reads each source text with its format marks set aside; nothing else does.
-fn loose_multi_candidate(source: &[Cell], v1: &[Cell], marks_aside: bool) -> Outcome {
+/// source bound, `stringCiLoose`. With none, the last `stringCiLoose` answer.
+fn loose_multi_candidate(source: &[Cell], v1: &[Cell]) -> Outcome {
     let source: Vec<&Cell> = source.iter().filter(|c| !is_empty(c)).collect();
     let v1: Vec<&Cell> = v1.iter().filter(|c| !is_empty(c)).collect();
     let status = |status| Outcome { status, reason: None };
@@ -196,13 +196,6 @@ fn loose_multi_candidate(source: &[Cell], v1: &[Cell], marks_aside: bool) -> Out
                     return matched(format!("v1 {} satisfies DISA bound {}{}", js_string(x), op.text(), js_string(bound)));
                 }
             }
-            let aside;
-            let d: &Cell = if marks_aside {
-                aside = marks_set_aside(d);
-                &aside
-            } else {
-                d
-            };
             let r = string_ci_loose(&normalize_text(d), &normalize_text(v));
             if r.status == Status::Match {
                 return r;
@@ -211,6 +204,29 @@ fn loose_multi_candidate(source: &[Cell], v1: &[Cell], marks_aside: bool) -> Out
         }
     }
     last
+}
+
+/// Not the tool's (catalogue A21). The second try of a text line's `result` or `text_value` field
+/// that did not match on the stored text: every non-empty source candidate with its format marks
+/// set aside against every non-empty v1 candidate, by `stringCiLoose` only, the first match
+/// winning. Its reason says the marks were set aside. None when no pair matches, and then the
+/// stored text's answer stands.
+fn marks_aside_match(source: &[Cell], v1: &[Cell]) -> Option<Outcome> {
+    let v1: Vec<&Cell> = v1.iter().filter(|c| !is_empty(c)).collect();
+    for d in source.iter().filter(|c| !is_empty(c)) {
+        let d = marks_set_aside(d);
+        for v in &v1 {
+            let r = string_ci_loose(&normalize_text(&d), &normalize_text(v));
+            if r.status == Status::Match {
+                let reason = match r.reason {
+                    Some(how) => format!("{how} once format marks are set aside"),
+                    None => "equal once format marks are set aside".to_string(),
+                };
+                return Some(Outcome { status: Status::Match, reason: Some(reason) });
+            }
+        }
+    }
+    None
 }
 
 // ---- the five fields ----
@@ -316,12 +332,6 @@ fn coded_v1(r: &V1Obs) -> Vec<Cell> {
     }
 }
 
-/// A text line: an observation whose value `text_source` reads, a text of type 5 or 6. One line
-/// is one kept observation.
-pub fn is_text_line(o: &Obs) -> bool {
-    matches!(o.value, ObsValue::Text(_)) && matches!(type_code(o), 5 | 6)
-}
-
 /// `text_value` (`result-mapping.ts:408-442`).
 fn text_source(o: &Obs) -> Vec<Cell> {
     if is_text_line(o) {
@@ -346,8 +356,8 @@ fn text_v1(r: &V1Obs) -> Vec<Cell> {
 }
 
 /// One `ResultFieldDef` (`result-mapping.ts:59-73`). Every field uses `looseMultiCandidate`.
-/// `marks_aside`: in a text line the field compares the source's text with its format marks set
-/// aside. Not the tool's (catalogue A21).
+/// `marks_aside`: in a text line a field that does not match on the stored text is tried again
+/// with the source's format marks set aside (`marks_aside_match`). Not the tool's (catalogue A21).
 struct FieldDef {
     field: &'static str,
     skip_when_both_empty: bool,
@@ -365,9 +375,15 @@ const RESULT_FIELDS: [FieldDef; 5] = [
     FieldDef { field: "text_value", skip_when_both_empty: true, marks_aside: true, source: text_source, v1: text_v1 },
 ];
 
-/// True when the field compares the source's text of `d` with its format marks set aside.
-fn sets_marks_aside(def: &FieldDef, d: &Obs) -> bool {
-    def.marks_aside && is_text_line(d)
+/// One field of a pair: `looseMultiCandidate` on the candidates as stored, as the tool compares
+/// them. Where that is not a match and the field sets marks aside in a text line, the second try
+/// (`marks_aside_match`). So the marks can only turn a mismatch into a match.
+fn compare_field(def: &FieldDef, d: &Obs, sc: &[Cell], vc: &[Cell]) -> Outcome {
+    let r = loose_multi_candidate(sc, vc);
+    if r.status == Status::Match || !def.marks_aside || !is_text_line(d) {
+        return r;
+    }
+    marks_aside_match(sc, vc).unwrap_or(r)
 }
 
 /// The candidates of one side, or `[null]` when the observation is missing.
@@ -467,12 +483,11 @@ pub fn sort_utf16(keys: &mut [String]) {
     keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
-/// `scoreMatch` (`result-diff.ts:161-166`): does the `result` field match. In a text line it
-/// reads the source's text with its format marks set aside, so the pairing can differ from the
-/// tool's there.
+/// `scoreMatch` (`result-diff.ts:161-166`): does the `result` field match on the stored text. The
+/// format marks are never set aside here, so the pairing is the tool's.
 fn result_matches(d: &Obs, v: &V1Obs) -> bool {
     let def = &RESULT_FIELDS[0];
-    loose_multi_candidate(&(def.source)(d), &(def.v1)(v), sets_marks_aside(def, d)).status == Status::Match
+    loose_multi_candidate(&(def.source)(d), &(def.v1)(v)).status == Status::Match
 }
 
 /// One pair of a bucket: a source row, a v1 row, or both.
@@ -696,7 +711,7 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
                     (Some(d), Some(v)) => {
                         let (sc, vc) = ((def.source)(d), (def.v1)(v));
                         // The candidates are compared, and the first printed, as stored.
-                        let r = loose_multi_candidate(&sc, &vc, sets_marks_aside(def, d));
+                        let r = compare_field(def, d, &sc, &vc);
                         ResultFieldRow { field: def.field, status: r.status, source: first(sc), v1: first(vc), reason: r.reason }
                     }
                     (None, v) => {
@@ -1371,11 +1386,13 @@ mod tests {
     // ---- format marks set aside in a text line (`format-marks`) ----
     //
     // One panel and parameter, P1/FXT01, a text result of type 5 and v1 rows with only a reported
-    // text. Expected rows worked out by hand from the five field definitions and
-    // `loose_multi_candidate`: the numeric and coded fields are empty on both sides and left out;
-    // `result` and `text_value` each have one candidate a side; the description is the code.
+    // text. Expected rows worked out by hand from the five field definitions, `loose_multi_candidate`
+    // on the stored text, then `marks_aside_match` where that is no match: the numeric and coded
+    // fields are empty on both sides and left out; `result` and `text_value` each have one
+    // candidate a side; the description is the code.
 
     const DIFFERS: &str = "string differs (no substring overlap)";
+    const ASIDE: &str = "equal once format marks are set aside";
 
     /// A kept text line of P1/FXT01 at place `order_index`.
     fn line(order_index: usize, s: &str) -> Obs {
@@ -1390,12 +1407,13 @@ mod tests {
     #[test]
     fn a_mark_inside_a_line_is_set_aside() {
         let d = one_line("Smear ^Bnegative^S for cells", "Smear negative for cells");
-        // Printed as stored, marks and all. Equal once the marks are set aside: a bare match.
+        // Printed as stored, marks and all. No match on the stored text; equal once the marks are
+        // set aside, and the reason says so.
         let s = "Smear ^Bnegative^S for cells";
         let v = "Smear negative for cells";
         assert_eq!(
             rows(&d),
-            json!([["P1","FXT01",0,"match",null,[["result","match",s,v,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s,v,null]]]])
+            json!([["P1","FXT01",0,"match",null,[["result","match",s,v,ASIDE],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s,v,ASIDE]]]])
         );
         assert_eq!(
             summary(&d),
@@ -1404,14 +1422,28 @@ mod tests {
         assert!(d.passed());
     }
 
-    /// The tool passed this line already, as v1's text is inside the source's ("substring match").
-    /// With the mark set aside the two are equal, so the reason is gone.
+    /// The tool passed this line already, as v1's text is inside the source's: the stored text
+    /// matches first, so the row is the tool's, reason and all.
     #[test]
     fn a_mark_at_the_start_still_matches() {
         let d = one_line("^BDiagnosis", "Diagnosis");
+        let sub = "substring match";
         assert_eq!(
             rows(&d),
-            json!([["P1","FXT01",0,"match",null,[["result","match","^BDiagnosis","Diagnosis",null],["observation_desc","match","FXT01","FXT01",null],["text_value","match","^BDiagnosis","Diagnosis",null]]]])
+            json!([["P1","FXT01",0,"match",null,[["result","match","^BDiagnosis","Diagnosis",sub],["observation_desc","match","FXT01","FXT01",null],["text_value","match","^BDiagnosis","Diagnosis",sub]]]])
+        );
+        assert!(d.passed());
+    }
+
+    /// A match on the stored text that setting the mark aside would break still matches: the
+    /// stored text is tried first. Without the mark, "xy" holds no "by".
+    #[test]
+    fn a_match_on_the_stored_text_stands_where_the_marks_would_break_it() {
+        let d = one_line("X^BY", "by");
+        let sub = "substring match";
+        assert_eq!(
+            rows(&d),
+            json!([["P1","FXT01",0,"match",null,[["result","match","X^BY","by",sub],["observation_desc","match","FXT01","FXT01",null],["text_value","match","X^BY","by",sub]]]])
         );
         assert!(d.passed());
     }
@@ -1448,21 +1480,44 @@ mod tests {
         assert!(!d.passed());
     }
 
-    /// The pairing reads the `result` field, so setting a mark aside can change which v1 row a line
-    /// meets. With the mark, the first line matched no v1 row and took the first one, and both
-    /// pairs failed. Without it, it meets v1's second row, and the second line meets the first.
+    /// The pairing reads the stored text, as the tool's does, so a mark never moves it. The first
+    /// line matches no v1 row on its stored text and takes the first one, as in the tool; the
+    /// second takes the other. Neither pair matches with the marks set aside either, so both fail,
+    /// as in the tool.
     #[test]
-    fn a_mark_set_aside_can_change_which_v1_row_a_line_meets() {
+    fn the_pairing_reads_the_stored_text_as_the_tool_does() {
         let d = run(
             &[line(0, "Smear ^Bnegative"), line(1, "Smear positive")],
             vec![v1("P1", 1.0, 1.0, "FXT01", Some("Smear positive")), v1("P1", 1.0, 2.0, "FXT01", Some("Smear negative"))],
         );
-        let (s1, s2, n, p) = ("Smear ^Bnegative", "Smear positive", "Smear negative", "Smear positive");
+        let (s1, s2, p, n) = ("Smear ^Bnegative", "Smear positive", "Smear positive", "Smear negative");
         assert_eq!(
             rows(&d),
             json!([
-                ["P1","FXT01",0,"match",null,[["result","match",s1,n,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s1,n,null]]],
-                ["P1","FXT01",1,"match",null,[["result","match",s2,p,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s2,p,null]]]
+                ["P1","FXT01",0,"mismatch",null,[["result","mismatch",s1,p,DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","mismatch",s1,p,DIFFERS]]],
+                ["P1","FXT01",1,"mismatch",null,[["result","mismatch",s2,n,DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","mismatch",s2,n,DIFFERS]]]
+            ])
+        );
+        let obx: Vec<Option<f64>> = d.observations.iter().map(|o| o.v1.as_ref().and_then(|v| v.obx_set_id)).collect();
+        assert_eq!(obx, vec![Some(1.0), Some(2.0)]);
+        assert!(!d.passed());
+    }
+
+    /// The review's shape, made-up values: a line opening with a mark is inside an earlier v1 line
+    /// once the mark is set aside. The tool pairs it with v1's second row ("cells" is inside
+    /// "^bcells") and the other line with the first, and passes. So does the plugin.
+    #[test]
+    fn a_marked_line_inside_an_earlier_v1_line_passes_as_in_the_tool() {
+        let d = run(
+            &[line(0, "^BCells"), line(1, "Seen in smear")],
+            vec![v1("P1", 1.0, 1.0, "FXT01", Some("Cells seen in smear")), v1("P1", 1.0, 2.0, "FXT01", Some("Cells"))],
+        );
+        let sub = "substring match";
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXT01",0,"match",null,[["result","match","^BCells","Cells",sub],["observation_desc","match","FXT01","FXT01",null],["text_value","match","^BCells","Cells",sub]]],
+                ["P1","FXT01",1,"match",null,[["result","match","Seen in smear","Cells seen in smear",sub],["observation_desc","match","FXT01","FXT01",null],["text_value","match","Seen in smear","Cells seen in smear",sub]]]
             ])
         );
         let obx: Vec<Option<f64>> = d.observations.iter().map(|o| o.v1.as_ref().and_then(|v| v.obx_set_id)).collect();
@@ -1479,6 +1534,13 @@ mod tests {
         // A mark in v1's text is not set aside: "Smear" is inside "^BSmear" only as it stands.
         let v1_mark = one_line("Smear negative", "Smear ^Bnegative");
         assert_eq!(rows(&v1_mark)[0][5][0], json!(["result", "mismatch", "Smear negative", "Smear ^Bnegative", DIFFERS]));
+        // A line of marks only is empty once they are set aside: no second match, the stored
+        // text's answer stands.
+        let marks_only = one_line("^B^S", "x");
+        assert_eq!(rows(&marks_only)[0][5][0], json!(["result", "mismatch", "^B^S", "x", DIFFERS]));
+        // Inside a substring, as found: the reason names both.
+        let inside = one_line("Smear ^Bneg", "Smear negative today");
+        assert_eq!(rows(&inside)[0][5][0], json!(["result", "match", "Smear ^Bneg", "Smear negative today", "substring match once format marks are set aside"]));
         // A graphic result (type 6) is a text line too.
         let graphic = run(&[obs("P1", 0, "FXT01", 6, ObsValue::Text("A ^Ibig^S one".into()), "", None)], vec![v1("P1", 1.0, 1.0, "FXT01", Some("A big one"))]);
         assert!(graphic.passed());
