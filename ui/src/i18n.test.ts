@@ -179,6 +179,12 @@ describe('page strings', () => {
     expect(bundles.pt['copy.intro']).toMatch(/Cada conector contém uma\.$/);
   });
 
+  it('does not say that every source is compared, in any language', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(bundles[locale]['copy.intro']).not.toMatch(/each source is compared|chaque source est comparée|cada origem é comparada/i);
+    }
+  });
+
   it('calls the label counts a breakdown', () => {
     expect([bundles.en['check.labelsHeading'], bundles.fr['check.labelsHeading'], bundles.pt['check.labelsHeading']]).toEqual(['Breakdown', 'Répartition', 'Distribuição']);
   });
@@ -190,11 +196,11 @@ describe('page strings', () => {
   it('names the two roles Source and Reference, in every language', () => {
     const want = {
       en: ['Source', 'Reference', 'Source', 'Reference',
-        'A source holds a lab system’s records, which are imported. The reference holds OpenLDR v1’s records, which each source is compared with. A site has any number of sources and at most one reference. Each connector holds one.'],
+        'A source holds records that are imported, from a lab system or from OpenLDR v1. The reference holds OpenLDR v1’s records, which each lab-system source is compared with. A site has any number of sources and at most one reference. Each connector holds one.'],
       fr: ['Source', 'Référence', 'Source', 'Référence',
-        'Une source contient les enregistrements d’un système de laboratoire, qui sont importés. La référence contient les enregistrements d’OpenLDR v1, auxquels chaque source est comparée. Un site a autant de sources qu’il faut et une référence au plus. Chaque connecteur en contient une.'],
+        'Une source contient des enregistrements qui sont importés, depuis un système de laboratoire ou depuis OpenLDR v1. La référence contient les enregistrements d’OpenLDR v1, auxquels chaque source de système de laboratoire est comparée. Un site a autant de sources qu’il faut et une référence au plus. Chaque connecteur en contient une.'],
       pt: ['Origem', 'Referência', 'Origem', 'Referência',
-        'Uma origem contém os registos de um sistema de laboratório, que são importados. A referência contém os registos do OpenLDR v1, com os quais cada origem é comparada. Um local tem as origens que precisar e no máximo uma referência. Cada conector contém uma.'],
+        'Uma origem contém registos que são importados, de um sistema de laboratório ou do OpenLDR v1. A referência contém os registos do OpenLDR v1, com os quais cada origem de sistema de laboratório é comparada. Um local tem as origens que precisar e no máximo uma referência. Cada conector contém uma.'],
     } as const;
     for (const locale of ['en', 'fr', 'pt'] as const) {
       const b = bundles[locale];

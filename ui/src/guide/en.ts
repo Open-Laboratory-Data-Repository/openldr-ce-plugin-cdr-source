@@ -14,7 +14,7 @@ export const en: Guide = {
       title: 'Before you start',
       lead: 'An admin sets these up in the studio once. You need the lab_admin role to open this page.',
       blocks: [
-        { para: ['This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: ', { ui: 'check.site.tanzania' }, '. A site with no profile cannot be checked until one is added to the plugin.'] },
+        { para: ['This plugin reads two kinds of laboratory source database, a lab system’s and OpenLDR v1’s. It decodes a lab system only for the sites it has a profile for. Today it has one profile: ', { ui: 'check.site.tanzania' }, '. A lab-system site with no profile cannot be checked until one is added to the plugin.'] },
         { steps: [
           ['Add a SQL Server connector for each lab system’s database, and one for an OpenLDR v1 database you want to import. Each becomes a source.'],
           ['If the site has an old repository, add a SQL Server connector for it too. It becomes the reference.'],

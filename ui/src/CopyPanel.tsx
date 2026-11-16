@@ -96,6 +96,8 @@ type SheetState = { mode: 'new' } | { mode: 'open'; copyId: string } | null;
 export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: boolean }) {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Set when the allowed connectors could not be read, so the sheet does not say none is allowed.
+  const [allowedError, setAllowedError] = useState<string | null>(null);
   const [connectors, setConnectors] = useState<AllowedConnector[]>([]);
   // One copy per plugin and connector.
   const [copies, setCopies] = useState<CopyRun[]>([]);
@@ -138,6 +140,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
         const [allowed, list] = await Promise.allSettled([api.allowed(), copyApi.list()]);
         if (cancelled) return;
         if (allowed.status === 'fulfilled') setConnectors(allowed.value);
+        else setAllowedError(errorText(allowed.reason));
         const failed = [allowed, list].find((r): r is PromiseRejectedResult => r.status === 'rejected');
         if (failed) setLoadError(errorText(failed.reason));
         if (list.status === 'fulfilled') setCopies(list.value);
@@ -359,7 +362,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                         ) : null}
                         {/* A read of an OpenLDR v1 source that fails may be a missing table: say which switch to turn off. */}
                         {isV1Source(run) && (run.status === 'failed' || waitingError) ? (
-                          <span className="block text-xs text-muted-foreground" data-testid="copy-v1-hint">{t('copy.v1ReadHint')}</span>
+                          <span className="block text-xs text-muted-foreground" data-testid={`copy-v1-hint-${run.id}`}>{t('copy.v1ReadHint')}</span>
                         ) : null}
                       </TableCell>
                       <TableCell className="text-right tabular-nums" data-testid={`copy-requests-${run.id}`}>{requests === null ? '' : formatNumber(requests)}</TableCell>
@@ -448,7 +451,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                   fields={connectorId !== null}
                   className="lg:grid-cols-[auto_1fr]"
                   rules={rules}
-                  lead={<ConnectorRow connectors={free} noneFree={free.length === 0 ? t(connectors.length === 0 ? 'source.none' : 'copy.noFreeConnector') : undefined} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); setStartError(null); } }} disabled={formLocked} />}
+                  lead={<ConnectorRow connectors={free} noneFree={free.length === 0 ? (connectors.length === 0 && allowedError !== null ? t('loadError', { error: allowedError }) : t(connectors.length === 0 ? 'source.none' : 'copy.noFreeConnector')) : undefined} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); setStartError(null); } }} disabled={formLocked} />}
                 />
                 {/* The menu offers no Start while a start call is out, so this line says it is under way. */}
                 <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="copy-starting">{starting ? t('copy.starting') : null}</div>

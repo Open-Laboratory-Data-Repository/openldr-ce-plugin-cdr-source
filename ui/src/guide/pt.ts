@@ -14,7 +14,7 @@ export const pt: Guide = {
       title: 'Antes de começar',
       lead: 'Um administrador prepara isto uma vez no estúdio. Precisa da função lab_admin para abrir esta página.',
       blocks: [
-        { para: ['Este plugin lê um único tipo de base de dados de origem de laboratório, e só descodifica os locais para os quais tem um perfil. Hoje tem um perfil: ', { ui: 'check.site.tanzania' }, '. Um local sem perfil não pode ser verificado até ser acrescentado um perfil ao plugin.'] },
+        { para: ['Este plugin lê dois tipos de base de dados de origem, a de um sistema de laboratório e a do OpenLDR v1. Só descodifica um sistema de laboratório para os locais para os quais tem um perfil. Hoje tem um perfil: ', { ui: 'check.site.tanzania' }, '. Um local de sistema de laboratório sem perfil não pode ser verificado até ser acrescentado um perfil ao plugin.'] },
         { steps: [
           ['Adicione um conector SQL Server para a base de dados de cada sistema de laboratório, e um para uma base de dados OpenLDR v1 que queira importar. Cada um passa a ser uma origem.'],
           ['Se o local tiver um repositório antigo, adicione também um conector SQL Server para ele. Passa a ser a referência.'],

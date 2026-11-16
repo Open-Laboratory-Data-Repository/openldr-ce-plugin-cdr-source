@@ -2,7 +2,7 @@
 
 CDR source reads a laboratory's source databases to your OpenLDR server, checks each request, and lists the requests the check held back. A lab administrator uses it to bring a laboratory's past requests into OpenLDR.
 
-This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: Tanzania. A site with no profile cannot be checked until one is added to the plugin. Check with the plugin's publisher that it fits your laboratory before you install it.
+This plugin reads two kinds of laboratory source database, a lab system's and OpenLDR v1's. It decodes a lab system only for the sites it has a profile for. Today it has one profile: Tanzania. A lab-system site with no profile cannot be checked until one is added to the plugin. Check with the plugin's publisher that it fits your laboratory before you install it.
 
 The server does the work. You can leave the page while a source is read or a check runs.
 
@@ -13,7 +13,7 @@ The server does the work. You can leave the page while a source is read or a che
 - Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
 - The `lab_admin` role, to open the plugin's page.
 
-Each connector is a **Source** or the **Reference**. A source holds a lab system's records, which are imported. Its kind is **Lab system** or **OpenLDR v1**. The reference holds the records of **OpenLDR v1**, the old repository, and each source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. An OpenLDR v1 source is not compared, and a site with a reference cannot have one. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
+Each connector is a **Source** or the **Reference**. A source holds a lab system's records, which are imported. Its kind is **Lab system** or **OpenLDR v1**. The reference holds the records of **OpenLDR v1**, the old repository, and each lab-system source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. An OpenLDR v1 source is not compared, and a site with a reference cannot have one. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
 
 ## First steps
 

@@ -772,6 +772,44 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
     expect(pane().queryByTestId('check-opt-labCode')).toBeNull();
   });
 
+  it('sends kind and time zone only after the picker goes from a lab-system source to an OpenLDR v1 source', async () => {
+    const start = startFake();
+    await openCheck({ start }, [v1Source, lab, reference]);
+    choose('check-source', 'cp5');
+    type('check-opt-labCode', 'TDS');
+    type('check-opt-requestIdPrefix', 'TZLAB');
+    key('Escape');
+    await waitFor(() => expect(pane().queryByTestId('check-settings-sheet')).toBeNull());
+    choose('check-source', 'cp1');
+    await waitFor(() => expect(byId('check-v1-not-compared')).toBeTruthy());
+    type('check-opt-tz', '+03:00');
+    click('page-actions');
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start.mock.calls[0]![0]).toEqual({ copyId: 'cp1', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
+  });
+
+  it('sends the lab-system options, with no kind, after the picker goes from an OpenLDR v1 source back to a lab-system source', async () => {
+    const start = startFake();
+    await openCheck({ start }, [v1Source, lab, reference]);
+    type('check-opt-tz', '+03:00');
+    key('Escape');
+    await waitFor(() => expect(pane().queryByTestId('check-settings-sheet')).toBeNull());
+    choose('check-source', 'cp5');
+    await waitFor(() => expect(pane().queryByTestId('check-v1-not-compared')).toBeNull());
+    type('check-opt-labCode', 'TDS');
+    type('check-opt-requestIdPrefix', 'TZLAB');
+    click('page-actions');
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    const sent = start.mock.calls[0]![0];
+    expect(sent).toEqual({
+      copyId: 'cp5', referenceCopyId: 'cp2',
+      options: { site: 'tanzania', labCode: 'TDS', tz: '+03:00', requestIdPrefix: 'TZLAB', poc_format: 'facility_ward' },
+    });
+    expect(sent.options).not.toHaveProperty('kind');
+  });
+
   it('shows the counts and only the labels the check gave, not checked and held by rules', async () => {
     const run = checkRun({ status: 'completed', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' },
       counts: { read: 100, saved: 90, held: 8, failed: 2, resources: 500, labels: { unchecked: 92, held_rules: 8 } } });

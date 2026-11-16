@@ -593,8 +593,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(byId('copy-no-free').textContent).toBe('Every allowed connector already holds a source or the reference. Remove one, or allow another connector: open Settings, then Connectors, and in its row menu choose Plugin access.');
     // Nothing else is asked, and nothing can be started.
     expect(query('opt-role')).toBeNull();
-    pressMenu(byId('copy-sheet-actions'));
-    expect(menuItems()).not.toContain('copy-start');
+    expect(disabled('copy-sheet-actions')).toBe(true);
   });
 
   it('offers the connector list, not that sentence, while a connector is free', async () => {
@@ -614,6 +613,19 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     await screen.findByTestId('copy-sheet');
     expect(byId('copy-no-free').textContent).toMatch(/^No connector is allowed for this plugin yet\./);
     expect(byId('copy-no-free').textContent).not.toMatch(/Every allowed connector/);
+  });
+
+  it('with the allowed list failing to load, the sheet shows the load error, not that every connector is taken', async () => {
+    setup({}, []);
+    (window as unknown as { openldr: { imports: { allowed: () => Promise<never> } } }).openldr.imports.allowed = async () => { throw new Error('allowed list refused'); };
+    await openCopy();
+    await waitFor(() => expect(byId('copy-load-error').textContent).toMatch(/allowed list refused/));
+    await waitFor(() => expect(disabled('page-actions')).toBe(false));
+    pageMenu();
+    click('copy-new');
+    await screen.findByTestId('copy-sheet');
+    expect(byId('copy-no-free').textContent).toMatch(/allowed list refused/);
+    expect(byId('copy-no-free').textContent).not.toMatch(/Every allowed connector|No connector is allowed/);
   });
 
   it('says the no-free-connector sentence in French and Portuguese', async () => {
@@ -1005,7 +1017,7 @@ describe('Source and Reference on the Copy tab (P5)', () => {
     expect(byId('copy-role-cp1').textContent).toBe('Source');
     expect(byId('copy-role-cp2').textContent).toBe('Reference');
     // P6: the operator's model, said once.
-    expect(byId('copy-intro').textContent).toBe('A source holds a lab system’s records, which are imported. The reference holds OpenLDR v1’s records, which each source is compared with. A site has any number of sources and at most one reference. Each connector holds one.');
+    expect(byId('copy-intro').textContent).toBe('A source holds records that are imported, from a lab system or from OpenLDR v1. The reference holds OpenLDR v1’s records, which each lab-system source is compared with. A site has any number of sources and at most one reference. Each connector holds one.');
   });
 });
 
@@ -1323,6 +1335,32 @@ describe('an OpenLDR v1 source (P8)', () => {
     }
   }
 
+  it('sends only the lab-system options after Kind goes to OpenLDR v1 and back', async () => {
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
+    setup({ start, status: async () => null });
+    await pickV1();
+    type('opt-database', 'V1Data');
+    click('opt-hasAst');
+    chooseOption(byId('opt-kind'), 'lab-system');
+    type('opt-dataDb', 'SrcData');
+    sheetStart();
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(sentOptions(start)).toEqual({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system', dataDb: 'SrcData' } });
+  });
+
+  it('sends only the OpenLDR v1 options after Kind goes from lab system to OpenLDR v1', async () => {
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
+    setup({ start, status: async () => null });
+    await openCopy();
+    await openNew();
+    pickConnector('ms');
+    type('opt-dataDb', 'SrcData');
+    chooseOption(byId('opt-kind'), 'openldr-v1');
+    sheetStart();
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(sentOptions(start)).toEqual({ connectorId: 'ms', options: { role: 'source', kind: 'openldr-v1', hasPatients: 'true', hasAst: 'true' } });
+  });
+
   it('turns a switch back on with a second press', async () => {
     setup();
     await pickV1();
@@ -1432,7 +1470,7 @@ describe('an OpenLDR v1 source (P8)', () => {
 
   describe('the hint after a failed read', () => {
     const HINT = 'If this database has no Patients or ASTResults table, remove this source and add it again with that switch off.';
-    const hint = () => query('copy-v1-hint');
+    const hint = (id = 'cp5') => query(`copy-v1-hint-${id}`);
 
     it('shows under the status of an OpenLDR v1 source that failed, beside the error', async () => {
       const failed = copy({ id: 'cp5', connectorId: 'ms2', status: 'failed', lastError: 'Invalid object name Patients', options: { role: 'source', kind: 'openldr-v1' } });
@@ -1456,7 +1494,7 @@ describe('an OpenLDR v1 source (P8)', () => {
       setup({ list: async () => [failed] });
       await openCopy();
       expect(byId('copy-last-error-cp1').textContent).toContain('boom');
-      expect(hint()).toBeNull();
+      expect(hint('cp1')).toBeNull();
     });
 
     it('does not show for a source of no kind, or for the reference', async () => {
@@ -1464,7 +1502,8 @@ describe('an OpenLDR v1 source (P8)', () => {
       const ref = copy({ id: 'cp2', connectorId: 'ms2', status: 'failed', lastError: 'boom', options: { role: 'reference', requestIdPrefix: 'TZ' } });
       setup({ list: async () => [old, ref] }, [ms, other]);
       await openCopy();
-      expect(hint()).toBeNull();
+      expect(hint('cp1')).toBeNull();
+      expect(hint('cp2')).toBeNull();
     });
 
     it('does not show for an OpenLDR v1 source that is reading or finished', async () => {
@@ -1472,7 +1511,8 @@ describe('an OpenLDR v1 source (P8)', () => {
       const done = copy({ status: 'completed', options: { role: 'source', kind: 'openldr-v1' } });
       setup({ list: async () => [done, running], status: async () => running }, [ms, other]);
       await openCopy();
-      expect(hint()).toBeNull();
+      expect(hint('cp1')).toBeNull();
+      expect(hint('cp5')).toBeNull();
     });
 
     it('says it in French and Portuguese', async () => {

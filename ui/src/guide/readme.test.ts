@@ -84,7 +84,7 @@ describe('the marketplace readme, fix round 1', () => {
 
   it('says near the top how narrow the plugin is and names each site profile (I3)', () => {
     const top = guide.split('## First steps')[0] ?? '';
-    expect(top).toMatch(/one kind of laboratory source database/);
+    expect(top).toMatch(/two kinds of laboratory source database/);
     for (const site of SITES) expect(top).toContain(bundles.en[`check.site.${site}`]!);
   });
 
