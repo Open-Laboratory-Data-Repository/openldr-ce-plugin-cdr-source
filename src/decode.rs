@@ -709,6 +709,22 @@ mod tests {
         }
     }
 
+    /// Every reason text in a check's output form.
+    fn reasons_of(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, w) in m {
+                    match w.as_str() {
+                        Some(s) if k == "reason" => out.push(s.to_string()),
+                        _ => reasons_of(w, out),
+                    }
+                }
+            }
+            Value::Array(l) => l.iter().for_each(|w| reasons_of(w, out)),
+            _ => {}
+        }
+    }
+
     #[test]
     fn no_check_output_names_the_source_system() {
         let all = check_fixtures();
@@ -721,11 +737,15 @@ mod tests {
             checked += 1;
             let mut texts = Vec::new();
             texts_of(check, &mut texts);
-            reasons += texts.len();
             for t in &texts {
                 assert!(!t.to_lowercase().contains("disa"), "{name}: {t}");
             }
+            let mut found = Vec::new();
+            reasons_of(check, &mut found);
+            reasons += found.iter().filter(|r| r.contains("source")).count();
         }
+        // The rewrite puts `source` where the tool's reasons name the system. A count of 0 would
+        // mean no reason was rewritten, so the test above would check nothing.
         assert!(checked >= 100 && reasons > 0, "{checked} {reasons}");
     }
 }
