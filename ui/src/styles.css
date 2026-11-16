@@ -1,48 +1,71 @@
 /* Stylesheet for the CDR source page. The sandboxed iframe gets no host CSS, so this is
-   everything. The host sets data-openldr-theme="light|dark" on <html>; the tokens follow it.
+   everything. The host sets data-openldr-theme="light|dark" on <html> and sends its own theme as
+   --openldr-* variables. Each token reads the host's variable and keeps the page's own value as the
+   fallback, so the page looks the same on a host that sends nothing.
    Same palette as the DHIS2 plugin page so plugin pages look alike. */
 
 :root {
-  --bg: #f4f7fb;
-  --surface: #ffffff;
-  --surface-2: #f8fafc;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --text-muted: #64748b;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-contrast: #ffffff;
-  --accent-soft: #eff4ff;
-  --danger: #dc2626;
-  --danger-soft-bg: #fef2f2;
-  --danger-soft-border: #fecaca;
-  --ok: #15803d;
-  --warn: #b45309;
-  --warn-soft-bg: #fffbeb;
-  --ring: rgba(37, 99, 235, 0.35);
+  /* Shades the host does not send are mixed from the ones it does. With no host variable the mix is
+     invalid, the helper drops out, and the token below falls back to the page's own value. */
+  --hs-border-strong: color-mix(in srgb, var(--openldr-border) 78%, var(--openldr-text));
+  --hs-accent-hover: color-mix(in srgb, var(--openldr-primary) 82%, var(--openldr-text));
+  --hs-danger-soft-bg: color-mix(in srgb, var(--openldr-danger) 10%, transparent);
+  --hs-danger-soft-border: color-mix(in srgb, var(--openldr-danger) 30%, transparent);
+  --hs-warn-soft-bg: color-mix(in srgb, var(--openldr-warning) 10%, transparent);
+  --hs-ring: color-mix(in srgb, var(--openldr-primary) 40%, transparent);
+  --hs-radius-sm: calc(var(--openldr-radius) - 1px);
+  --hs-radius-md: calc(var(--openldr-radius) + 1px);
+  --hs-radius-lg: calc(var(--openldr-radius) + 3px);
+  --hs-radius-xl: calc(var(--openldr-radius) + 5px);
+
+  --radius: var(--openldr-radius, 7px);
+  --radius-sm: var(--hs-radius-sm, 6px);
+  --radius-md: var(--hs-radius-md, 8px);
+  --radius-lg: var(--hs-radius-lg, 10px);
+  --radius-xl: var(--hs-radius-xl, 12px);
+  --font: var(--openldr-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  --mono: var(--openldr-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  --bg: var(--openldr-bg, #f4f7fb);
+  --surface: var(--openldr-surface, #ffffff);
+  --surface-2: var(--openldr-surface-2, #f8fafc);
+  --border: var(--openldr-border, #e2e8f0);
+  --border-strong: var(--hs-border-strong, #cbd5e1);
+  --text: var(--openldr-text, #0f172a);
+  --text-muted: var(--openldr-text-muted, #64748b);
+  --accent: var(--openldr-primary, #2563eb);
+  --accent-hover: var(--hs-accent-hover, #1d4ed8);
+  --accent-contrast: var(--openldr-primary-text, #ffffff);
+  --accent-soft: var(--openldr-primary-soft, #eff4ff);
+  --danger: var(--openldr-danger, #dc2626);
+  --danger-soft-bg: var(--hs-danger-soft-bg, #fef2f2);
+  --danger-soft-border: var(--hs-danger-soft-border, #fecaca);
+  --ok: var(--openldr-success, #15803d);
+  --warn: var(--openldr-warning, #b45309);
+  --warn-soft-bg: var(--hs-warn-soft-bg, #fffbeb);
+  --ring: var(--hs-ring, rgba(37, 99, 235, 0.35));
   color-scheme: light;
 }
 
 :root[data-openldr-theme="dark"] {
-  --bg: #0c1322;
-  --surface: #141d30;
-  --surface-2: #1b263c;
-  --border: #2a3750;
-  --border-strong: #3a4a66;
-  --text: #e6edf6;
-  --text-muted: #9aa8bd;
-  --accent: #5b9bff;
-  --accent-hover: #7badff;
-  --accent-contrast: #07101f;
-  --accent-soft: rgba(91, 155, 255, 0.14);
-  --danger: #f87171;
-  --danger-soft-bg: rgba(248, 113, 113, 0.12);
-  --danger-soft-border: rgba(248, 113, 113, 0.32);
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --warn-soft-bg: rgba(251, 191, 36, 0.12);
-  --ring: rgba(91, 155, 255, 0.45);
+  --bg: var(--openldr-bg, #0c1322);
+  --surface: var(--openldr-surface, #141d30);
+  --surface-2: var(--openldr-surface-2, #1b263c);
+  --border: var(--openldr-border, #2a3750);
+  --border-strong: var(--hs-border-strong, #3a4a66);
+  --text: var(--openldr-text, #e6edf6);
+  --text-muted: var(--openldr-text-muted, #9aa8bd);
+  --accent: var(--openldr-primary, #5b9bff);
+  --accent-hover: var(--hs-accent-hover, #7badff);
+  --accent-contrast: var(--openldr-primary-text, #07101f);
+  --accent-soft: var(--openldr-primary-soft, rgba(91, 155, 255, 0.14));
+  --danger: var(--openldr-danger, #f87171);
+  --danger-soft-bg: var(--hs-danger-soft-bg, rgba(248, 113, 113, 0.12));
+  --danger-soft-border: var(--hs-danger-soft-border, rgba(248, 113, 113, 0.32));
+  --ok: var(--openldr-success, #4ade80);
+  --warn: var(--openldr-warning, #fbbf24);
+  --warn-soft-bg: var(--hs-warn-soft-bg, rgba(251, 191, 36, 0.12));
+  --ring: var(--hs-ring, rgba(91, 155, 255, 0.45));
   color-scheme: dark;
 }
 
@@ -50,7 +73,7 @@
 html, body { height: 100%; }
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font);
   font-size: 14px;
   line-height: 1.45;
   color: var(--text);
@@ -87,7 +110,7 @@ body {
   margin: 0;
   padding: 16px;
   border: 1px dashed var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   color: var(--text-muted);
   background: var(--surface);
 }
@@ -95,7 +118,7 @@ body {
   margin: 12px 0 0;
   padding: 8px 12px;
   border: 1px solid var(--danger-soft-border);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--danger-soft-bg);
   color: var(--danger);
 }
@@ -107,7 +130,7 @@ body {
   min-height: 36px;
   padding: 7px 16px;
   border: 1px solid var(--accent);
-  border-radius: 7px;
+  border-radius: var(--radius);
   background: var(--accent);
   color: var(--accent-contrast);
   cursor: pointer;
@@ -133,7 +156,7 @@ body {
   padding: 12px 14px;
   text-align: left;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
   cursor: pointer;
@@ -149,7 +172,7 @@ body {
   padding: 0;
   list-style: none;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .cs-rows li {
@@ -184,7 +207,7 @@ body {
   min-height: 36px;
   padding: 7px 11px;
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
 }
@@ -197,7 +220,7 @@ body {
   margin-top: 16px;
   padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .cs-run-head { display: flex; align-items: center; gap: 10px; font-weight: 600; }
@@ -213,7 +236,7 @@ body {
   margin: 12px 0 0;
   padding: 8px 12px;
   border: 1px solid var(--warn);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--warn-soft-bg);
   color: var(--warn);
   font-weight: 600;
@@ -222,7 +245,7 @@ body {
 .cs-run-head .cs-muted { font-weight: 400; }
 
 /* The set table scrolls inside its own box, so a narrow screen never scrolls the page sideways. */
-.cs-table-wrap { margin-top: 12px; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+.cs-table-wrap { margin-top: 12px; max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .cs-table { width: 100%; border-collapse: collapse; }
 .cs-table th, .cs-table td { padding: 7px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .cs-table th { font-weight: 500; color: var(--text-muted); background: var(--surface-2); }
@@ -247,7 +270,7 @@ body {
   min-width: 170px;
   padding: 4px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
 }
@@ -259,7 +282,7 @@ body {
   text-align: left;
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text);
   cursor: pointer;
 }
@@ -285,7 +308,7 @@ body {
   overflow-y: auto;
   padding: 18px 20px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
   background: var(--surface);
   color: var(--text);
   overflow-wrap: anywhere;
@@ -335,7 +358,7 @@ select.cs-input:disabled { background: var(--surface-2); color: var(--text-muted
 /* The check run: the four counts, then the label counts. */
 .cs-subhead { font-size: 14px; margin: 16px 0 6px; }
 .cs-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0 0; }
-.cs-count { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); min-width: 0; }
+.cs-count { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); min-width: 0; }
 .cs-count dt { font-size: 12px; }
 .cs-count dd { margin: 2px 0 0; font-size: 16px; overflow-wrap: anywhere; }
 .cs-labels { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--text-muted); }
@@ -391,7 +414,7 @@ select.cs-input:disabled { background: var(--surface-2); color: var(--text-muted
 
 /* A finding's values, one line each, and the rule's code small under the message. */
 .cs-line { display: block; }
-.cs-code { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.cs-code { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); font-family: var(--mono); overflow-wrap: anywhere; }
 /* "Only differences" above a table. */
 .cs-check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; margin: 4px 0 0; cursor: pointer; }
 .cs-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
@@ -414,7 +437,7 @@ select.cs-input:disabled { background: var(--surface-2); color: var(--text-muted
     margin-bottom: 8px;
     padding: 10px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: var(--surface);
   }
   .cs-table.cs-stack td { display: block; grid-column: 1 / -1; padding: 0; border: none; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
