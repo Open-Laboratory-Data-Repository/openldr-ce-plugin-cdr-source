@@ -56,6 +56,9 @@ interface CheckOps {
   stop(runId: string): Promise<CheckRun>;
   held(input: { copyId: string; reason?: string; label?: string; offset: number; limit: number }): Promise<{ rows: HeldRow[]; total: number }>;
   heldItem(input: { copyId: string; key: string }): Promise<HeldItem | null>;
+  /** The same rows as `held`, in the same order, each with its findings and check. `limit` is 1
+   *  to 200. Present on a CE that has it; absent on an older one. */
+  heldItems?(input: { copyId: string; reason?: 'held' | 'error'; label?: string; offset: number; limit: number }): Promise<{ items: HeldItem[]; total: number }>;
 }
 
 /** The check operations. A CE without them gives a plain error, which the tab shows. */
@@ -73,6 +76,15 @@ export const checkApi = {
   stop: (runId: string) => checks().stop(runId),
   held: (input: { copyId: string; reason?: string; label?: string; offset: number; limit: number }) => checks().held(input),
   heldItem: (input: { copyId: string; key: string }) => checks().heldItem(input),
+  /** Whether this CE has the batch read of held requests with their findings. */
+  hasHeldItems: (): boolean => {
+    try { return typeof checks().heldItems === 'function'; } catch { return false; }
+  },
+  heldItems: (input: { copyId: string; reason?: 'held' | 'error'; label?: string; offset: number; limit: number }) => {
+    const ops = checks();
+    if (!ops.heldItems) throw new Error('NO_HELD_ITEMS');
+    return ops.heldItems(input);
+  },
 };
 
 /** A run in one of these is still changing, so the page reads it again. */
@@ -83,3 +95,21 @@ export const canStopCheck = (s: string): boolean => s === 'queued' || s === 'run
 export const canRestartCheck = (s: string): boolean => s === 'stopped' || s === 'completed' || s === 'failed';
 /** A copy made with role reference holds the reference rows. Any other copy is a source copy. */
 export const isReferenceCopy = (c: CopyRun): boolean => c.options.role === 'reference';
+
+// Saving a file. The page runs in a sandboxed frame and cannot download by itself, so CE hands
+// the text to the browser. CE's page SDK on main does not type this yet, so its shape is pinned here.
+export type FileMime = 'text/csv' | 'application/json' | 'text/plain';
+export interface FilesOps {
+  /** Hands the host a text file to save. Present on a CE that has it; absent on an older one. */
+  download(input: { filename: string; mime: FileMime; text: string }): Promise<void>;
+}
+
+/** The host's file operation, or null on a CE without it. Where it is null, no export is offered. */
+export function filesApi(): FilesOps | null {
+  try {
+    const files = (getOpenldr() as unknown as { files?: FilesOps }).files;
+    return files && typeof files.download === 'function' ? files : null;
+  } catch {
+    return null;
+  }
+}

@@ -50,3 +50,30 @@ export function blurToBody() {
 }
 
 export { screen };
+
+/** Reads back a file the page made with csv.ts: no byte order mark, one array per line. Enough
+ *  for the made-up data in the tests: no line break inside a cell. */
+export function parseCsv(text: string): string[][] {
+  expect(text.charCodeAt(0)).toBe(0xfeff);
+  return text.slice(1).split('\r\n').filter((l) => l !== '').map((line) => {
+    const cells: string[] = [];
+    let at = 0;
+    while (at < line.length) {
+      expect(line[at]).toBe('"');
+      let end = at + 1;
+      let cell = '';
+      for (;;) {
+        const q = line.indexOf('"', end);
+        if (line[q + 1] === '"') { cell += line.slice(end, q + 1); end = q + 2; continue; }
+        cell += line.slice(end, q);
+        at = q + 2;
+        break;
+      }
+      cells.push(cell);
+    }
+    return cells;
+  });
+}
+
+/** The data-testids of the items in the open menu. */
+export const openMenuItems = () => screen.queryAllByRole('menuitem').map((i) => i.getAttribute('data-testid'));

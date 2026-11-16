@@ -3,6 +3,7 @@ import { MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { TablePagination } from '@/components/ui/table-pagination';
+import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/cn';
 
 // Small parts the three tabs share. Each is built from the copied studio components.
@@ -65,9 +66,20 @@ function firstItem(e: Event) {
 
 export { DropdownMenuItem as MenuItem };
 
-/** The studio's form grid: label left, field right (Connectors.tsx). */
-export function FormGrid({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3', className)}>{children}</div>;
+/** The studio's form grid: label left, field right (Connectors.tsx). On a wide frame two fields
+ *  share a row. Rows align at the top, and each label is as tall as its control, so a label sits
+ *  level with its input and a help line under the input never moves it. */
+export function FormGrid({ children, className, testId }: { children: ReactNode; className?: string; testId?: string }) {
+  return (
+    <div className={cn('grid grid-cols-[auto_1fr] items-start gap-x-4 gap-y-3 lg:grid-cols-[auto_1fr_auto_1fr]', className)} data-testid={testId}>
+      {children}
+    </div>
+  );
+}
+
+/** A form label, as tall as an input, so it centres on the control and not on the help line. */
+export function FieldLabel({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
+  return <Label htmlFor={htmlFor} className="flex h-9 items-center whitespace-nowrap">{children}</Label>;
 }
 
 /** The field column of a form row: the control, then a problem line and a help line. */
@@ -131,6 +143,12 @@ export function usePaged<T>(rows: T[], start = 25) {
   );
   return { shown, bar, reset: () => setPage(0) };
 }
+
+/** The studio's table style, as pages/Users.tsx draws it: a sticky header, a closing rule under
+ *  the last row, and its row hover. */
+export const TABLE_HEAD = 'sticky top-0 z-10 bg-background';
+export const TABLE_BODY = '[&_tr:last-child]:border-b';
+export const TABLE_ROW = 'transition-colors hover:bg-[rgba(70,130,180,0.08)]';
 
 /** On a phone a table in a sheet becomes a stack of blocks, each cell named by its column, so
  *  nothing scrolls sideways. The cells carry `data-label`; these classes draw it. */

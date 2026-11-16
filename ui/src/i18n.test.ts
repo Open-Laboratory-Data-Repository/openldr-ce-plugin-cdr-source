@@ -27,8 +27,9 @@ describe('page strings', () => {
     }
   });
 
+  // The studio's shell shows the plugin's name above the frame, so the page has no title string.
   it('is titled CDR source in every language', () => {
-    for (const locale of ['en', 'fr', 'pt'] as const) expect(bundles[locale].title).toBe('CDR source');
+    for (const locale of ['en', 'fr', 'pt'] as const) expect(bundles[locale]).not.toHaveProperty('title');
   });
 
   it('has no key the page never uses', () => {
@@ -39,7 +40,7 @@ describe('page strings', () => {
     const files = (import.meta as unknown as {
       glob: (pattern: string[], opts: { query: string; import: string; eager: true }) => Record<string, string>;
     }).glob(['./*.ts', './*.tsx', './components/ui/*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./i18n.ts'], { query: '?raw', import: 'default', eager: true });
-    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './HeldPanel.tsx', './api.ts', './main.tsx', './names.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx']);
+    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './HeldPanel.tsx', './api.ts', './csv.ts', './exports.ts', './held-data.ts', './main.tsx', './menu.tsx', './names.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx']);
     // The copied pagination bar reads its four strings from the page's bundle.
     expect(Object.keys(files)).toContain('./components/ui/table-pagination.tsx');
     const source = Object.values(files).join('\n');
@@ -56,16 +57,16 @@ describe('page strings', () => {
       ...['B', 'KiB', 'MiB', 'GiB', 'TiB'].map((u) => `size.${u}`),
     ]);
     const unused = Object.keys(bundles.en).filter((k) => !literals.has(k) && !built.has(k));
-    expect(unused).toEqual([]);
+    expect(unused, unused.join(' ')).toEqual([]);
     // And the other way: every key built from a list is in the bundle.
     expect([...built].filter((k) => !(k in bundles.en))).toEqual([]);
   });
 
-  // The page has two dots menus, so a screen reader must hear two names.
-  it('names the page menu and the copy card menu apart in every language', () => {
+  // The page has one dots menu on the tab line, and each copy row has its own: two names.
+  it('names the page menu and the copy row menu apart in every language', () => {
     for (const locale of ['en', 'fr', 'pt'] as const) {
-      expect(bundles[locale]['copy.actions']).toBeTruthy();
-      expect(bundles[locale]['copy.actions']).not.toBe(bundles[locale]['copy.menu']);
+      expect(bundles[locale]['page.actions']).toBeTruthy();
+      expect(bundles[locale]['page.actions']).not.toBe(bundles[locale]['copy.menu']);
     }
   });
 
@@ -81,7 +82,7 @@ describe('page strings', () => {
 
   it('fills in {name} placeholders', () => {
     setLocale('en');
-    expect(t('copy.summaryDone', { n: 3 })).toBe('Requests copied: 3.');
+    expect(t('held.count', { n: 3 })).toBe('3 held');
   });
 
   // The page builds these keys from a status or a state, so a missing one would show as the bare
@@ -122,20 +123,20 @@ describe('page strings', () => {
   // Portuguese string that is the English one copied is a missed translation.
   const NEW_KEYS = [
     'tabs.label', 'tab.copy', 'tab.check', 'tab.held',
-    'options.role', 'options.roleHelp', 'options.role.source', 'options.role.reference',
+    'options.role', 'options.roleHelp.source', 'options.roleHelp.reference', 'options.role.source', 'options.role.reference',
     'options.v1Db', 'options.v1DbHelp', 'options.requestIdPrefix', 'options.requestIdPrefixHelp', 'problem.refPrefix',
-    'check.help', 'check.none', 'check.loadError', 'check.copiesHeading', 'check.source', 'check.reference', 'check.noReference',
-    'check.optionsHeading', 'check.opt.site', 'check.opt.labCode', 'check.opt.labCodeHelp', 'check.opt.labName', 'check.opt.labNameHelp',
+    'check.help', 'check.none', 'check.loadError', 'check.source', 'check.reference', 'check.noReference',
+    'check.opt.site', 'check.opt.labCode', 'check.opt.labCodeHelp', 'check.opt.labName', 'check.opt.labNameHelp',
     'check.opt.tz', 'check.opt.tzHelp', 'check.opt.requestIdPrefix', 'check.opt.requestIdPrefixHelp', 'check.opt.pocFormat',
     'check.site.tanzania', 'check.poc.facility_ward', 'check.poc.district_facility_ward',
     'problem.site', 'problem.labCode', 'problem.tz', 'problem.decodePrefix', 'problem.pocFormat',
-    'check.actions', 'check.start', 'check.restart', 'check.stop', 'check.starting', 'check.startError', 'check.locked',
+    'check.start', 'check.restart', 'check.stop', 'check.starting', 'check.startError', 'check.locked',
     'check.status.queued', 'check.status.running', 'check.status.waiting', 'check.status.stopping', 'check.status.stopped', 'check.status.completed', 'check.status.failed',
     'check.count.read', 'check.count.saved', 'check.count.held', 'check.count.failed', 'check.labelsHeading', 'check.labelCount',
     'check.waiting', 'check.updated',
     'label.passed', 'label.unchecked', 'label.held_rules', 'label.held_check', 'label.held_both', 'label.other',
     'held.help', 'held.none', 'held.copy', 'held.filter', 'held.filter.all', 'held.filter.error', 'held.empty', 'held.emptyFiltered',
-    'held.col.request', 'held.col.why', 'held.col.when', 'held.why.held', 'held.why.error', 'table.range', 'table.unknownTotalRange', 'table.prev', 'table.next', 'table.rowsPerPage', 'detail.panel_index', 'detail.observation_code', 'source.menu',
+    'held.col.request', 'held.col.why', 'held.col.when', 'held.why.held', 'held.why.error', 'table.range', 'table.unknownTotalRange', 'table.prev', 'table.next', 'table.rowsPerPage', 'detail.panel_index', 'detail.observation_code',
     'held.detailLoading', 'held.detailError', 'held.gone', 'held.close', 'held.errorLine',
     'held.findings', 'held.findingsNone', 'held.col.severity', 'held.col.message', 'held.col.values',
     'severity.error', 'severity.warn', 'severity.info',
@@ -168,9 +169,9 @@ describe('page strings', () => {
   });
 
   it('says a reference copy needs its own connector, in every language', () => {
-    expect(bundles.en['options.roleHelp']).toMatch(/connector of its own/);
-    expect(bundles.fr['options.roleHelp']).toMatch(/son propre connecteur/);
-    expect(bundles.pt['options.roleHelp']).toMatch(/conector próprio/);
+    expect(bundles.en['copy.intro']).toMatch(/Each connector holds one copy/);
+    expect(bundles.fr['copy.intro']).toMatch(/Chaque connecteur contient une copie/);
+    expect(bundles.pt['copy.intro']).toMatch(/Cada conector contém uma cópia/);
   });
 
   it('calls the label counts a breakdown', () => {

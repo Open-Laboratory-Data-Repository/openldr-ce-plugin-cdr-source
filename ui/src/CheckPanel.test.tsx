@@ -3,12 +3,13 @@ import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun } from './api';
 import { NO_REFERENCE } from './CheckPanel';
-import { chooseOption, pressMenu, readOptions, valueOf } from './testing/ui';
+import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions, valueOf } from './testing/ui';
 import { checkRun, copyRun, setupFake, type FakeCheck } from './testing/fake';
 
 // Layer proven here: the Check tab's own logic against a fake SDK, in jsdom. Not proven: CE's
 // check operations, the iframe, layout at phone width. The browser check on a live CE covers those.
-// Selects and menus are Radix parts drawn into document.body; testing/ui.ts drives them.
+// Selects and menus are Radix parts drawn into document.body; testing/ui.ts drives them. The
+// tab's actions are in the page's one dots menu, on the tab line (`page-actions`).
 
 const source = copyRun({ id: 'cp1', connectorId: 'ms' });
 const reference = copyRun({ id: 'cp2', connectorId: 'ref', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
@@ -18,7 +19,7 @@ const allCopies = [source, reference, unfinished, unfinishedRef];
 
 const pane = () => screen;
 const byId = (id: string) => pane().getByTestId(id);
-const click = (id: string) => (id === 'check-actions' ? pressMenu(byId(id)) : fireEvent.click(byId(id)));
+const click = (id: string) => (id === 'page-actions' ? pressMenu(byId(id)) : fireEvent.click(byId(id)));
 const type = (id: string, value: string) => fireEvent.input(byId(id), { target: { value } });
 const choose = (id: string, value: string) => chooseOption(byId(id), value);
 const optionTexts = (id: string) => readOptions(byId(id)).map(([, text]) => text);
@@ -55,7 +56,8 @@ describe('the Check tab', () => {
     await openCheck({}, [unfinished]);
     expect(byId('check-none').textContent).toMatch(/Copy tab/);
     expect(pane().queryByTestId('check-source')).toBeNull();
-    expect(pane().queryByTestId('check-actions')).toBeNull();
+    // The page menu on the tab line offers nothing on this tab.
+    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('Start sends the chosen copies and the decode options', async () => {
@@ -64,7 +66,7 @@ describe('the Check tab', () => {
     choose('check-reference', 'cp2');
     fillGood();
     type('check-opt-labName', ' Main lab ');
-    click('check-actions');
+    click('page-actions');
     expect(menuItems()).toEqual(['check-start']);
     click('check-start');
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
@@ -83,7 +85,7 @@ describe('the Check tab', () => {
     choose('check-reference', NO_REFERENCE);
     fillGood();
     choose('check-opt-pocFormat', 'district_facility_ward');
-    click('check-actions');
+    click('page-actions');
     click('check-start');
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     expect(start.mock.calls[0]![0]).toMatchObject({ copyId: 'cp1', referenceCopyId: null, options: { poc_format: 'district_facility_ward' } });
@@ -95,10 +97,10 @@ describe('the Check tab', () => {
     type('check-opt-labCode', 'TDS');
     type('check-opt-tz', '3 hours');
     expect(byId('check-problem-tz').textContent).toMatch(/\+03:00/);
-    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
     type('check-opt-tz', 'Z');
     expect(pane().queryByTestId('check-problem-tz')).toBeNull();
-    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(false);
+    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('has no Start while a run is live; Stop calls stop and the form is read-only', async () => {
@@ -110,20 +112,20 @@ describe('the Check tab', () => {
     expect((byId('check-opt-labCode') as HTMLInputElement).readOnly).toBe(true);
     expect(valueOf(byId('check-reference'))).toBe('cp2');
     expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(true);
-    click('check-actions');
+    click('page-actions');
     expect(menuItems()).toEqual(['check-stop']);
     click('check-stop');
     await waitFor(() => expect(stop).toHaveBeenCalledWith('ck1'));
     await waitFor(() => expect(byId('check-status').textContent).toMatch(/Stopping/));
     // Stopping: nothing can be done, so the menu does not open.
-    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('offers Start again, not Start, once a run has finished', async () => {
     const done = checkRun({ status: 'completed', finishedAt: '2026-11-16T09:00:00.000Z' });
     const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
     await openCheck({ list: async () => [done], status: async () => done, start });
-    click('check-actions');
+    click('page-actions');
     expect(menuItems()).toEqual(['check-restart']);
     expect(byId('check-restart').textContent).toBe('Start again');
     click('check-restart');
@@ -175,7 +177,7 @@ describe('the Check tab', () => {
   it('shows why a start was refused', async () => {
     await openCheck({ start: async () => { throw new Error('COPY_NOT_COMPLETED'); } });
     fillGood();
-    click('check-actions');
+    click('page-actions');
     click('check-start');
     expect((await pane().findByTestId('check-start-error')).textContent).toContain('COPY_NOT_COMPLETED');
   });
@@ -220,7 +222,7 @@ describe('the Check tab after review', () => {
     expect(pane().queryByTestId('check-problem-labCode')).toBeNull();
     expect(pane().queryByTestId('check-problem-tz')).toBeNull();
     // Start is still not offered: the form is not valid yet.
-    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
     type('check-opt-labCode', ' ');
     expect(byId('check-problem-labCode').textContent).toMatch(/Required/);
     expect(pane().queryByTestId('check-problem-tz')).toBeNull();
@@ -260,29 +262,29 @@ describe('the Check tab after review', () => {
     const list = vi.fn(async () => (calls++ === 0 ? [] : [checkRun({ status: 'running' })]));
     await openCheck({ list, start: async () => { throw new Error('RUN_IS_LIVE'); }, status: async () => checkRun({ status: 'running' }) });
     fillGood();
-    click('check-actions');
+    click('page-actions');
     click('check-start');
     expect((await pane().findByTestId('check-start-error')).textContent).toContain('RUN_IS_LIVE');
     await waitFor(() => expect(byId('check-status').textContent).toBe('Checking'));
-    click('check-actions');
+    click('page-actions');
     expect(menuItems()).toEqual(['check-stop']);
   });
 
   it('after a start, gives focus to the menu button once it is on again, never leaving it on the page body', async () => {
     await openCheck();
     fillGood();
-    click('check-actions');
+    click('page-actions');
     click('check-start');
     await waitFor(() => expect(byId('check-status').textContent).toMatch(/Queued/));
     // Queued: Stop is offered, so the button is on.
-    await waitFor(() => expect(document.activeElement).toBe(byId('check-actions')));
+    await waitFor(() => expect(document.activeElement).toBe(byId('page-actions')));
   });
 
   it('after a start that leaves nothing to do, gives focus to the status line', async () => {
     // The server answers with a run that is already stopping: no item is usable, the button is off.
     await openCheck({ start: async (input) => checkRun({ ...input, status: 'stopping' }), status: async () => checkRun({ status: 'stopping' }) });
     fillGood();
-    click('check-actions');
+    click('page-actions');
     click('check-start');
     await waitFor(() => expect(byId('check-status').textContent).toMatch(/Stopping/));
     await waitFor(() => expect(document.activeElement).toBe(byId('check-status')));
@@ -409,12 +411,79 @@ describe('the Check tab: fixes of P3', () => {
     fireEvent.click(screen.getByTestId('tab-check'));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     fillGood();
-    click('check-actions');
+    click('page-actions');
     click('check-start');
     await waitFor(() => expect(byId('check-status').textContent).toMatch(/Queued/));
     // The old read answers now, from before the start: no run.
     await act(async () => { answer([]); await new Promise((r) => setTimeout(r, 20)); });
     expect(pane().queryByTestId('check-status')?.textContent).toMatch(/Queued/);
+  });
+});
+
+describe('the Check tab: the menu on the tab line and the summary export (fix round 1)', () => {
+  const saver = () => vi.fn(async (_input: { filename: string; mime: string; text: string }) => {});
+  async function openWith(check: Partial<FakeCheck>, files?: { download: ReturnType<typeof saver> }) {
+    setupFake({ copies: allCopies, check, files });
+    const view = render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await screen.findByTestId('check-panel');
+    await waitFor(() => expect(pane().queryByTestId('check-loading')).toBeNull());
+    return view;
+  }
+
+  it('offers the items of each run state, and the export only on a CE that can save files', async () => {
+    const cases: Array<[CheckRun | null, string[]]> = [
+      [null, []],
+      [checkRun({ status: 'running' }), ['check-stop']],
+      [checkRun({ status: 'stopping' }), []],
+      [checkRun({ status: 'completed' }), ['check-restart']],
+    ];
+    for (const [run, want] of cases) {
+      resetLocale();
+      const view = await openWith({ list: async () => (run ? [run] : []), status: async () => run });
+      if (want.length === 0) {
+        expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
+      } else {
+        click('page-actions');
+        expect(openMenuItems()).toEqual(want);
+      }
+      view.unmount();
+      await act(() => new Promise((r) => setTimeout(r, 0)));
+    }
+  });
+
+  it('adds Export summary under a separator when the host can save files', async () => {
+    const done = checkRun({ status: 'completed' });
+    await openWith({ list: async () => [done], status: async () => done }, { download: saver() });
+    click('page-actions');
+    expect(openMenuItems()).toEqual(['check-restart', 'check-export']);
+    expect(screen.getByRole('menu').querySelectorAll('[role="separator"]')).toHaveLength(1);
+  });
+
+  it('exports the summary: each count, each label by name, the status, the times, the copies and the options', async () => {
+    const download = saver();
+    const done = checkRun({
+      status: 'completed', finishedAt: '2026-11-16T09:00:00.000Z',
+      counts: { read: 20053, saved: 18000, held: 2000, failed: 53, resources: 1, labels: { passed: 17000, held_rules: 1500, zz_new: 3 } },
+      options: { site: 'tanzania', labCode: '=CMD', tz: '+03:00', requestIdPrefix: 'TZDISA', poc_format: 'facility_ward' },
+    });
+    await openWith({ list: async () => [done], status: async () => done }, { download });
+    click('page-actions');
+    click('check-export');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    const input = download.mock.calls[0]![0];
+    expect(input.filename).toMatch(/^check-summary-\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(input.mime).toBe('text/csv');
+    expect(parseCsv(input.text)).toEqual([
+      ['Item', 'Value'],
+      ['Read', '20053'], ['Saved', '18000'], ['Held back', '2000'], ['Failed', '53'],
+      ['Passed', '17000'], ['Held by rules', '1500'], ['zz_new', '3'],
+      ['Status', 'Finished'], ['Started', '2026-11-16T08:00:00.000Z'], ['Finished', '2026-11-16T09:00:00.000Z'],
+      ['Source copy', 'Main source'], ['Reference copy', 'Old warehouse'],
+      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', "'+03:00"],
+      ['Option: Request id prefix', 'TZDISA'], ['Option: Point of care in the reference', 'facility_ward'],
+    ]);
   });
 });
 

@@ -45,11 +45,15 @@ export interface FakeCheck {
   stop: (runId: string) => Promise<CheckRun>;
   held: (input: { copyId: string; reason?: string; label?: string; offset: number; limit: number }) => Promise<{ rows: HeldRow[]; total: number }>;
   heldItem: (input: { copyId: string; key: string }) => Promise<HeldItem | null>;
+  heldItems?: (input: { copyId: string; reason?: 'held' | 'error'; label?: string; offset: number; limit: number }) => Promise<{ items: HeldItem[]; total: number }>;
 }
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];
 
-export function setupFake({ copies = [], check = {}, copy = {}, locale }: { copies?: PluginCopyRun[]; check?: Partial<FakeCheck>; copy?: Partial<Copy>; locale?: string } = {}) {
+export interface FakeFiles { download: (input: { filename: string; mime: string; text: string }) => Promise<void> }
+
+/** `files` is the host's save operation. Left out, the fake is a CE without it. */
+export function setupFake({ copies = [], check = {}, copy = {}, locale, files }: { copies?: PluginCopyRun[]; check?: Partial<FakeCheck>; copy?: Partial<Copy>; locale?: string; files?: FakeFiles } = {}) {
   const o = createMockOpenldr({ pluginId: PLUGIN, ...(locale ? { locale } : {}) });
   Object.assign(o.imports, { allowed: async () => connectors });
   Object.assign(o.imports.copy, { list: async () => copies }, copy);
@@ -63,6 +67,7 @@ export function setupFake({ copies = [], check = {}, copy = {}, locale }: { copi
     ...check,
   };
   (o.imports as unknown as { check: FakeCheck }).check = fake;
+  if (files) (o as unknown as { files: FakeFiles }).files = files;
   (window as unknown as { openldr: unknown }).openldr = o;
   return o;
 }

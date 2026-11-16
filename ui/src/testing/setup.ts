@@ -1,4 +1,4 @@
-import { cleanup } from '@testing-library/react';
+import { act, cleanup } from '@testing-library/react';
 
 // Copied in part from openldr_ce apps/studio/src/setupTests.ts (CE commit f324cc1b): Radix uses
 // pointer capture and scrollIntoView, and jsdom has neither, nor a PointerEvent constructor.
@@ -29,4 +29,9 @@ if (typeof globalThis.PointerEvent === 'undefined') {
   globalThis.PointerEvent = PointerEventPolyfill;
 }
 
-afterEach(() => cleanup());
+// Radix gives focus back a tick after a menu or a sheet goes. Let that tick pass before the next
+// test starts, so it never moves focus inside the next test.
+afterEach(async () => {
+  cleanup();
+  await act(() => new Promise((r) => setTimeout(r, 0)));
+});

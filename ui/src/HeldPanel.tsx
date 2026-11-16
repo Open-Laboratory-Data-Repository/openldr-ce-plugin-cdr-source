@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { X } from 'lucide-react';
 import { Bleed } from '@/components/ui/bleed';
 import { Button } from '@/components/ui/button';
@@ -11,127 +14,24 @@ import { StripedEmpty } from '@/components/ui/striped-empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TablePagination } from '@/components/ui/table-pagination';
 import { cn } from '@/lib/cn';
-import { api, checkApi, copyApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
+import { api, checkApi, copyApi, filesApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
 import { formatNumber, formatTime, t } from './i18n';
-import { cmpName, detailKeyName, errorText, fieldName, labelName, severityName, stepName, verdictName } from './names';
+import { cmpName, errorText, fieldName, severityName, verdictName } from './names';
+import { checkOf, findingsOf, FILTERS, sideValue, whyOf, type Filter } from './held-data';
 import { inert } from './CopyPanel';
-import { FormGrid, Note, STACK_CELL, STACK_TABLE, usePaged } from './parts';
+import { DotsMenu, MenuItem, Note, STACK_CELL, STACK_TABLE, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
+import { usePageActions, type PageAction } from './menu';
+import { findingsHeader, listHeader, listRow, readAll, requestRows, saveCsv } from './exports';
 
 const PAGE = 25;
+/** The held list is read this many at a time for an export. */
+const LIST_BATCH = 100;
+/** The batch read of held requests with their findings takes at most this many. */
+const ITEMS_BATCH = 200;
+/** Above this many requests, the full findings export asks first. */
+export const BIG_EXPORT = 50_000;
 
-/** The filter by why. Each sends what CE's held list takes: a label, or the reason `error`. */
-const FILTERS = [
-  { value: 'all', name: 'held.filter.all', query: {} },
-  { value: 'held_rules', name: 'label.held_rules', query: { label: 'held_rules' } },
-  { value: 'held_check', name: 'label.held_check', query: { label: 'held_check' } },
-  { value: 'held_both', name: 'label.held_both', query: { label: 'held_both' } },
-  { value: 'error', name: 'held.filter.error', query: { reason: 'error' } },
-] as const;
-type Filter = (typeof FILTERS)[number]['value'];
-
-// The plugin's own output is read with care: any part may be missing or of another shape, and a
-// row must still draw. The check's output form (`src/check.rs`, `to_json`) names the two sides
-// `source` and `v1`. Those names are data only: the page says Source and Reference.
-type Obj = Record<string, unknown>;
-const asObj = (v: unknown): Obj | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null);
-const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const isPlain = (v: unknown) => v === null || v === undefined || typeof v !== 'object';
-/** An empty list or an empty object: a key with this says nothing, so it is left out. */
-const isEmpty = (v: unknown) => (Array.isArray(v) && v.length === 0) || (asObj(v) !== null && Object.keys(asObj(v)!).length === 0);
-
-/** Any value as plain words: no braces, brackets or quotes. A list joins with commas, an object
- *  gives `key: value` parts. */
-function inline(v: unknown): string {
-  if (v === null || v === undefined) return t('value.none');
-  if (Array.isArray(v)) return v.map(inline).join(', ');
-  const o = asObj(v);
-  if (o) return Object.entries(o).map(([k, x]) => `${k}: ${inline(x)}`).join(' · ');
-  return String(v);
-}
-const text = (v: unknown): string => (v === null || v === undefined ? '' : inline(v));
-/** A value of one side: `(none)` when it is absent or empty, so its line always shows. */
-const sideValue = (v: unknown): string => (v === '' ? t('value.none') : inline(v));
-
-/** One object in a list of details: a pair of dates as a sentence, else its parts. */
-function objectLine(o: Obj): string {
-  if (typeof o.earlier === 'string' && typeof o.later === 'string') {
-    const test = o.test_code === undefined || o.test_code === null ? '' : ` (${inline(o.test_code)})`;
-    return t('finding.pair', {
-      earlier: stepName(o.earlier), earlierValue: inline(o.earlier_value), later: stepName(o.later), laterValue: inline(o.later_value), test,
-    });
-  }
-  return inline(o);
-}
-
-/** A list of details: one line per object when it holds only objects, else one line of values. */
-const listLines = (v: unknown[]): string[] => (v.every((x) => asObj(x)) ? v.map((x) => objectLine(x as Obj)) : [inline(v)]);
-
-/** The lines of a finding's values: where it is, then what it saw. Keys get plain names where
- *  the page knows them; a key with an empty value is left out. */
-function valueLines(f: Obj): string[] {
-  const out: string[] = [];
-  for (const k of ['panel_code', 'panel_index', 'observation_code']) if (k in f) out.push(`${detailKeyName(k)}: ${inline(f[k])}`);
-  if (Array.isArray(f.details)) {
-    if (f.details.length > 0) out.push(...listLines(f.details));
-    return out;
-  }
-  if (f.details !== undefined && f.details !== null && !asObj(f.details)) {
-    out.push(inline(f.details));
-    return out;
-  }
-  for (const [k, v] of Object.entries(asObj(f.details) ?? {})) {
-    if (isEmpty(v)) continue;
-    if (Array.isArray(v) && v.every((x) => asObj(x))) out.push(...listLines(v));
-    else out.push(`${detailKeyName(k)}: ${inline(v)}`);
-  }
-  return out;
-}
-
-interface Finding { severity: string; rule: string; message: string; values: string[] }
-function findingsOf(raw: unknown): Finding[] {
-  return asList(raw).map((x) => {
-    const f = asObj(x) ?? {};
-    return { severity: text(f.severity), rule: text(f.class), message: text(f.message), values: valueLines(f) };
-  });
-}
-
-interface FieldRow { field: string; source: unknown; reference: unknown; status: string; reason: string }
-function fieldsOf(raw: unknown): FieldRow[] {
-  return asList(raw).map((x) => {
-    const f = asObj(x) ?? {};
-    return { field: isPlain(f.field) ? text(f.field) : '', source: f.source, reference: f.v1, status: text(f.status), reason: text(f.reason) };
-  });
-}
-
-/** Rows that differ first, each group in its own order. */
-const differencesFirst = <T extends { status: string }>(list: T[]): T[] => [...list.filter((r) => r.status !== 'match'), ...list.filter((r) => r.status === 'match')];
-
-/** The check: its verdict, the request's fields, and the results that are not the same. */
-function checkOf(raw: unknown) {
-  const c = asObj(raw);
-  if (!c) return null;
-  const status = text(c.status);
-  const fields = differencesFirst(fieldsOf(c.fields));
-  const res = asObj(c.results);
-  // One table row per field of each result. The result's name is on each of its rows.
-  const results = differencesFirst(asList(res?.rows).flatMap((x) => {
-    const r = asObj(x) ?? {};
-    const name = `${text(r.panel_code)} / ${text(r.param_code)}`;
-    const fs = fieldsOf(r.fields);
-    return fs.length === 0
-      ? [{ name, field: '', source: undefined, reference: undefined, status: text(r.status), reason: '' }]
-      : fs.map((f) => ({ ...f, name }));
-  }));
-  const n = (k: string) => (typeof res?.[k] === 'number' ? (res[k] as number) : null);
-  const summary = res && n('total') !== null
-    ? { total: n('total') ?? 0, match: n('match') ?? 0, mismatch: n('mismatch') ?? 0, onlySource: n('only_source') ?? 0, onlyReference: n('only_v1') ?? 0 }
-    : null;
-  return { status, fields, results, summary, hasResults: res !== null };
-}
-
-const whyOf = (r: HeldRow): string => (r.reason === 'error'
-  ? t('held.why.error', { code: r.error ?? '' })
-  : r.label ? labelName(r.label) : t('held.why.held'));
+type ExportKind = 'list' | 'page' | 'all';
 
 /**
  * The requests a check held back, a page at a time, with a filter by why. A row opens a sheet
@@ -153,6 +53,15 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [open, setOpen] = useState<HeldRow | null>(null);
   const [detail, setDetail] = useState<{ item: HeldItem | null } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  // An export under way: how far it has read. Cancel sets `cancelExport`, and nothing is saved.
+  const [exporting, setExporting] = useState<{ kind: ExportKind; n: number; total: number } | null>(null);
+  const cancelExport = useRef(false);
+  const [exportFailed, setExportFailed] = useState(false);
+  // The full findings export of more than BIG_EXPORT requests waits for a yes.
+  const [askBig, setAskBig] = useState<number | null>(null);
+  const [detailMenu, setDetailMenu] = useState(false);
+  const detailMenuButton = useRef<HTMLButtonElement>(null);
+  const progressLine = useRef<HTMLParagraphElement>(null);
   // Bumped to read the list again with the same copy, filter and page.
   const [reads, setReads] = useState(0);
   const opener = useRef<HTMLElement | null>(null);
@@ -261,6 +170,82 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     return () => { cancelled = true; };
   }, [open]);
 
+  const rows = page?.rows ?? [];
+  const total = page?.total ?? 0;
+  const query = FILTERS.find((f) => f.value === filter)!.query;
+  const files = filesApi();
+
+  /** Runs one export: reads with progress, then hands the file to the host. A failure shows a
+   *  fixed line, since the error of a save could carry part of the file. */
+  async function runExport(kind: ExportKind, build: (progress: (n: number, of: number) => void, cancelled: () => boolean) => Promise<{ name: string; header: string[]; rows: string[][] } | null>) {
+    cancelExport.current = false;
+    setExportFailed(false);
+    setExporting({ kind, n: 0, total: 0 });
+    try {
+      const out = await build((n, of) => { if (!cancelExport.current) setExporting({ kind, n, total: of }); }, () => cancelExport.current);
+      if (out && !cancelExport.current) await saveCsv(out.name, out.header, out.rows);
+    } catch {
+      if (!cancelExport.current) setExportFailed(true);
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  const exportList = (id: string) => runExport('list', async (progress, cancelled) => {
+    const batches = await readAll(async (offset, limit) => {
+      const next = await checkApi.held({ copyId: id, ...query, offset, limit });
+      return { items: next.rows, total: next.total };
+    }, LIST_BATCH, progress, cancelled);
+    return batches ? { name: 'held-requests', header: listHeader(), rows: batches.flat().map(listRow) } : null;
+  });
+
+  const exportPage = (shownRows: HeldRow[]) => runExport('page', async (progress, cancelled) => {
+    const pieces: string[][][] = [];
+    for (let i = 0; i < shownRows.length; i += 1) {
+      if (cancelled()) return null;
+      const r = shownRows[i]!;
+      const item = await checkApi.heldItem({ copyId: r.copyId, key: r.key });
+      if (item) pieces.push(requestRows(item, true));
+      progress(i + 1, shownRows.length);
+    }
+    return cancelled() ? null : { name: 'held-findings', header: findingsHeader(), rows: pieces.flat() };
+  });
+
+  const exportAll = (id: string) => runExport('all', async (progress, cancelled) => {
+    const batches = await readAll((offset, limit) => checkApi.heldItems({ copyId: id, ...query, offset, limit }), ITEMS_BATCH, progress, cancelled);
+    // One piece of rows per batch, joined once at the end.
+    return batches ? { name: 'held-findings-all', header: findingsHeader(), rows: batches.flatMap((b) => b.flatMap((item) => requestRows(item, true))) } : null;
+  });
+
+  async function exportRequest(item: HeldItem) {
+    setExportFailed(false);
+    try {
+      await saveCsv('held-request', findingsHeader(), requestRows(item, false));
+    } catch {
+      setExportFailed(true);
+    }
+  }
+
+  // The page menu's items on this tab.
+  const checkedNow = runs.length > 0 && copyId !== '';
+  const items: PageAction[] = [];
+  if (loaded) {
+    items.push({ id: 'held-refresh', label: t('held.refresh'), onSelect: () => { void load(() => false); setReads((n) => n + 1); } });
+    if (exporting) {
+      items.push({ id: 'held-export-cancel', label: t('export.cancel'), separatorBefore: true, onSelect: () => { cancelExport.current = true; setExporting(null); } });
+    } else if (files && checkedNow) {
+      const exports: PageAction[] = [];
+      if (total > 0) exports.push({ id: 'held-export-list', label: t('export.list'), onSelect: () => { void exportList(copyId); } });
+      if (rows.length > 0) exports.push({ id: 'held-export-page', label: t('export.page'), onSelect: () => { void exportPage(rows); } });
+      if (total > 0 && checkApi.hasHeldItems()) {
+        exports.push({ id: 'held-export-all', label: t('export.all'), onSelect: () => { if (total > BIG_EXPORT) setAskBig(total); else void exportAll(copyId); } });
+      }
+      if (exports[0]) exports[0].separatorBefore = true;
+      items.push(...exports);
+    }
+  }
+  usePageActions('held', items, () => progressLine.current);
+
   if (!loaded) return <div data-testid="held-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>;
 
   const nameOfCopy = (id: string) => {
@@ -269,8 +254,6 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   };
   // One run per source copy, so the copies that have held rows are the copies of the runs.
   const checked = [...new Set(runs.map((r) => r.copyId))];
-  const rows = page?.rows ?? [];
-  const total = page?.total ?? 0;
   const close = () => setOpen(null);
   // The row's own button, found again by key in case the list was drawn again.
   const backToRow = (key: string) => {
@@ -279,58 +262,68 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="held-panel">
-      <div className="flex flex-col gap-4" data-testid="held-main" {...inert(open !== null)}>
+    <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="held-panel">
+      <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="held-main" {...inert(open !== null)}>
         <Note tone="muted">{t('held.help')}</Note>
         {loadError ? <Note tone="error" testId="held-load-error">{t('check.loadError', { error: loadError })}</Note> : null}
         {checked.length === 0 ? (
-          <div data-testid="held-none" className="min-h-[16rem]"><StripedEmpty className="min-h-[16rem] p-4 text-center">{t('held.none')}</StripedEmpty></div>
+          <div data-testid="held-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('held.none')}</StripedEmpty></div>
         ) : (
           <>
-            <FormGrid>
-              <Label htmlFor="held-copy" className="whitespace-nowrap">{t('held.copy')}</Label>
+            {/* A compact toolbar above the table, as the studio's Users page: the two filters at a
+                fixed width, and the count of held requests at the right. */}
+            <div className="flex flex-wrap items-center gap-2" data-testid="held-toolbar">
               <Select value={copyId} onValueChange={(v) => { setCopyId(v); setOffset(0); setPage(null); }}>
-                <SelectTrigger id="held-copy" data-testid="held-copy" data-value={copyId} className="w-full min-w-0">
+                <SelectTrigger id="held-copy" aria-label={t('held.copy')} data-testid="held-copy" data-value={copyId} className="h-8 w-56 max-w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {checked.map((id) => <SelectItem key={id} value={id} data-value={id}>{nameOfCopy(id)}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <Label htmlFor="held-filter" className="whitespace-nowrap">{t('held.filter')}</Label>
               <Select value={filter} onValueChange={(v) => { setFilter(v as Filter); setOffset(0); }}>
-                <SelectTrigger id="held-filter" data-testid="held-filter" data-value={filter} className="w-full min-w-0">
+                <SelectTrigger id="held-filter" aria-label={t('held.filter')} data-testid="held-filter" data-value={filter} className="h-8 w-48 max-w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {FILTERS.map((f) => <SelectItem key={f.value} value={f.value} data-value={f.value}>{t(f.name)}</SelectItem>)}
                 </SelectContent>
               </Select>
-            </FormGrid>
+              <span className="ml-auto text-sm text-muted-foreground tabular-nums" data-testid="held-count">
+                {page !== null ? t('held.count', { n: formatNumber(total) }) : null}
+              </span>
+            </div>
+
+            {exporting ? (
+              <Note tone="muted" role="status" tabIndex={-1} ref={progressLine} testId="held-export-progress" className="outline-none">
+                {t('export.reading', { n: formatNumber(exporting.n), total: formatNumber(exporting.total) })}
+              </Note>
+            ) : <span ref={progressLine as unknown as RefObject<HTMLSpanElement>} tabIndex={-1} className="outline-none" />}
+            {exportFailed ? <Note tone="error" testId="held-export-error">{t('export.failed')}</Note> : null}
 
             {listError ? <Note tone="error" testId="held-list-error">{t('check.loadError', { error: listError })}</Note> : null}
             {/* The table is drawn only with rows: on a phone an empty table's header scrolls sideways. */}
             {page === null && !listError ? (
-              <div data-testid="held-list-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>
+              <div data-testid="held-list-loading" className="flex min-h-[16rem] flex-1"><LoadingState label={t('loading')} className="min-h-[16rem] flex-1" /></div>
             ) : null}
             {page !== null && rows.length === 0 ? (
-              <div data-testid="held-empty" className="min-h-[16rem]">
-                <StripedEmpty className="min-h-[16rem] p-4 text-center">{t(filter === 'all' ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
+              <div data-testid="held-empty" className="flex min-h-[16rem] flex-1">
+                <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(filter === 'all' ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
               </div>
             ) : null}
             {rows.length > 0 ? (
-              <Bleed className="flex min-h-[16rem] flex-col border-y border-border">
+              <Bleed className="flex min-h-0 flex-1 flex-col border-t border-border">
                 <Table data-testid="held-table" wrapperClassName="min-h-0 flex-1">
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
+                  <TableHeader className={TABLE_HEAD}>
+                    <TableRow>
                       <TableHead scope="col">{t('held.col.request')}</TableHead>
                       <TableHead scope="col">{t('held.col.why')}</TableHead>
                       <TableHead scope="col">{t('held.col.when')}</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody className={TABLE_BODY}>
                     {rows.map((r) => (
-                      <TableRow key={r.key} data-key={r.key} data-testid={`held-row-${r.key}`}>
+                      <TableRow key={r.key} className={TABLE_ROW} data-key={r.key} data-testid={`held-row-${r.key}`}>
                         <TableCell>
                           <Button variant="ghost" size="sm" className="h-auto px-1 py-0.5 font-mono text-primary hover:text-primary" data-testid={`held-open-${r.key}`} data-held-key={r.key}
                             onClick={(e) => { opener.current = e.currentTarget; lastKey.current = r.key; setOpen(r); }}>
@@ -367,9 +360,24 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
           <SheetHeader className="border-b border-border px-6 py-4">
             <div className="flex items-start justify-between gap-2">
               <SheetTitle className="min-w-0 font-mono [overflow-wrap:anywhere]">{open?.key ?? ''}</SheetTitle>
+              <div className="flex shrink-0 items-center gap-1">
+              {files && detail?.item ? (
+                <DotsMenu
+                  testId="held-detail-actions"
+                  label={t('page.actions')}
+                  open={detailMenu}
+                  onOpenChange={setDetailMenu}
+                  disabled={false}
+                  triggerRef={detailMenuButton}
+                  fallback={() => detailMenuButton.current}
+                >
+                  <MenuItem data-testid="held-detail-export" onSelect={() => { if (detail.item) void exportRequest(detail.item); }}>{t('export.request')}</MenuItem>
+                </DotsMenu>
+              ) : null}
               <Button variant="ghost" size="icon" className="shrink-0" data-testid="held-detail-close" aria-label={t('held.close')} onClick={close}>
                 <X className="h-4 w-4" />
               </Button>
+              </div>
             </div>
             <SheetDescription data-testid="held-detail-why">{open ? whyOf(open) : ''}</SheetDescription>
           </SheetHeader>
@@ -385,6 +393,19 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
           </div>
         </SheetContent>
       </Sheet>
+
+      <AlertDialog open={askBig !== null} onOpenChange={(o) => { if (!o) setAskBig(null); }}>
+        <AlertDialogContent data-testid="held-export-big">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('export.bigTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{askBig !== null ? t('export.bigBody', { n: formatNumber(askBig) }) : null}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="held-export-big-no">{t('copy.cancel')}</AlertDialogCancel>
+            <AlertDialogAction data-testid="held-export-big-yes" onClick={() => { setAskBig(null); void exportAll(copyId); }}>{t('export.bigYes')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -425,17 +446,17 @@ function Detail({ item }: { item: HeldItem }) {
       {findings.length === 0 ? <Note tone="muted" testId="held-findings-none">{t('held.findingsNone')}</Note> : (
         // Each table is a stack of blocks on a phone: each cell names its column (parts.tsx).
         <div className="flex flex-col border-y border-border">
-          <Table data-testid="held-findings" data-stack="" className={STACK_TABLE}>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
+          <Table data-testid="held-findings" data-stack="" wrapperClassName="max-h-[24rem]" className={STACK_TABLE}>
+            <TableHeader className={TABLE_HEAD}>
+              <TableRow>
                 <TableHead scope="col">{H.severity}</TableHead>
                 <TableHead scope="col">{H.message}</TableHead>
                 <TableHead scope="col">{H.values}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className={TABLE_BODY}>
               {pagedFindings.shown.map((f, i) => (
-                <TableRow key={i} data-severity={f.severity}>
+                <TableRow key={i} className={TABLE_ROW} data-severity={f.severity}>
                   <TableCell data-label={H.severity} className={cn(STACK_CELL, 'font-medium', f.severity === 'error' ? 'text-destructive' : f.severity === 'warn' ? 'text-warning' : undefined)}>{severityName(f.severity)}</TableCell>
                   <TableCell data-label={H.message} className={STACK_CELL}>
                     {f.message}
@@ -463,9 +484,9 @@ function Detail({ item }: { item: HeldItem }) {
               <OnlyDiff id="held-check-diff" on={fieldsDiff} onChange={setFieldsDiff} />
               {fields.length === 0 ? <Note tone="muted" testId="held-check-same">{t('held.noDifferences')}</Note> : (
                 <div className="flex flex-col border-y border-border">
-                  <Table data-testid="held-check-fields" data-stack="" className={STACK_TABLE}>
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent">
+                  <Table data-testid="held-check-fields" data-stack="" wrapperClassName="max-h-[24rem]" className={STACK_TABLE}>
+                    <TableHeader className={TABLE_HEAD}>
+                      <TableRow>
                         <TableHead scope="col">{H.field}</TableHead>
                         <TableHead scope="col">{H.source}</TableHead>
                         <TableHead scope="col">{H.reference}</TableHead>
@@ -473,9 +494,9 @@ function Detail({ item }: { item: HeldItem }) {
                         <TableHead scope="col">{H.reason}</TableHead>
                       </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody className={TABLE_BODY}>
                       {pagedFields.shown.map((f, i) => (
-                        <TableRow key={i} data-status={f.status}>
+                        <TableRow key={i} className={TABLE_ROW} data-status={f.status}>
                           <TableCell data-label={H.field} className={cn(STACK_CELL, 'font-medium')}>{fieldName(f.field)}</TableCell>
                           <TableCell data-label={H.source} className={STACK_CELL}>{sideValue(f.source)}</TableCell>
                           <TableCell data-label={H.reference} className={STACK_CELL}>{sideValue(f.reference)}</TableCell>
@@ -507,9 +528,9 @@ function Detail({ item }: { item: HeldItem }) {
                   <OnlyDiff id="held-results-diff" on={resultsDiff} onChange={setResultsDiff} />
                   {results.length === 0 ? <Note tone="muted" testId="held-results-same">{t('held.noDifferences')}</Note> : (
                     <div className="flex flex-col border-y border-border">
-                      <Table data-testid="held-results" data-stack="" className={STACK_TABLE}>
-                        <TableHeader>
-                          <TableRow className="hover:bg-transparent">
+                      <Table data-testid="held-results" data-stack="" wrapperClassName="max-h-[24rem]" className={STACK_TABLE}>
+                        <TableHeader className={TABLE_HEAD}>
+                          <TableRow>
                             <TableHead scope="col">{H.result}</TableHead>
                             <TableHead scope="col">{H.field}</TableHead>
                             <TableHead scope="col">{H.source}</TableHead>
@@ -518,9 +539,9 @@ function Detail({ item }: { item: HeldItem }) {
                             <TableHead scope="col">{H.reason}</TableHead>
                           </TableRow>
                         </TableHeader>
-                        <TableBody>
+                        <TableBody className={TABLE_BODY}>
                           {pagedResults.shown.map((r, i) => (
-                            <TableRow key={i} data-status={r.status}>
+                            <TableRow key={i} className={TABLE_ROW} data-status={r.status}>
                               <TableCell data-label={H.result} className={cn(STACK_CELL, 'font-medium')}>{r.name}</TableCell>
                               <TableCell data-label={H.field} className={STACK_CELL}>{r.field ? fieldName(r.field) : ''}</TableCell>
                               <TableCell data-label={H.source} className={STACK_CELL}>{r.field ? sideValue(r.source) : ''}</TableCell>

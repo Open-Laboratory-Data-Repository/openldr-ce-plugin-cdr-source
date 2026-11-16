@@ -3,7 +3,9 @@ import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun, HeldItem, HeldRow } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
-import { chooseOption, readOptions } from './testing/ui';
+import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions } from './testing/ui';
+import { requestRows } from './exports';
+import { BIG_EXPORT } from './HeldPanel';
 
 // Layer proven here: the Held back tab's own logic against a fake SDK, in jsdom. Not proven:
 // CE's held store, the iframe, layout at phone width, real findings from a real decode.
@@ -52,8 +54,8 @@ const byId = (id: string) => screen.getByTestId(id);
 const choose = (id: string, value: string) => chooseOption(byId(id), value);
 const keysShown = () => within(byId('held-table')).getAllByRole('row').slice(1).map((r) => r.getAttribute('data-key'));
 
-async function openHeld(check: Partial<FakeCheck> = {}) {
-  setupFake({ copies, check: { list: async () => runs, status: async () => runs[0]!, ...check } });
+async function openHeld(check: Partial<FakeCheck> = {}, files?: { download: (input: { filename: string; mime: string; text: string }) => Promise<void> }) {
+  setupFake({ copies, check: { list: async () => runs, status: async () => runs[0]!, ...check }, files });
   render(<App pollMs={5} />);
   await screen.findByTestId('copy-panel');
   fireEvent.click(screen.getByTestId('tab-held'));
@@ -425,6 +427,207 @@ describe('the Held back tab: fixes of P3', () => {
     const next = within(byId('held-detail')).getAllByRole('button', { name: 'Next page' })[0]!;
     await act(async () => { fireEvent.click(next); });
     expect(byId('held-findings').querySelectorAll('tbody tr')).toHaveLength(5);
+  });
+});
+
+describe('the Held back tab: the menu and the exports (fix round 1)', () => {
+  const saver = () => vi.fn(async (_input: { filename: string; mime: string; text: string }) => {});
+  const pageMenu = () => pressMenu(byId('page-actions'));
+  const pick = (id: string) => { pageMenu(); fireEvent.click(byId(id)); };
+  const itemsOf = (key: string, n = 1): HeldItem[] => Array.from({ length: n }, (_, i) => item({ ...heldRow({ key: `${key}${i}` }) }));
+
+  it('offers Refresh, then the exports only on a CE that can save files', async () => {
+    await openHeld({ held: heldOver(rows(3)) });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    pageMenu();
+    expect(openMenuItems()).toEqual(['held-refresh']);
+  });
+
+  it('offers the list and page exports, and the full findings export only with heldItems', async () => {
+    await openHeld({ held: heldOver(rows(3)) }, { download: saver() });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    pageMenu();
+    expect(openMenuItems()).toEqual(['held-refresh', 'held-export-list', 'held-export-page']);
+    expect(screen.getByRole('menu').querySelectorAll('[role="separator"]')).toHaveLength(1);
+  });
+
+  it('offers Export all findings under Export findings of this page when CE has heldItems', async () => {
+    await openHeld({ held: heldOver(rows(3)), heldItems: async () => ({ items: [], total: 0 }) }, { download: saver() });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    pageMenu();
+    expect(openMenuItems()).toEqual(['held-refresh', 'held-export-list', 'held-export-page', 'held-export-all']);
+  });
+
+  it('puts the filters on one toolbar with the count at the right, and the pagination under the table', async () => {
+    await openHeld({ held: heldOver(rows(60)) });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    const bar = byId('held-toolbar');
+    expect(bar.contains(byId('held-copy'))).toBe(true);
+    expect(bar.contains(byId('held-filter'))).toBe(true);
+    expect(byId('held-count').textContent).toBe('60 held');
+    const table = byId('held-table');
+    expect(table.compareDocumentPosition(byId('held-range')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('exports every held request under the filter, 100 at a time, with a guarded formula cell', async () => {
+    const all = [...rows(249), heldRow({ key: '=EVIL()', reason: 'error', label: null, error: 'NO_GROUP' })];
+    const held = heldOver(all);
+    const download = saver();
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    try {
+      await openHeld({ held }, { download });
+      await waitFor(() => expect(keysShown()).toHaveLength(25));
+      pick('held-export-list');
+      await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+      const reads = held.mock.calls.map(([input]) => input).filter((i) => i.limit === 100);
+      expect(reads.map((i) => i.offset)).toEqual([0, 100, 200]);
+      const input = download.mock.calls[0]![0];
+      expect(input.filename).toMatch(/^held-requests-\d{4}-\d{2}-\d{2}\.csv$/);
+      expect(input.mime).toBe('text/csv');
+      const lines = parseCsv(input.text);
+      expect(lines[0]).toEqual(['Request', 'Why', 'Error code', 'Held at']);
+      expect(lines).toHaveLength(251);
+      expect(lines[1]).toEqual(['REQ0001', 'Held by check', '', '2026-11-16T08:10:00.000Z']);
+      expect(lines[250]).toEqual(["'=EVIL()", 'Error: NO_GROUP', 'NO_GROUP', '2026-11-16T08:10:00.000Z']);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('shows how far the list export has read, and Cancel stops it and saves nothing', async () => {
+    const all = rows(250);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const base = heldOver(all);
+    const held = vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => {
+      if (input.limit === 100 && input.offset >= 100) await gate;
+      return base(input);
+    });
+    const download = saver();
+    await openHeld({ held }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    pick('held-export-list');
+    expect((await screen.findByTestId('held-export-progress')).textContent).toBe('Reading 100 of 250');
+    pageMenu();
+    expect(openMenuItems()).toEqual(['held-refresh', 'held-export-cancel']);
+    fireEvent.click(byId('held-export-cancel'));
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(download).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('held-export-progress')).toBeNull();
+  });
+
+  it('exports the findings of the requests on this page: findings, and the checks that differ', async () => {
+    const download = saver();
+    const heldItem = vi.fn(async ({ key }: { key: string }) => item({ ...heldRow({ key }) }));
+    await openHeld({ held: heldOver(rows(2)), heldItem }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    pick('held-export-page');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(heldItem.mock.calls.map(([i]) => i.key)).toEqual(['REQ0001', 'REQ0002']);
+    const input = download.mock.calls[0]![0];
+    expect(input.filename).toMatch(/^held-findings-\d{4}-\d{2}-\d{2}\.csv$/);
+    const lines = parseCsv(input.text);
+    expect(lines[0]).toEqual(['Request', 'Kind', 'Severity or status', 'Rule or field', 'Message or reason', 'Source value', 'Reference value']);
+    const first = lines.slice(1).filter((l) => l[0] === 'REQ0001');
+    expect(first).toEqual([
+      ['REQ0001', 'finding', 'Error', 'specimen_missing', 'No specimen is recorded for an ordered test.', '', ''],
+      ['REQ0001', 'finding', 'Warning', 'dates_out_of_order', 'Dates are out of order.', 'Test panel: FBC; registered: 03/04/2019 08:15; analysed: 2019-03-03T10:00', ''],
+      ['REQ0001', 'finding', 'grave', 'new_rule', 'Made up.', 'count: 2; ok: false; list: a, b', ''],
+      ['REQ0001', 'field', 'Different', 'Test panel', 'codes differ', 'FBC', 'FBCD'],
+      ['REQ0001', 'field', 'brand_new', 'zz_field', '', '(none)', 'Ward nine'],
+      ['REQ0001', 'result', 'Only in reference', 'FBC / WBC / Result', '', '(none)', '6.4'],
+      ['REQ0001', 'result', 'Only in source', 'FBC / HGB / Result', '', '12.1', '(none)'],
+    ]);
+  });
+
+  it('exports all findings in batches of 200 until the total, with the same rows as the page export', async () => {
+    const download = saver();
+    const everything = itemsOf('R', 450);
+    const heldItems = vi.fn(async (input: { offset: number; limit: number }) => ({ items: everything.slice(input.offset, input.offset + input.limit), total: 450 }));
+    await openHeld({ held: heldOver(rows(450)), heldItems }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    pick('held-export-all');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(heldItems.mock.calls.map(([i]) => [i.offset, i.limit])).toEqual([[0, 200], [200, 200], [400, 200]]);
+    const input = download.mock.calls[0]![0];
+    expect(input.filename).toMatch(/^held-findings-all-\d{4}-\d{2}-\d{2}\.csv$/);
+    const lines = parseCsv(input.text).slice(1);
+    // The same rows as "Export findings of this page" gives for the same requests.
+    expect(lines).toEqual(everything.flatMap((i) => requestRows(i, true)).map((r) => r.map((c) => (/^[=+\-@\t\r]/.test(c) ? `'${c}` : c))));
+  });
+
+  it('sends the filter with the full findings export', async () => {
+    const download = saver();
+    const heldItems = vi.fn(async () => ({ items: itemsOf('E', 1), total: 1 }));
+    await openHeld({ held: heldOver([heldRow({ key: 'E1', reason: 'error', label: null, error: 'X' })]), heldItems }, { download });
+    choose('held-filter', 'error');
+    await waitFor(() => expect(keysShown()).toEqual(['E1']));
+    pick('held-export-all');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(heldItems).toHaveBeenCalledWith({ copyId: 'cp1', reason: 'error', offset: 0, limit: 200 });
+  });
+
+  it('Cancel stops the full findings export and saves nothing', async () => {
+    const download = saver();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const everything = itemsOf('R', 450);
+    const heldItems = vi.fn(async (input: { offset: number; limit: number }) => {
+      if (input.offset > 0) await gate;
+      return { items: everything.slice(input.offset, input.offset + input.limit), total: 450 };
+    });
+    await openHeld({ held: heldOver(rows(450)), heldItems }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    pick('held-export-all');
+    expect((await screen.findByTestId('held-export-progress')).textContent).toBe('Reading 200 of 450');
+    pick('held-export-cancel');
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(heldItems).toHaveBeenCalledTimes(2);
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it(`asks first when the full findings export would read more than ${BIG_EXPORT.toLocaleString('en')} requests`, async () => {
+    const download = saver();
+    const big = BIG_EXPORT + 1;
+    const heldItems = vi.fn(async () => ({ items: [] as HeldItem[], total: big }));
+    const held = vi.fn(async () => ({ rows: rows(25), total: big }));
+    await openHeld({ held, heldItems }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    pick('held-export-all');
+    const ask = await screen.findByTestId('held-export-big');
+    expect(ask.textContent).toContain('50,001');
+    expect(ask.textContent).toMatch(/memory/);
+    expect(heldItems).not.toHaveBeenCalled();
+    fireEvent.click(byId('held-export-big-no'));
+    expect(screen.queryByTestId('held-export-big')).toBeNull();
+    expect(heldItems).not.toHaveBeenCalled();
+    pick('held-export-all');
+    fireEvent.click(await screen.findByTestId('held-export-big-yes'));
+    await waitFor(() => expect(heldItems).toHaveBeenCalledTimes(1));
+  });
+
+  it('exports one request, every row of it, from the sheet', async () => {
+    const download = saver();
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => item() }, { download });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-export'));
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    const input = download.mock.calls[0]![0];
+    expect(input.filename).toMatch(/^held-request-\d{4}-\d{2}-\d{2}\.csv$/);
+    const lines = parseCsv(input.text);
+    // Matches included this time.
+    expect(lines.slice(1).filter((l) => l[2] === 'Same').map((l) => l[3])).toEqual(['Time collected', 'FBC / HGB / Test name']);
+    expect(lines).toHaveLength(1 + 3 + 3 + 3);
+  });
+
+  it('has no export in the sheet on a CE that cannot save files', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => item() });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    expect(screen.queryByTestId('held-detail-actions')).toBeNull();
   });
 });
 

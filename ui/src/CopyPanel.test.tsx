@@ -4,15 +4,18 @@ import { App } from './App';
 import { resetLocale } from './i18n';
 import { blurToBody, chooseOption, focusOn, pressMenu, pressOutside, valueOf } from './testing/ui';
 
-// Layer proven here: the page's own logic against the SDK mock, in jsdom. Not proven: the
+// Layer proven here: the Copy tab's own logic against the SDK mock, in jsdom. Not proven: the
 // real broker, the iframe sandbox, CSS layout at phone width, or a database. The browser check
-// on a live CE covers those. Radix draws menus and dialogs into document.body, so the tests look
-// for them on the whole screen, and press a dots menu button as a mouse does (testing/ui.ts).
+// on a live CE covers those. The tab is a table of copies: New copy, in the page's one dots menu
+// on the tab line, opens a sheet with the form; each row has its own dots menu. Radix draws
+// menus, sheets and dialogs into document.body, so the tests look on the whole screen and press
+// a dots menu button as a mouse does (testing/ui.ts).
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];
 
 const PLUGIN = 'cdr-source';
 const ms = { id: 'ms', name: 'Source SQL Server', type: 'microsoft-sql' };
+const other = { id: 'ms2', name: 'Second source server', type: 'microsoft-sql' };
 const GIB = 1024 * 1024 * 1024;
 
 function copy(over: Partial<PluginCopyRun> = {}): PluginCopyRun {
@@ -26,25 +29,44 @@ function copy(over: Partial<PluginCopyRun> = {}): PluginCopyRun {
   };
 }
 
-function setup(over: Partial<Copy> = {}) {
+function setup(over: Partial<Copy> = {}, allowed = [ms]) {
   const o = createMockOpenldr({ pluginId: PLUGIN });
-  Object.assign(o.imports, { allowed: async () => [ms] });
+  Object.assign(o.imports, { allowed: async () => allowed });
   Object.assign(o.imports.copy, over);
   (window as unknown as { openldr: unknown }).openldr = o;
   return o;
 }
 
-const pane = () => screen;
-const byId = (id: string) => pane().getByTestId(id);
-const MENU_BUTTONS = new Set(['copy-actions', 'copy-menu']);
-const click = (id: string) => (MENU_BUTTONS.has(id) ? pressMenu(byId(id)) : fireEvent.click(byId(id)));
+const byId = (id: string) => screen.getByTestId(id);
+const query = (id: string) => screen.queryByTestId(id);
+const click = (id: string) => fireEvent.click(byId(id));
 const type = (id: string, value: string) => fireEvent.input(byId(id), { target: { value } });
 const disabled = (id: string) => (byId(id) as HTMLButtonElement).disabled;
-// A menu item is marked aria-disabled, not disabled, so the keyboard can still reach it.
-const itemOff = (id: string) => byId(id).getAttribute('aria-disabled') === 'true';
-/** Start copy sits in the page's own dots menu (spec 4.6): open the menu, then choose the item. */
-function chooseStart() {
-  click('copy-actions');
+const active = () => document.activeElement as HTMLElement | null;
+const key = (k: string, shift = false) => fireEvent.keyDown(active() ?? document.body, { key: k, shiftKey: shift });
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const menuItems = () => screen.queryAllByRole('menuitem').map((i) => i.getAttribute('data-testid'));
+
+/** The page's one dots menu, on the tab line. */
+const pageMenu = () => pressMenu(byId('page-actions'));
+/** A copy row's own dots menu. */
+const rowMenu = (id = 'cp1') => pressMenu(byId(`copy-menu-${id}`));
+/** New copy, from the page menu: the sheet with the form. */
+async function openNew() {
+  // The tab publishes its items to the menu after it draws; wait for New copy to be there.
+  await waitFor(() => expect(disabled('page-actions')).toBe(false));
+  pageMenu();
+  click('copy-new');
+  await screen.findByTestId('copy-sheet');
+}
+/** The searchable connector choice in the sheet. */
+function pickConnector(id: string) {
+  click('copy-connector');
+  click(`copy-connector-option-${id}`);
+}
+/** Start, from the sheet's own dots menu. */
+function sheetStart() {
+  pressMenu(byId('copy-sheet-actions'));
   click('copy-start');
 }
 
@@ -65,19 +87,22 @@ describe('the page', () => {
     const start = vi.fn(async () => ({ run: started }));
     setup({ start, status: async () => started });
     await openCopy();
-    expect(screen.getByRole('heading', { level: 1, name: 'CDR source' })).toBeTruthy();
-    expect(disabled('copy-actions')).toBe(true);
-    fireEvent.click(await pane().findByTestId('connector-ms'));
+    // The studio's shell names the plugin; the page has no heading of its own.
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    await openNew();
+    // With one free connector, it is chosen already.
+    expect(byId('copy-connector').textContent).toContain('Source SQL Server');
     type('opt-dataDb', 'DataTwo');
     type('opt-globalDb', ' GlobalTwo ');
     type('opt-dictDb', 'DictTwo');
-    expect(disabled('copy-actions')).toBe(false);
-    click('copy-actions');
+    pressMenu(byId('copy-sheet-actions'));
     expect(byId('copy-start').textContent).toMatch(/Start copy/);
     click('copy-start');
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Queued/));
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Queued/));
     expect(start).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { dataDb: 'DataTwo', globalDb: 'GlobalTwo', dictDb: 'DictTwo' } });
+    // The sheet closes once the copy has started.
+    await waitFor(() => expect(query('copy-sheet')).toBeNull());
   });
 
   it('lists each set with its requests, rows, size and state', async () => {
@@ -92,7 +117,9 @@ describe('the page', () => {
     });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    const rows = within(byId('copy-sets')).getAllByRole('row').slice(1);
+    rowMenu();
+    click('copy-open');
+    const rows = within(await screen.findByTestId('copy-sets')).getAllByRole('row').slice(1);
     expect(rows.map((r) => r.getAttribute('data-set'))).toEqual(['older', 'requests', 'results']);
     const req = byId('copy-set-requests');
     expect(req.textContent).toContain('1,240,500');
@@ -103,9 +130,10 @@ describe('the page', () => {
     expect(byId('copy-set-older').textContent).toMatch(/Done/);
     expect(byId('copy-set-results').textContent).toContain('512 B');
     expect(byId('copy-set-results').textContent).toMatch(/Not started/);
-    // The summary counts the requests set alone. The other sets are not added to it.
-    expect(byId('copy-summary').textContent).toContain('1,240,500');
-    expect(byId('copy-summary').textContent).not.toContain('1,240,507');
+    // The row counts the requests set alone. The other sets are not added to it.
+    expect(byId('copy-requests-cp1').textContent).toBe('1,240,500');
+    // The sets table has the studio's pagination.
+    expect(byId('copy-sets-pages-range').textContent).toBe('1 to 3 of 3');
   });
 
   it('counts requests from the requests set, not from the dictionaries', async () => {
@@ -119,11 +147,14 @@ describe('the page', () => {
     });
     setup({ list: async () => [done], status: async () => done });
     await openCopy();
-    expect(byId('copy-summary').textContent).toBe('Requests copied: 23,000.');
-    expect(within(byId('copy-sets')).getAllByRole('columnheader').map((h) => h.textContent)).toContain('Keys read');
+    expect(byId('copy-requests-cp1').textContent).toBe('23,000');
+    expect(within(byId('copy-table')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(
+      ['Connector', 'What it is', 'Status', 'Requests', 'Rows', 'Size', 'Last update', 'Copy actions'],
+    );
   });
 
   it('calls the total keys when the copy has no requests set', async () => {
+    // Rewritten for the table: a copy with no requests set shows no request count, not its keys.
     const done = copy({
       status: 'completed',
       sets: { parameters: { keys: 1547, rows: 1547, bytes: 100, skipped: 0, done: true } },
@@ -131,7 +162,7 @@ describe('the page', () => {
     });
     setup({ list: async () => [done], status: async () => done });
     await openCopy();
-    expect(byId('copy-summary').textContent).toBe('Keys read: 1,547.');
+    expect(byId('copy-requests-cp1').textContent).toBe('');
   });
 
   it('shows the waiting line with the try count and the last error', async () => {
@@ -141,18 +172,20 @@ describe('the page', () => {
     });
     setup({ list: async () => [waiting], status: async () => waiting });
     await openCopy();
-    const status = byId('copy-status').textContent ?? '';
+    const status = byId('copy-status-cp1').textContent ?? '';
     expect(status).toMatch(/Waiting for the source/);
     expect(status).toMatch(/try again by itself/);
-    const line = byId('copy-waiting').textContent ?? '';
+    const line = byId('copy-waiting-cp1').textContent ?? '';
     expect(line).toContain('4');
     expect(line).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date('2026-11-11T10:04:00.000Z')));
-    expect(byId('copy-last-error').textContent).toContain('Connection lost - read ECONNRESET');
+    expect(byId('copy-last-error-cp1').textContent).toContain('Connection lost - read ECONNRESET');
     // The page is not given the wait length, so it shows no countdown.
     expect(screen.queryByText(/Next try/)).toBeNull();
     // A waiting copy is alive: its error is drawn quietly, not as an error, and its set is waiting.
-    expect(byId('copy-last-error').getAttribute('data-tone')).toBe('muted');
-    expect(byId('copy-set-requests').textContent).toMatch(/Waiting/);
+    expect(byId('copy-last-error-cp1').getAttribute('data-tone')).toBe('muted');
+    rowMenu();
+    click('copy-open');
+    expect((await screen.findByTestId('copy-set-requests')).textContent).toMatch(/Waiting/);
   });
 
   it('Stop calls stop; Delete is disabled while the copy is active', async () => {
@@ -162,18 +195,15 @@ describe('the page', () => {
     const remove = vi.fn();
     setup({ list: async () => [live], status: async () => current, stop, remove });
     await openCopy();
-    click('copy-menu');
-    expect(itemOff('copy-delete')).toBe(true);
-    expect(itemOff('copy-stop')).toBe(false);
-    // A disabled item is ignored when pressed.
-    click('copy-delete');
-    expect(pane().queryByTestId('copy-delete-dialog')).toBeNull();
+    rowMenu();
+    // An item the server would refuse is not offered.
+    expect(menuItems()).toEqual(['copy-open', 'copy-stop']);
     click('copy-stop');
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Stopping/));
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Stopping/));
     expect(stop).toHaveBeenCalledWith('cp1');
-    // Stopping: nothing can be stopped again or deleted yet, so the menu does not open (R37).
-    expect(disabled('copy-menu')).toBe(true);
-    expect(byId('copy-locked').textContent).toMatch(/once it has stopped/);
+    // Stopping: nothing can be stopped again or deleted yet.
+    rowMenu();
+    expect(menuItems()).toEqual(['copy-open']);
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -183,8 +213,8 @@ describe('the page', () => {
     const remove = vi.fn(async () => (current = { ...done, status: 'deleting' }));
     setup({ list: async () => [done], status: async () => current, remove });
     await openCopy();
-    click('copy-menu');
-    expect(itemOff('copy-stop')).toBe(true);
+    rowMenu();
+    expect(menuItems()).toEqual(['copy-open', 'copy-readagain', 'copy-delete']);
     click('copy-delete');
     const dialog = byId('copy-delete-dialog');
     expect(dialog.getAttribute('role')).toBe('dialog');
@@ -201,12 +231,12 @@ describe('the page', () => {
     expect(disabled('copy-delete-confirm')).toBe(false);
     click('copy-delete-confirm');
     await waitFor(() => expect(remove).toHaveBeenCalledWith('cp1'));
-    expect(pane().queryByTestId('copy-delete-dialog')).toBeNull();
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Deleting/));
+    expect(query('copy-delete-dialog')).toBeNull();
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Deleting/));
     // The server finishes the delete and the record goes. The page then says so.
     current = null;
-    expect((await pane().findByTestId('copy-deleted')).textContent).toMatch(/deleted/);
-    expect(pane().queryByTestId('copy-sets')).toBeNull();
+    expect((await screen.findByTestId('copy-deleted')).textContent).toMatch(/deleted/);
+    expect(query('copy-row-cp1')).toBeNull();
   });
 
   it('Cancel closes the delete step without calling remove', async () => {
@@ -214,37 +244,43 @@ describe('the page', () => {
     const remove = vi.fn();
     setup({ list: async () => [done], status: async () => done, remove });
     await openCopy();
-    click('copy-menu');
+    rowMenu();
     click('copy-delete');
     type('copy-delete-input', PLUGIN);
     click('copy-delete-cancel');
-    expect(pane().queryByTestId('copy-delete-dialog')).toBeNull();
+    expect(query('copy-delete-dialog')).toBeNull();
     expect(remove).not.toHaveBeenCalled();
   });
 
   it('shows the stored options read-only while a copy is active', async () => {
+    // Rewritten: Open shows a copy read-only; once stopped, Read again starts it with those options.
     const live = copy({ options: { dataDb: 'LabData', globalDb: 'LabGlobal', dictDb: 'LabDict' } });
     let current = live;
     const stop = vi.fn(async () => (current = { ...live, status: 'stopped' }));
-    setup({ list: async () => [live], status: async () => current, stop });
+    const start = vi.fn(async () => ({ run: { ...live, status: 'queued' as const } }));
+    setup({ list: async () => [live], status: async () => current, stop, start });
     await openCopy();
-    const data = byId('opt-dataDb') as HTMLInputElement;
+    rowMenu();
+    click('copy-open');
+    const data = (await screen.findByTestId('opt-dataDb')) as HTMLInputElement;
     expect(data.value).toBe('LabData');
     expect(data.readOnly).toBe(true);
     expect((byId('opt-globalDb') as HTMLInputElement).value).toBe('LabGlobal');
     expect((byId('opt-dictDb') as HTMLInputElement).value).toBe('LabDict');
     expect((byId('opt-globalDb') as HTMLInputElement).readOnly).toBe(true);
-    expect(disabled('copy-actions')).toBe(true);
-    click('copy-menu');
+    expect(byId('copy-locked').textContent).toMatch(/Stop the copy/);
+    key('Escape');
+    await waitFor(() => expect(query('copy-sheet')).toBeNull());
+    rowMenu();
     click('copy-stop');
-    // Once stopped, the form opens again with the options the copy had, and Start copy sends it.
-    await waitFor(() => expect((byId('opt-dataDb') as HTMLInputElement).readOnly).toBe(false));
-    expect((byId('opt-dataDb') as HTMLInputElement).value).toBe('LabData');
-    expect(disabled('copy-actions')).toBe(false);
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Stopped/));
+    rowMenu();
+    click('copy-readagain');
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { dataDb: 'LabData', globalDb: 'LabGlobal', dictDb: 'LabDict' } }));
   });
 
   it('asks before reading a changed set again, and sends reread only on yes', async () => {
-    const stopped = copy({ status: 'stopped' });
+    const stopped = copy({ status: 'stopped', options: { dataDb: 'SrcData', dictDb: 'NewDict' } });
     let current = stopped;
     const start = vi.fn()
       .mockResolvedValueOnce({ changedSets: ['requests'] })
@@ -252,21 +288,22 @@ describe('the page', () => {
       .mockImplementationOnce(async () => ({ run: (current = copy({ status: 'queued', options: { dataDb: 'SrcData', dictDb: 'NewDict' } })) }));
     setup({ list: async () => [stopped], status: async () => current, start });
     await openCopy();
-    type('opt-dictDb', 'NewDict');
-    chooseStart();
-    const dialog = await pane().findByTestId('copy-reread-dialog');
+    rowMenu();
+    click('copy-readagain');
+    const dialog = await screen.findByTestId('copy-reread-dialog');
     expect(dialog.textContent).toContain('These will be read again from the start: requests');
     // No: nothing is sent again, and the copy is left as it was.
     click('copy-reread-no');
-    expect(pane().queryByTestId('copy-reread-dialog')).toBeNull();
+    expect(query('copy-reread-dialog')).toBeNull();
     expect(start).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenLastCalledWith({ connectorId: 'ms', options: { dataDb: 'SrcData', dictDb: 'NewDict' } });
-    expect(byId('copy-status').textContent).toMatch(/Stopped/);
+    expect(byId('copy-status-cp1').textContent).toMatch(/Stopped/);
     // Ask again, and say yes this time.
-    chooseStart();
-    await pane().findByTestId('copy-reread-dialog');
+    rowMenu();
+    click('copy-readagain');
+    await screen.findByTestId('copy-reread-dialog');
     click('copy-reread-yes');
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Queued/));
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Queued/));
     expect(start).toHaveBeenCalledTimes(3);
     expect(start.mock.calls[1]![0]).not.toHaveProperty('reread');
     expect(start).toHaveBeenLastCalledWith({ connectorId: 'ms', options: { dataDb: 'SrcData', dictDb: 'NewDict' }, reread: true });
@@ -283,20 +320,26 @@ describe('the page', () => {
     });
     setup({ list: async () => [done], status: async () => done });
     await openCopy();
-    const warning = byId('copy-skipped');
+    // Finished with keys left out is never shown as a clean finish.
+    expect(byId('copy-status-cp1').textContent).toMatch(/left out/);
+    rowMenu();
+    click('copy-open');
+    const warning = await screen.findByTestId('copy-skipped');
     expect(warning.textContent).toContain('1,236');
     expect(warning.getAttribute('role')).toBe('status');
-    // Finished with keys left out is never shown as a clean finish.
-    expect(byId('copy-status').textContent).toMatch(/left out/);
   });
 
   it('reads right at a count of 1', async () => {
     const done = copy({ status: 'completed', sets: { requests: { keys: 1, rows: 1, bytes: 1, skipped: 1, done: true } } });
     setup({ list: async () => [done], status: async () => done });
     await openCopy();
-    expect(byId('copy-summary').textContent).toBe('Requests copied: 1.');
-    expect(byId('copy-skipped').textContent).toMatch(/^Keys left out: 1\./);
-    click('copy-menu');
+    expect(byId('copy-requests-cp1').textContent).toBe('1');
+    rowMenu();
+    click('copy-open');
+    expect((await screen.findByTestId('copy-skipped')).textContent).toMatch(/^Keys left out: 1\./);
+    key('Escape');
+    await waitFor(() => expect(query('copy-sheet')).toBeNull());
+    rowMenu();
     click('copy-delete');
     expect(byId('copy-delete-dialog').textContent).toContain('Rows: 1.');
   });
@@ -305,19 +348,22 @@ describe('the page', () => {
     const done = copy({ status: 'completed', sets: { requests: { keys: 900, rows: 4000, bytes: 4096, skipped: 0, done: true } } });
     setup({ list: async () => [done], status: async () => done });
     await openCopy();
-    expect(pane().queryByTestId('copy-skipped')).toBeNull();
+    rowMenu();
+    click('copy-open');
+    await screen.findByTestId('copy-sets');
+    expect(query('copy-skipped')).toBeNull();
   });
 
   it('shows why a copy could not start', async () => {
     setup({ start: async () => { throw new Error('copy cp1 is being deleted'); } });
     await openCopy();
-    fireEvent.click(await pane().findByTestId('connector-ms'));
-    chooseStart();
-    expect((await pane().findByTestId('copy-start-error')).textContent).toContain('copy cp1 is being deleted');
+    await openNew();
+    sheetStart();
+    expect((await screen.findByTestId('copy-start-error')).textContent).toContain('copy cp1 is being deleted');
+    // The sheet stays open, so the form can be fixed.
+    expect(byId('copy-sheet')).toBeTruthy();
   });
 });
-
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('reading the copy', () => {
   it('stops reading once the copy reaches a final status', async () => {
@@ -327,9 +373,9 @@ describe('reading the copy', () => {
     await openCopy();
     await waitFor(() => expect(status).toHaveBeenCalled());
     current = copy({ status: 'completed' });
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Finished/));
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Finished/));
     const calls = status.mock.calls.length;
-    await pause(40);
+    await act(() => pause(40));
     expect(status.mock.calls.length).toBe(calls);
   });
 
@@ -342,115 +388,94 @@ describe('reading the copy', () => {
     setup({ list: async () => [live], status, stop: async () => ({ ...live, status: 'stopping' }) });
     await openCopy();
     await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
-    click('copy-menu');
+    rowMenu();
     click('copy-stop');
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Stopping/));
-    release(live); // the old answer still says running
-    await pause(30);
-    expect(byId('copy-status').textContent).toMatch(/Stopping/);
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Stopping/));
+    await act(async () => { release(live); await pause(30); }); // the old answer still says running
+    expect(byId('copy-status-cp1').textContent).toMatch(/Stopping/);
   });
 
   it('shows the connectors even when the copy list cannot be read', async () => {
     setup({ list: async () => { throw new Error('copy store down'); } });
     await openCopy();
     expect(byId('copy-load-error').textContent).toContain('copy store down');
-    expect(byId('connector-ms')).toBeTruthy();
-    expect(pane().queryByTestId('source-none')).toBeNull();
+    expect(query('source-none')).toBeNull();
+    await openNew();
+    click('copy-connector');
+    expect(byId('copy-connector-option-ms')).toBeTruthy();
   });
 });
 
-const other = { id: 'ms2', name: 'Second source server', type: 'microsoft-sql' };
-const active = () => document.activeElement as HTMLElement | null;
-const key = (k: string, shift = false) => fireEvent.keyDown(active() ?? document.body, { key: k, shiftKey: shift });
-/** Puts focus on the page body. jsdom will not blur a disabled button, so focus moves to a
- *  field of the test's own first, and that field is then blurred and removed. */
-function focusBody() {
-  const spot = document.createElement('input');
-  document.body.appendChild(spot);
-  spot.focus();
-  spot.blur();
-  spot.remove();
-}
-
 describe('R35: a yes to read again sends exactly what was asked', () => {
   it('locks the picker and the form while the start call is out and the step is open, and the yes resends the first values', async () => {
-    const stopped = copy({ status: 'stopped' });
     let answer: (v: unknown) => void = () => {};
     const start = vi.fn()
       .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }))
-      .mockResolvedValueOnce({ run: copy({ status: 'queued', options: { dataDb: 'SrcData', dictDb: 'NewDict' } }) });
-    const o = setup({ list: async () => [stopped], status: async () => stopped, start });
-    Object.assign(o.imports, { allowed: async () => [ms, other] });
+      .mockResolvedValueOnce({ run: copy({ status: 'queued', options: { dictDb: 'NewDict' } }) });
+    setup({ start, status: async () => copy({ status: 'queued' }) }, [ms, other]);
     await openCopy();
+    await openNew();
+    pickConnector('ms');
     type('opt-dictDb', 'NewDict');
-    chooseStart();
+    sheetStart();
     // The call is out: the form and the picker do not take input.
     expect((byId('opt-dictDb') as HTMLInputElement).readOnly).toBe(true);
     type('opt-dictDb', 'OtherDict');
-    click('connector-ms2');
-    expect(byId('connector-ms').getAttribute('aria-checked')).toBe('true');
-    answer({ changedSets: ['requests'] });
-    await pane().findByTestId('copy-reread-dialog');
+    expect(disabled('copy-connector')).toBe(true);
+    await act(async () => { answer({ changedSets: ['requests'] }); });
+    await screen.findByTestId('copy-reread-dialog');
     // The step is open: the same holds.
     expect((byId('opt-dictDb') as HTMLInputElement).readOnly).toBe(true);
-    expect(disabled('connector-ms2')).toBe(true);
+    expect(disabled('copy-connector')).toBe(true);
     type('opt-dictDb', 'OtherDict');
-    click('connector-ms2');
-    expect(byId('connector-ms').getAttribute('aria-checked')).toBe('true');
     click('copy-reread-yes');
     await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
-    expect(start).toHaveBeenLastCalledWith({ connectorId: 'ms', options: { dataDb: 'SrcData', dictDb: 'NewDict' }, reread: true });
+    expect(start).toHaveBeenLastCalledWith({ connectorId: 'ms', options: { dictDb: 'NewDict' }, reread: true });
   });
 });
 
 describe('two connectors', () => {
   // M4. Spec 9.2: to copy two databases, make two connectors. One live copy must not hide the other.
   it("while one copy is live, another connector can be picked to see or start its copy", async () => {
+    // Rewritten for the table: both copies are rows, and the live one is read again.
     const live = copy();
     const second = copy({ id: 'cp2', connectorId: 'ms2', status: 'stopped', options: { dataDb: 'OtherData' } });
+    const status = vi.fn(async (id: string) => (id === 'cp2' ? second : live));
     const start = vi.fn(async () => ({ run: { ...second, status: 'queued' as const } }));
-    const o = setup({ list: async () => [live, second], status: async (id: string) => (id === 'cp2' ? second : live), start });
-    Object.assign(o.imports, { allowed: async () => [ms, other] });
+    setup({ list: async () => [live, second], status, start }, [ms, other]);
     await openCopy();
-    // The live copy's form stays read-only, but the picker is open.
-    expect(byId('connector-ms').getAttribute('aria-checked')).toBe('true');
-    expect((byId('opt-dataDb') as HTMLInputElement).readOnly).toBe(true);
-    expect(disabled('connector-ms2')).toBe(false);
-    click('connector-ms2');
-    expect(byId('connector-ms2').getAttribute('aria-checked')).toBe('true');
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Stopped/));
-    expect((byId('opt-dataDb') as HTMLInputElement).value).toBe('OtherData');
-    expect((byId('opt-dataDb') as HTMLInputElement).readOnly).toBe(false);
-    expect(disabled('copy-actions')).toBe(false);
-    chooseStart();
+    expect(byId('copy-status-cp1').textContent).toMatch(/Copying/);
+    expect(byId('copy-status-cp2').textContent).toMatch(/Stopped/);
+    await waitFor(() => expect(status).toHaveBeenCalledWith('cp1'));
+    expect(status).not.toHaveBeenCalledWith('cp2');
+    rowMenu('cp2');
+    click('copy-readagain');
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms2', options: { dataDb: 'OtherData' } }));
-    // And back to the live one, still read-only.
-    await waitFor(() => expect(disabled('connector-ms')).toBe(false));
-    click('connector-ms');
-    await waitFor(() => expect(byId('copy-status').textContent).toMatch(/Copying|Running/));
-    expect((byId('opt-dataDb') as HTMLInputElement).readOnly).toBe(true);
+    await waitFor(() => expect(byId('copy-status-cp2').textContent).toMatch(/Queued/));
+    expect(byId('copy-status-cp1').textContent).toMatch(/Copying/);
   });
 });
 
 describe('the dots menu and the sets table', () => {
   it('closes the dots menu when neither item can be used any more', async () => {
+    // Rewritten: a row menu drops Stop once the copy is stopping elsewhere; Open stays.
     const live = copy();
     let current = live;
     setup({ list: async () => [live], status: async () => current });
     await openCopy();
-    click('copy-menu');
-    expect(pane().getByRole('menu')).toBeTruthy();
-    // Another process asks the copy to stop: nothing in the menu can be used now.
+    rowMenu();
+    expect(menuItems()).toEqual(['copy-open', 'copy-stop']);
+    // Another process asks the copy to stop: Stop can no longer be used.
     current = { ...live, status: 'stopping' };
-    await waitFor(() => expect(pane().queryByRole('menu')).toBeNull());
-    expect(byId('copy-menu').getAttribute('aria-expanded')).toBe('false');
-    expect(disabled('copy-menu')).toBe(true);
+    await waitFor(() => expect(menuItems()).toEqual(['copy-open']));
   });
 
   it('puts State second, so it is on screen on a phone', async () => {
     setup({ list: async () => [copy()], status: async () => copy() });
     await openCopy();
-    const heads = within(byId('copy-sets')).getAllByRole('columnheader').map((th) => th.textContent);
+    rowMenu();
+    click('copy-open');
+    const heads = within(await screen.findByTestId('copy-sets')).getAllByRole('columnheader').map((th) => th.textContent);
     expect(heads[0]).toBe('Set');
     expect(heads[1]).toBe('State');
     const cells = within(byId('copy-set-requests')).getAllByRole('cell').map((td) => td.textContent);
@@ -465,12 +490,12 @@ describe('R36: a confirm step is modal', () => {
     const stopped = copy({ status: 'stopped' });
     setup({ list: async () => [stopped], status: async () => stopped, start: async () => ({ changedSets: ['requests'] }) });
     await openCopy();
-    chooseStart();
-    const dialog = await pane().findByTestId('copy-reread-dialog');
+    rowMenu();
+    click('copy-readagain');
+    const dialog = await screen.findByTestId('copy-reread-dialog');
     await waitFor(() => expect(dialog.contains(active())).toBe(true));
-    // Everything behind the step is out of reach, the Start menu with it.
+    // Everything behind the step is out of reach.
     expect(byId('copy-main').hasAttribute('inert')).toBe(true);
-    expect(byId('copy-main').contains(byId('copy-actions'))).toBe(true);
     const no = byId('copy-reread-no');
     const yes = byId('copy-reread-yes');
     yes.focus();
@@ -479,18 +504,18 @@ describe('R36: a confirm step is modal', () => {
     key('Tab', true);
     expect(active()).toBe(yes);
     key('Escape');
-    await waitFor(() => expect(pane().queryByTestId('copy-reread-dialog')).toBeNull());
+    await waitFor(() => expect(query('copy-reread-dialog')).toBeNull());
     expect(byId('copy-main').hasAttribute('inert')).toBe(false);
-    await waitFor(() => expect(active()).toBe(byId('copy-actions')));
+    // Back to the menu of the row it was asked from.
+    await waitFor(() => expect(active()).toBe(byId('copy-menu-cp1')));
   });
 
   it('the delete step takes focus, keeps Tab inside, locks the picker, and gives focus back to the dots button', async () => {
     const done = copy({ status: 'completed', sets: { requests: { keys: 10, rows: 40, bytes: 2048, skipped: 0, done: true } } });
     const remove = vi.fn();
-    const o = setup({ list: async () => [done], status: async () => done, remove });
-    Object.assign(o.imports, { allowed: async () => [ms, other] });
+    setup({ list: async () => [done], status: async () => done, remove }, [ms, other]);
     await openCopy();
-    click('copy-menu');
+    rowMenu();
     click('copy-delete');
     const dialog = byId('copy-delete-dialog');
     await waitFor(() => expect(active()).toBe(byId('copy-delete-input')));
@@ -502,251 +527,235 @@ describe('R36: a confirm step is modal', () => {
     key('Tab', true);
     expect(active()).toBe(byId('copy-delete-cancel'));
     expect(dialog.contains(active())).toBe(true);
-    // A picked connector behind the step cannot swap the copy being deleted.
-    click('connector-ms2');
-    expect(byId('connector-ms').getAttribute('aria-checked')).toBe('true');
+    // No New copy can start behind the step.
+    expect(disabled('page-actions')).toBe(true);
     expect(byId('copy-delete-dialog').textContent).toContain('Source SQL Server');
     key('Escape');
-    await waitFor(() => expect(pane().queryByTestId('copy-delete-dialog')).toBeNull());
-    await waitFor(() => expect(active()).toBe(byId('copy-menu')));
+    await waitFor(() => expect(query('copy-delete-dialog')).toBeNull());
+    await waitFor(() => expect(active()).toBe(byId('copy-menu-cp1')));
     expect(remove).not.toHaveBeenCalled();
   });
 });
 
-// The two dots menus are told apart by their names.
-const START_MENU = 'Page actions';
-const CARD_MENU = 'Copy actions';
-const menuNamed = (name: string) => pane().queryByRole('menu', { name });
+// The page menu and a row menu are told apart by their names.
+const PAGE_MENU = 'Page actions';
+const ROW_MENU = 'Copy actions';
+const menuNamed = (name: string) => screen.queryByRole('menu', { name });
 
 describe('spec 4.6: Start copy sits in a dots menu', () => {
+  // Rewritten for one menu on the tab line: New copy there, Start in the sheet's own menu.
   it('has no plain Start button; the menu button sits in the picker row and is off until a connector is picked', async () => {
     setup();
     await openCopy();
-    expect(pane().queryByTestId('copy-start')).toBeNull();
-    const button = byId('copy-actions');
-    expect(button.getAttribute('aria-label')).toBe(START_MENU);
+    expect(query('copy-start')).toBeNull();
+    const button = byId('page-actions');
+    expect(button.getAttribute('aria-label')).toBe(PAGE_MENU);
     expect(button.getAttribute('aria-haspopup')).toBe('menu');
     expect(button.getAttribute('aria-expanded')).toBe('false');
-    // R3: no menu that opens with nothing usable in it.
-    expect(disabled('copy-actions')).toBe(true);
-    const row = byId('copy-source-row');
-    expect(row.contains(byId('connector-ms'))).toBe(true);
-    expect(row.contains(button)).toBe(true);
-    click('connector-ms');
-    expect(disabled('copy-actions')).toBe(false);
-    click('copy-actions');
-    const menu = menuNamed(START_MENU)!;
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-start']);
-    expect(byId('copy-start').textContent).toBe('Start copy');
-    expect(itemOff('copy-start')).toBe(false);
-    expect(button.getAttribute('aria-expanded')).toBe('true');
+    // The menu sits on the tab line.
+    expect(byId('tab-bar').contains(button)).toBe(true);
+    pageMenu();
+    expect(within(menuNamed(PAGE_MENU)!).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-new']);
     // Focus moves to the item.
-    expect(active()).toBe(byId('copy-start'));
+    expect(active()).toBe(byId('copy-new'));
+    click('copy-new');
+    await screen.findByTestId('copy-sheet');
+    // R3: no Start until the form is right; Check connection is there once a connector is picked.
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).toEqual(['diag-run', 'copy-start']);
   });
 
   it('names the item Continue copy when a copy exists and is not live', async () => {
+    // Rewritten: a copy that exists and is not live offers Read again in its row's menu.
     const stopped = copy({ status: 'stopped' });
     setup({ list: async () => [stopped], status: async () => stopped });
     await openCopy();
-    click('copy-actions');
-    expect(byId('copy-start').textContent).toBe('Continue copy');
+    rowMenu();
+    expect(byId('copy-readagain').textContent).toBe('Read again');
   });
 
   it('is off while the copy shown is live, and its menu is never drawn', async () => {
+    // Rewritten: with every connector holding a copy, New copy is not offered and the button is off.
     setup({ list: async () => [copy()], status: async () => copy() });
     await openCopy();
-    expect(disabled('copy-actions')).toBe(true);
-    expect(menuNamed(START_MENU)).toBeNull();
+    expect(disabled('page-actions')).toBe(true);
+    expect(byId('copy-all-taken').textContent).toMatch(/already holds a copy/);
     // jsdom delivers a click to a disabled button and a real browser does not. So this checks the
     // button's own guard: the list is not drawn even for a moment.
     const seen = new MutationObserver(() => {});
-    // The whole body: a menu is drawn there, through a portal.
     seen.observe(document.body, { childList: true, subtree: true });
-    click('copy-actions');
+    pageMenu();
     const added = seen.takeRecords().flatMap((r) => [...r.addedNodes]);
     seen.disconnect();
     expect(added.some((n) => n instanceof Element && (n.matches('[role="menu"]') || n.querySelector('[role="menu"]') !== null))).toBe(false);
-    expect(byId('copy-actions').getAttribute('aria-expanded')).toBe('false');
+    expect(byId('page-actions').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('R3: an open menu closes, and its button is off, once the item cannot be used', async () => {
-    const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    // Rewritten: in the sheet's menu, Start goes once the form is wrong; Check connection stays.
+    setup();
     await openCopy();
-    click('copy-actions');
-    expect(menuNamed(START_MENU)).toBeTruthy();
-    expect(active()).toBe(byId('copy-start'));
-    // A form that is not right: Start cannot be used now.
+    await openNew();
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).toEqual(['diag-run', 'copy-start']);
     type('opt-dataDb', 'not a name');
-    await waitFor(() => expect(menuNamed(START_MENU)).toBeNull());
-    expect(byId('copy-actions').getAttribute('aria-expanded')).toBe('false');
-    expect(disabled('copy-actions')).toBe(true);
-    // Focus was in the menu, which is gone, so it goes to the status line.
-    expect(active()).toBe(byId('copy-status'));
+    await waitFor(() => expect(menuItems()).toEqual(['diag-run']));
   });
 
   it('R3: when focus is in a field as the menu closes, it stays in the field', async () => {
-    const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup();
     await openCopy();
-    click('copy-actions');
+    await openNew();
+    pressMenu(byId('copy-sheet-actions'));
     const field = byId('opt-dataDb');
     focusOn(field);
     type('opt-dataDb', 'not a name');
-    await waitFor(() => expect(menuNamed(START_MENU)).toBeNull());
+    await waitFor(() => expect(menuNamed(PAGE_MENU)).toBeNull());
     expect(active()).toBe(field);
   });
 
   it('choosing the item calls start with the form, closes the menu and gives focus to its button', async () => {
-    const stopped = copy({ status: 'stopped' });
     const start = vi.fn(async () => { throw new Error('no room on the disk'); });
-    setup({ list: async () => [stopped], status: async () => stopped, start });
+    setup({ start });
     await openCopy();
-    const focus = vi.spyOn(byId('copy-actions'), 'focus');
-    chooseStart();
-    expect(menuNamed(START_MENU)).toBeNull();
-    expect(byId('copy-actions').getAttribute('aria-expanded')).toBe('false');
+    await openNew();
+    const focus = vi.spyOn(byId('copy-sheet-actions'), 'focus');
+    sheetStart();
+    expect(screen.queryAllByRole('menu')).toHaveLength(0);
+    expect(byId('copy-sheet-actions').getAttribute('aria-expanded')).toBe('false');
     expect(focus).toHaveBeenCalled();
-    // Not asserted: whether focus stays on the button while the call makes it disabled. jsdom keeps it; a real browser may not.
-    await pane().findByTestId('copy-start-error');
+    await screen.findByTestId('copy-start-error');
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { dataDb: 'SrcData' } });
+    expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} });
   });
 
   it('says Starting… in a status line while the start call is out, and nothing once it settles', async () => {
-    const stopped = copy({ status: 'stopped' });
-    // Each call waits until the test answers it.
     type Answer = { run?: PluginCopyRun; changedSets?: string[] };
     let settle = { resolve: (_v: Answer) => {}, reject: (_e: unknown) => {} };
     const start = vi.fn(() => new Promise<Answer>((resolve, reject) => { settle = { resolve, reject }; }));
-    setup({ list: async () => [stopped], status: async () => stopped, start });
+    setup({ start, status: async () => copy({ status: 'queued' }) });
     await openCopy();
+    await openNew();
     const line = () => byId('copy-starting');
     expect(line().getAttribute('role')).toBe('status');
     expect(line().textContent).toBe('');
     // A call that fails.
-    chooseStart();
+    sheetStart();
     expect(line().textContent).toBe('Starting…');
-    settle.reject(new Error('no room on the disk'));
-    await pane().findByTestId('copy-start-error');
+    await act(async () => { settle.reject(new Error('no room on the disk')); });
+    await screen.findByTestId('copy-start-error');
     expect(line().textContent).toBe('');
-    // A call that works.
-    chooseStart();
+    // A call that works: the sheet closes.
+    sheetStart();
     expect(line().textContent).toBe('Starting…');
-    settle.resolve({ run: copy({ status: 'queued' }) });
-    await waitFor(() => expect(line().textContent).toBe(''));
+    await act(async () => { settle.resolve({ run: copy({ status: 'queued' }) }); });
+    await waitFor(() => expect(query('copy-sheet')).toBeNull());
     expect(start).toHaveBeenCalledTimes(2);
   });
 
   it('Tab closes an open Start menu', async () => {
-    const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup();
     await openCopy();
-    click('copy-actions');
-    expect(active()).toBe(byId('copy-start'));
+    pageMenu();
+    expect(active()).toBe(byId('copy-new'));
     // Not asserted: where Tab then moves focus. jsdom has no Tab default action; the browser moves it.
     key('Tab');
-    expect(menuNamed(START_MENU)).toBeNull();
-    expect(byId('copy-actions').getAttribute('aria-expanded')).toBe('false');
-    click('copy-actions');
+    expect(menuNamed(PAGE_MENU)).toBeNull();
+    expect(byId('page-actions').getAttribute('aria-expanded')).toBe('false');
+    pageMenu();
     key('Tab', true);
-    expect(menuNamed(START_MENU)).toBeNull();
+    expect(menuNamed(PAGE_MENU)).toBeNull();
   });
 
   it('Tab closes an open card menu', async () => {
     const stopped = copy({ status: 'stopped' });
     setup({ list: async () => [stopped], status: async () => stopped });
     await openCopy();
-    click('copy-menu');
-    expect(menuNamed(CARD_MENU)).toBeTruthy();
+    rowMenu();
+    expect(menuNamed(ROW_MENU)).toBeTruthy();
     key('Tab');
-    expect(menuNamed(CARD_MENU)).toBeNull();
-    expect(byId('copy-menu').getAttribute('aria-expanded')).toBe('false');
+    expect(menuNamed(ROW_MENU)).toBeNull();
+    expect(byId('copy-menu-cp1').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('an open menu does not take the arrow keys or Escape from a field', async () => {
-    const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup();
     await openCopy();
-    click('copy-actions');
+    await openNew();
+    pressMenu(byId('copy-sheet-actions'));
     const from = byId('opt-dictDb');
     focusOn(from);
-    // fireEvent returns false when a listener called preventDefault.
+    // fireEvent returns false when a listener called preventDefault. Escape here closes the sheet,
+    // which is the sheet's own key, so only the arrows are checked.
     expect(fireEvent.keyDown(from, { key: 'ArrowDown' })).toBe(true);
     expect(active()).toBe(from);
     expect(fireEvent.keyDown(from, { key: 'ArrowUp' })).toBe(true);
     expect(active()).toBe(from);
-    expect(fireEvent.keyDown(from, { key: 'Escape' })).toBe(true);
-    expect(active()).toBe(from);
   });
 
   it('Escape closes the menu and gives focus back to its button; the arrow keys stay on the one item', async () => {
-    const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup();
     await openCopy();
-    click('copy-actions');
-    expect(active()).toBe(byId('copy-start'));
+    pageMenu();
+    expect(active()).toBe(byId('copy-new'));
     key('ArrowDown');
-    expect(active()).toBe(byId('copy-start'));
+    expect(active()).toBe(byId('copy-new'));
     key('ArrowUp');
-    expect(active()).toBe(byId('copy-start'));
+    expect(active()).toBe(byId('copy-new'));
     key('Escape');
-    expect(menuNamed(START_MENU)).toBeNull();
-    expect(active()).toBe(byId('copy-actions'));
+    expect(menuNamed(PAGE_MENU)).toBeNull();
+    expect(active()).toBe(byId('page-actions'));
   });
 
   it('a click outside closes the menu', async () => {
-    const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup();
     await openCopy();
-    click('copy-actions');
-    expect(menuNamed(START_MENU)).toBeTruthy();
+    pageMenu();
+    expect(menuNamed(PAGE_MENU)).toBeTruthy();
     // Radix listens for a press outside from the tick after the menu opens.
     await act(() => pause(5));
-    pressOutside(byId('copy-status'));
-    expect(menuNamed(START_MENU)).toBeNull();
+    pressOutside(byId('copy-intro'));
+    expect(menuNamed(PAGE_MENU)).toBeNull();
   });
 
   it('never has both menus open: opening one closes the other', async () => {
     const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup({ list: async () => [stopped], status: async () => stopped }, [ms, other]);
     await openCopy();
-    click('copy-menu');
-    expect(menuNamed(CARD_MENU)).toBeTruthy();
-    click('copy-actions');
-    expect(menuNamed(CARD_MENU)).toBeNull();
-    expect(byId('copy-menu').getAttribute('aria-expanded')).toBe('false');
-    expect(menuNamed(START_MENU)).toBeTruthy();
-    click('copy-menu');
-    expect(menuNamed(START_MENU)).toBeNull();
-    expect(byId('copy-actions').getAttribute('aria-expanded')).toBe('false');
-    expect(menuNamed(CARD_MENU)).toBeTruthy();
-    // The card menu still holds Stop and Delete, and nothing else.
-    expect(within(menuNamed(CARD_MENU)!).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-stop', 'copy-delete']);
+    rowMenu();
+    expect(menuNamed(ROW_MENU)).toBeTruthy();
+    await act(() => pause(5));
+    pageMenu();
+    expect(menuNamed(ROW_MENU)).toBeNull();
+    expect(byId('copy-menu-cp1').getAttribute('aria-expanded')).toBe('false');
+    expect(menuNamed(PAGE_MENU)).toBeTruthy();
+    await act(() => pause(5));
+    rowMenu();
+    expect(menuNamed(PAGE_MENU)).toBeNull();
+    expect(byId('page-actions').getAttribute('aria-expanded')).toBe('false');
+    expect(menuNamed(ROW_MENU)).toBeTruthy();
   });
 
   it('Escape closes an open menu while focus is on the page body, for both menus', async () => {
     const stopped = copy({ status: 'stopped' });
-    setup({ list: async () => [stopped], status: async () => stopped });
+    setup({ list: async () => [stopped], status: async () => stopped }, [ms, other]);
     await openCopy();
-    click('copy-actions');
+    pageMenu();
     blurToBody();
     expect(active()).toBe(document.body);
     key('Escape');
-    expect(menuNamed(START_MENU)).toBeNull();
-    expect(active()).toBe(byId('copy-actions'));
-    click('copy-menu');
+    expect(menuNamed(PAGE_MENU)).toBeNull();
+    expect(active()).toBe(byId('page-actions'));
+    rowMenu();
     blurToBody();
     expect(active()).toBe(document.body);
     key('Escape');
-    expect(menuNamed(CARD_MENU)).toBeNull();
-    expect(active()).toBe(byId('copy-menu'));
+    expect(menuNamed(ROW_MENU)).toBeNull();
+    expect(active()).toBe(byId('copy-menu-cp1'));
   });
 });
 
 describe('R33: focus after a start call', () => {
-  // A real browser drops focus from a button that turns disabled; jsdom keeps it. Each test moves
-  // focus to the page body while the call is out, as the browser does.
   type Answer = { run?: PluginCopyRun; changedSets?: string[] };
   function pendingStart() {
     let settle = { resolve: (_v: Answer) => {}, reject: (_e: unknown) => {} };
@@ -755,29 +764,27 @@ describe('R33: focus after a start call', () => {
   }
 
   it('a start that works: focus goes to the status line, because the Start menu button is off for the live copy', async () => {
-    const stopped = copy({ status: 'stopped' });
+    // Rewritten: the sheet closes and focus goes back to the page menu's button.
     const call = pendingStart();
-    setup({ list: async () => [stopped], status: async () => copy({ status: 'queued' }), start: call.start });
+    setup({ status: async () => copy({ status: 'queued' }), start: call.start }, [ms, other]);
     await openCopy();
-    chooseStart();
-    focusBody();
-    expect(active()).toBe(document.body);
-    call.settle().resolve({ run: copy({ status: 'queued' }) });
-    await waitFor(() => expect(active()).toBe(byId('copy-status')));
-    expect(disabled('copy-actions')).toBe(true);
+    await openNew();
+    pickConnector('ms');
+    sheetStart();
+    await act(async () => { call.settle().resolve({ run: copy({ status: 'queued' }) }); });
+    await waitFor(() => expect(query('copy-sheet')).toBeNull());
+    await waitFor(() => expect(active()).toBe(byId('page-actions')));
   });
 
   it('a start that fails: focus goes back to the Start menu button', async () => {
-    const stopped = copy({ status: 'stopped' });
     const call = pendingStart();
-    setup({ list: async () => [stopped], status: async () => stopped, start: call.start });
+    setup({ start: call.start });
     await openCopy();
-    chooseStart();
-    focusBody();
-    expect(active()).toBe(document.body);
-    call.settle().reject(new Error('no room on the disk'));
-    await pane().findByTestId('copy-start-error');
-    await waitFor(() => expect(active()).toBe(byId('copy-actions')));
+    await openNew();
+    sheetStart();
+    await act(async () => { call.settle().reject(new Error('no room on the disk')); });
+    await screen.findByTestId('copy-start-error');
+    await waitFor(() => expect(active()).toBe(byId('copy-sheet-actions')));
   });
 });
 
@@ -787,25 +794,28 @@ describe('the three database names', () => {
     const start = vi.fn(async () => ({ run: started }));
     setup({ start, status: async () => started });
     await openCopy();
-    fireEvent.click(await pane().findByTestId('connector-ms'));
+    await openNew();
     for (const id of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb']) {
       expect((byId(id) as HTMLInputElement).value).toBe('');
     }
-    chooseStart();
+    sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
   });
 
   it('names a bad database name under its field and keeps Start off until it is fixed', async () => {
     setup();
     await openCopy();
-    fireEvent.click(await pane().findByTestId('connector-ms'));
+    await openNew();
     type('opt-globalDb', 'a b');
     expect(byId('problem-globalDb').textContent).toMatch(/letters, digits and _ only/);
     expect(byId('opt-globalDb').getAttribute('aria-invalid')).toBe('true');
-    expect(disabled('copy-actions')).toBe(true);
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).toEqual(['diag-run']);
+    key('Escape');
     type('opt-globalDb', 'Global_1');
-    expect(pane().queryByTestId('problem-globalDb')).toBeNull();
-    expect(disabled('copy-actions')).toBe(false);
+    expect(query('problem-globalDb')).toBeNull();
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).toEqual(['diag-run', 'copy-start']);
   });
 
   it('marks the page ready once the first load settles', async () => {
@@ -815,12 +825,13 @@ describe('the three database names', () => {
   });
 
   it('follows the host language: the title stays CDR source and the menu is named in French', async () => {
+    // Rewritten: the page has no title of its own; the menu is named in French.
     const o = createMockOpenldr({ pluginId: PLUGIN, locale: 'fr' });
     Object.assign(o.imports, { allowed: async () => [ms] });
     (window as unknown as { openldr: unknown }).openldr = o;
     await openCopy();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('CDR source');
-    expect(byId('copy-actions').getAttribute('aria-label')).toBe('Actions de la page');
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect(byId('page-actions').getAttribute('aria-label')).toBe('Actions de la page');
   });
 });
 
@@ -829,11 +840,14 @@ describe('what this copy is', () => {
     const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: {} }) }));
     setup({ start, status: async () => copy({ status: 'queued', options: {} }) });
     await openCopy();
-    fireEvent.click(await pane().findByTestId('connector-ms'));
+    await openNew();
     expect(valueOf(byId('opt-role'))).toBe('source');
-    expect(pane().queryByTestId('opt-v1Db')).toBeNull();
-    expect(pane().queryByTestId('opt-requestIdPrefix')).toBeNull();
-    chooseStart();
+    expect(query('opt-v1Db')).toBeNull();
+    expect(query('opt-requestIdPrefix')).toBeNull();
+    // One plain sentence for each choice.
+    expect(byId('copy-sheet').textContent).toMatch(/Source rows: the rows to import/);
+    expect(byId('copy-sheet').textContent).toMatch(/Reference rows: the old system/);
+    sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
   });
 
@@ -841,28 +855,98 @@ describe('what this copy is', () => {
     const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: { role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }) }));
     setup({ start, status: async () => null });
     await openCopy();
-    fireEvent.click(await pane().findByTestId('connector-ms'));
+    await openNew();
     type('opt-dataDb', 'Typed_before');
     chooseOption(byId('opt-role'), 'reference');
-    for (const id of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb']) expect(pane().queryByTestId(id)).toBeNull();
-    // The prefix is required: Start stays off until it is filled in.
-    expect(disabled('copy-actions')).toBe(true);
+    for (const id of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb']) expect(query(id)).toBeNull();
+    // The prefix is required: Start is not offered until it is filled in.
     expect(byId('problem-requestIdPrefix').textContent).toMatch(/1 to 32 letters or digits/);
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).toEqual(['diag-run']);
+    key('Escape');
     type('opt-requestIdPrefix', 'TZDISA');
     type('opt-v1Db', 'OldData');
-    expect(disabled('copy-actions')).toBe(false);
-    chooseStart();
+    sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }));
   });
 
   it('shows a stored reference copy as one, read-only while it is live', async () => {
-    const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
+    const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' }, sets: { twins: { keys: 812, rows: 900, bytes: 1, skipped: 0, done: false } }, setOrder: ['twins'] });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    expect(valueOf(byId('opt-role'))).toBe('reference');
+    expect(byId('copy-kind-cp1').textContent).toBe('Reference rows');
+    // A reference copy's requests are its twins.
+    expect(byId('copy-requests-cp1').textContent).toBe('812');
+    rowMenu();
+    click('copy-open');
+    expect(valueOf(await screen.findByTestId('opt-role'))).toBe('reference');
     expect((byId('opt-role') as HTMLButtonElement).disabled).toBe(true);
     expect((byId('opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
     expect((byId('opt-requestIdPrefix') as HTMLInputElement).readOnly).toBe(true);
-    expect(pane().queryByTestId('opt-dataDb')).toBeNull();
+    expect(query('opt-dataDb')).toBeNull();
+  });
+});
+
+describe('the table of copies and the sheet (fix round 1)', () => {
+  it('draws the empty state with what a copy is, when there is no copy yet', async () => {
+    setup();
+    await openCopy();
+    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished source copy/);
+    expect(query('copy-table')).toBeNull();
+    expect(byId('copy-intro').textContent).toMatch(/Each connector holds one copy/);
+  });
+
+  it('forty connectors cost one row of the form, and can be searched', async () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `c${i}`, name: `Lab server ${i}`, type: i === 7 ? 'postgres' : 'microsoft-sql' }));
+    setup({}, forty);
+    await openCopy();
+    await openNew();
+    // One control, not forty.
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    expect(within(byId('copy-form')).getAllByTestId('copy-connector')).toHaveLength(1);
+    click('copy-connector');
+    expect(screen.queryAllByTestId(/^copy-connector-option-/)).toHaveLength(40);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search connectors' }), { target: { value: 'server 12' } });
+    expect(screen.queryAllByTestId(/^copy-connector-option-/).map((o) => o.getAttribute('data-testid'))).toEqual(['copy-connector-option-c12']);
+    // The type is searched too, and shown as secondary text.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search connectors' }), { target: { value: 'postgres' } });
+    const only = screen.getAllByTestId(/^copy-connector-option-/);
+    expect(only.map((o) => o.getAttribute('data-testid'))).toEqual(['copy-connector-option-c7']);
+    expect(only[0]!.textContent).toBe('Lab server 7postgres');
+    click('copy-connector-option-c7');
+    expect(byId('copy-connector').textContent).toContain('Lab server 7');
+  });
+
+  it('offers only connectors that hold no copy yet', async () => {
+    setup({ list: async () => [copy({ status: 'completed' })], status: async () => copy({ status: 'completed' }) }, [ms, other]);
+    await openCopy();
+    await openNew();
+    click('copy-connector');
+    expect(screen.queryAllByTestId(/^copy-connector-option-/).map((o) => o.getAttribute('data-testid'))).toEqual(['copy-connector-option-ms2']);
+  });
+
+  it('holds exactly one dots menu outside sheets and rows, and no heading with the plugin name', async () => {
+    const stopped = copy({ status: 'stopped' });
+    setup({ list: async () => [stopped], status: async () => stopped }, [ms, other]);
+    await openCopy();
+    for (const tab of ['check', 'held', 'copy']) {
+      fireEvent.click(byId(`tab-${tab}`));
+      await screen.findByTestId(`${tab}-panel`);
+    }
+    const menus = [...document.querySelectorAll('[aria-haspopup="menu"]')]
+      .filter((b) => !b.closest('[role="dialog"]') && !b.closest('tbody'));
+    expect(menus.map((b) => b.getAttribute('data-testid'))).toEqual(['page-actions']);
+    expect(screen.queryAllByRole('heading').filter((h) => /CDR source/.test(h.textContent ?? ''))).toHaveLength(0);
+  });
+
+  it('paginates the table of copies', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => copy({ id: `k${i}`, connectorId: `c${i}`, status: 'completed' }));
+    const allowed = many.map((c) => ({ id: c.connectorId, name: `Lab ${c.connectorId}`, type: 'microsoft-sql' }));
+    setup({ list: async () => many, status: async () => null }, allowed);
+    await openCopy();
+    expect(within(byId('copy-table')).getAllByRole('row').slice(1)).toHaveLength(25);
+    expect(byId('copy-pages-range').textContent).toBe('1 to 25 of 30');
+    click('copy-pages-next');
+    expect(within(byId('copy-table')).getAllByRole('row').slice(1)).toHaveLength(5);
   });
 });

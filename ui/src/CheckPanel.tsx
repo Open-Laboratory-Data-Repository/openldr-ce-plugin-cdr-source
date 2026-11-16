@@ -1,15 +1,16 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { LoadingState } from '@/components/ui/spinner';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { cn } from '@/lib/cn';
-import { api, canRestartCheck, canStopCheck, checkApi, copyApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun } from './api';
+import { api, canRestartCheck, canStopCheck, checkApi, copyApi, filesApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun } from './api';
 import { decodeProblems, fromDecodeOptions, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
 import { checkStatusName, errorText, labelName, orderedLabels } from './names';
-import { Dot, DotsMenu, FieldCell, FormGrid, Heading, Help, MenuItem, Note, Problem } from './parts';
+import { Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
+import { usePageActions, type PageAction } from './menu';
+import { saveCsv, summaryHeader, summaryRows } from './exports';
 
 const FIELDS: Array<{ key: DecodeField; label: string; help?: string; choices?: Array<{ value: string; name: string }> }> = [
   { key: 'site', label: 'check.opt.site', choices: SITES.map((s) => ({ value: s, name: `check.site.${s}` })) },
@@ -56,7 +57,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const [startError, setStartError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'check' | null>(null);
+  const [exportFailed, setExportFailed] = useState(false);
   // A field shows its problem only once the user has typed in it.
   const [touched, setTouched] = useState<ReadonlySet<DecodeField>>(new Set());
 
@@ -69,7 +70,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const canStart = sourceId !== '' && run === null && !busy && !locked && valid;
   const canRestart = run !== null && canRestartCheck(run.status) && !busy && !locked && valid;
   const canStop = run !== null && canStopCheck(run.status) && !busy;
-  const menuUsable = canStart || canRestart || canStop;
 
   const put = useCallback((next: CheckRun) => setRuns((list) => [next, ...list.filter((r) => r.id !== next.id)]), []);
 
@@ -185,15 +185,8 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     wasLive.current = live;
   }, [live, run]);
 
-  const menuButton = useRef<HTMLButtonElement>(null);
   const statusLine = useRef<HTMLSpanElement>(null);
-  // No menu stays open with nothing usable in it. Focus moves only if it was in the menu.
-  useEffect(() => {
-    if (openMenu !== 'check' || menuUsable) return;
-    const hadFocus = document.activeElement?.closest('[role="menu"]') != null;
-    setOpenMenu(null);
-    if (hadFocus) statusLine.current?.focus();
-  }, [openMenu, menuUsable]);
+  const itemsRef = useRef<PageAction[]>([]);
 
   // As CopyPanel's R33: the menu button is off while a start call is out, so a browser drops its
   // focus to the page body. When the call ends, focus on the body, on that button or on the
@@ -204,15 +197,15 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     wasStarting.current = starting;
     if (!ended) return;
     const at = document.activeElement;
-    const button = menuButton.current;
+    const button = menuButton?.current ?? null;
     if (at !== null && at !== document.body && at !== button && at !== statusLine.current) return;
-    if (button && !button.disabled) button.focus();
+    // The tab's own items say whether the button is on: the menu learns of them one render later.
+    if (button && itemsRef.current.length > 0) button.focus();
     else statusLine.current?.focus();
   }, [starting]);
 
   async function start() {
-    setOpenMenu(null);
-    menuButton.current?.focus();
+    menuButton?.current?.focus();
     setBusy(true);
     setStarting(true);
     setStartError(null);
@@ -240,7 +233,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   }
 
   async function stop(id: string) {
-    setOpenMenu(null);
     setBusy(true);
     setActionError(null);
     actions.current += 1;
@@ -263,9 +255,37 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     if (prefix && form.requestIdPrefix === '') setForm({ ...form, requestIdPrefix: prefix });
   }
 
+  const nameOf = (connectorId: string) => connectors.find((c) => c.id === connectorId)?.name ?? connectorId;
+  const nameOfCopy = (copyId: string) => {
+    const c = copies.find((x) => x.id === copyId);
+    return c ? nameOf(c.connectorId) : copyId;
+  };
+
+  async function exportSummary(of: CheckRun) {
+    setExportFailed(false);
+    try {
+      await saveCsv('check-summary', summaryHeader(), summaryRows(of, nameOfCopy));
+    } catch {
+      // A fixed line: the error of a save could carry part of the file.
+      setExportFailed(true);
+    }
+  }
+
+  // The page menu's items on this tab. Each is offered only when the server would accept it.
+  const items: PageAction[] = [];
+  if (loaded && sources.length > 0) {
+    if (canStart) items.push({ id: 'check-start', label: t('check.start'), onSelect: () => { void start(); } });
+    if (canRestart) items.push({ id: 'check-restart', label: t('check.restart'), onSelect: () => { void start(); } });
+    if (canStop && run) items.push({ id: 'check-stop', label: t('check.stop'), onSelect: () => { void stop(run.id); } });
+    if (run && filesApi()) {
+      items.push({ id: 'check-export', label: t('export.summary'), separatorBefore: items.length > 0, onSelect: () => { void exportSummary(run); } });
+    }
+  }
+  itemsRef.current = items;
+  const menuButton = usePageActions('check', items, () => statusLine.current);
+
   if (!loaded) return <div data-testid="check-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>;
 
-  const nameOf = (connectorId: string) => connectors.find((c) => c.id === connectorId)?.name ?? connectorId;
   const formShown = live && run ? fromDecodeOptions(run.options ?? {}) : form;
   const problemsNow = locked ? {} : decodeProblems(form);
   const wrong: Partial<Record<DecodeField, string>> = Object.fromEntries(Object.entries(problemsNow).filter(([k]) => touched.has(k as DecodeField)));
@@ -289,89 +309,66 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
         <div data-testid="check-none" className="min-h-[16rem]"><StripedEmpty className="min-h-[16rem] p-4 text-center">{t('check.none')}</StripedEmpty></div>
       ) : (
         <>
-          {/* The first row: the two copies, and at its right end the dots menu. */}
-          <div className="flex items-start gap-2">
-            <section className="flex min-w-0 flex-1 flex-col gap-3">
-              <Heading>{t('check.copiesHeading')}</Heading>
-              <FormGrid>
-                <Label htmlFor="check-source" className="whitespace-nowrap">{t('check.source')}</Label>
-                <Select value={sourceId} disabled={starting} onValueChange={(v) => pickSource(v, runs, references)}>
-                  <SelectTrigger id="check-source" data-testid="check-source" data-value={sourceId} className="w-full min-w-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sources.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-                <Label htmlFor="check-reference" className="whitespace-nowrap">{t('check.reference')}</Label>
-                <Select value={referenceShown} disabled={locked} onValueChange={pickReference}>
-                  <SelectTrigger id="check-reference" data-testid="check-reference" data-value={referenceShown} className="w-full min-w-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NO_REFERENCE} data-value={NO_REFERENCE}>{t('check.noReference')}</SelectItem>
-                    {references.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </FormGrid>
-            </section>
-            <DotsMenu
-              testId="check-actions"
-              label={t('check.actions')}
-              open={openMenu === 'check'}
-              onOpenChange={(o) => setOpenMenu(o ? 'check' : null)}
-              disabled={!menuUsable}
-              triggerRef={menuButton}
-              fallback={() => statusLine.current}
-            >
-              {/* Each item is drawn only when the server would accept it. */}
-              {canStart ? <MenuItem data-testid="check-start" onSelect={() => { void start(); }}>{t('check.start')}</MenuItem> : null}
-              {canRestart ? <MenuItem data-testid="check-restart" onSelect={() => { void start(); }}>{t('check.restart')}</MenuItem> : null}
-              {canStop && run ? <MenuItem data-testid="check-stop" onSelect={() => { void stop(run.id); }}>{t('check.stop')}</MenuItem> : null}
-            </DotsMenu>
-          </div>
+          {/* One grid: the two copies, then the decode options, two a row on a wide frame. */}
+          <FormGrid testId="check-form">
+            <FieldLabel htmlFor="check-source">{t('check.source')}</FieldLabel>
+            <FieldCell>
+              <Select value={sourceId} disabled={starting} onValueChange={(v) => pickSource(v, runs, references)}>
+                <SelectTrigger id="check-source" data-testid="check-source" data-value={sourceId} className="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {sources.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </FieldCell>
+            <FieldLabel htmlFor="check-reference">{t('check.reference')}</FieldLabel>
+            <FieldCell>
+              <Select value={referenceShown} disabled={locked} onValueChange={pickReference}>
+                <SelectTrigger id="check-reference" data-testid="check-reference" data-value={referenceShown} className="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_REFERENCE} data-value={NO_REFERENCE}>{t('check.noReference')}</SelectItem>
+                  {references.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </FieldCell>
+            {FIELDS.map((f) => {
+              const problem = wrong[f.key];
+              const id = `check-opt-${f.key}`;
+              const set = (value: string) => {
+                if (locked) return;
+                setForm({ ...form, [f.key]: value });
+                setTouched((was) => (was.has(f.key) ? was : new Set([...was, f.key])));
+              };
+              return (
+                <Fragment key={f.key}>
+                  <FieldLabel htmlFor={id}>{t(f.label)}</FieldLabel>
+                  <FieldCell>
+                    {f.choices ? (
+                      <Select value={formShown[f.key]} disabled={locked} onValueChange={set}>
+                        <SelectTrigger id={id} data-testid={id} data-value={formShown[f.key]} aria-invalid={problem !== undefined} className="w-full min-w-0">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {f.choices.map((c) => <SelectItem key={c.value} value={c.value} data-value={c.value}>{t(c.name)}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input id={id} type="text" data-testid={id} value={formShown[f.key]} readOnly={locked} aria-invalid={problem !== undefined}
+                        autoComplete="off" spellCheck={false} className={cn(locked && 'bg-muted', problem && 'border-destructive')}
+                        onChange={(e) => set(e.currentTarget.value)} />
+                    )}
+                    {problem ? <Problem testId={`check-problem-${f.key}`}>{t(problem)}</Problem> : null}
+                    {f.help ? <Help>{t(f.help)}</Help> : null}
+                  </FieldCell>
+                </Fragment>
+              );
+            })}
+          </FormGrid>
           <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="check-starting">{starting ? t('check.starting') : null}</div>
-
-          <div className="flex flex-col gap-2">
-            <section className="flex flex-col gap-3">
-              <Heading>{t('check.optionsHeading')}</Heading>
-              <FormGrid>
-                {FIELDS.map((f) => {
-                  const problem = wrong[f.key];
-                  const id = `check-opt-${f.key}`;
-                  const set = (value: string) => {
-                    if (locked) return;
-                    setForm({ ...form, [f.key]: value });
-                    setTouched((was) => (was.has(f.key) ? was : new Set([...was, f.key])));
-                  };
-                  return (
-                    <Fragment key={f.key}>
-                      <Label htmlFor={id} className="whitespace-nowrap">{t(f.label)}</Label>
-                      <FieldCell>
-                        {f.choices ? (
-                          <Select value={formShown[f.key]} disabled={locked} onValueChange={set}>
-                            <SelectTrigger id={id} data-testid={id} data-value={formShown[f.key]} aria-invalid={problem !== undefined} className="w-full min-w-0">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {f.choices.map((c) => <SelectItem key={c.value} value={c.value} data-value={c.value}>{t(c.name)}</SelectItem>)}
-                            </SelectContent>
-                          </Select>
-                        ) : (
-                          <Input id={id} type="text" data-testid={id} value={formShown[f.key]} readOnly={locked} aria-invalid={problem !== undefined}
-                            autoComplete="off" spellCheck={false} className={cn(locked && 'bg-muted', problem && 'border-destructive')}
-                            onChange={(e) => set(e.currentTarget.value)} />
-                        )}
-                        {problem ? <Problem testId={`check-problem-${f.key}`}>{t(problem)}</Problem> : null}
-                        {f.help ? <Help>{t(f.help)}</Help> : null}
-                      </FieldCell>
-                    </Fragment>
-                  );
-                })}
-              </FormGrid>
-            </section>
-            {live ? <Note tone="muted" testId="check-locked">{t('check.locked')}</Note> : null}
-          </div>
+          {live ? <Note tone="muted" testId="check-locked">{t('check.locked')}</Note> : null}
         </>
       )}
 
@@ -405,24 +402,29 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
           {actionError ? <Note tone="error" testId="check-action-error">{t('run.actionError', { error: actionError })}</Note> : null}
           {pollFailed ? <Note tone="muted" testId="check-poll-error">{t('run.pollError')}</Note> : null}
 
-          <dl className="m-0 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {exportFailed ? <Note tone="error" testId="check-export-error">{t('export.failed')}</Note> : null}
+
+          {/* The four counts and the breakdown: tiles on one grid that fills the width. */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-6" data-testid="check-tiles">
             {COUNTS.map((c) => (
               <div key={c.key} className="rounded-md border border-border bg-card px-3 py-2" data-testid={`check-count-${c.key}`}>
-                <dt className="text-xs text-muted-foreground">{t(c.name)}</dt>
-                <dd className="m-0 text-base font-semibold tabular-nums">{formatNumber(counts?.[c.key] ?? 0)}</dd>
+                <div className="text-xs text-muted-foreground">{t(c.name)}</div>
+                <div className="text-base font-semibold tabular-nums">{formatNumber(counts?.[c.key] ?? 0)}</div>
               </div>
             ))}
-          </dl>
-          {Object.keys(labels).length > 0 ? (
-            <>
-              <h3 className="m-0 mt-2 text-sm font-semibold" data-testid="check-labels-heading">{t('check.labelsHeading')}</h3>
-              <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm" data-testid="check-labels">
-                {orderedLabels(labels).map(([label, n]) => (
-                  <li key={label} data-testid={`check-label-${label}`}>{t('check.labelCount', { name: labelName(label), n: formatNumber(n) })}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
+            {Object.keys(labels).length > 0 ? (
+              <>
+                <h3 className="col-span-full m-0 mt-2 text-sm font-semibold" data-testid="check-labels-heading">{t('check.labelsHeading')}</h3>
+                <ul className="contents" data-testid="check-labels">
+                  {orderedLabels(labels).map(([label, n]) => (
+                    <li key={label} className="list-none rounded-md border border-border bg-card px-3 py-2 text-sm" data-testid={`check-label-${label}`}>
+                      {t('check.labelCount', { name: labelName(label), n: formatNumber(n) })}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </div>
         </section>
       ) : null}
     </div>
