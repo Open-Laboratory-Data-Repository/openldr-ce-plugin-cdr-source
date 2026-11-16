@@ -37,21 +37,26 @@ reads each request's test rows and text rows in <dir>/raw.ndjson, the parameters
 <dir>/dict.json (it exits with 2 when that file cannot be read), every stage of both sides of the
 same request, and in the `check` block what pairs-latest-runs reads there. The pairs-marks-aside
 rule reads, in the two check blocks only, what pairs-latest-runs reads, and in `check` also what
-information-missing-kept reads there.
+information-missing-kept reads there. The panel-among-source-panels rule reads, in the two check
+blocks only, each request's registration record in <dir>/raw.ndjson (its test orders), the tool's
+check, and what the pairs-marks-aside rule reads, for `passed`.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
 `check` with `check_alone` in rs-check.ndjson, the Rust check run alone on the tool's own inputs
 (layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs
-and of pairs-marks-aside and the format marks of format-marks, each worked out again. `check`
+and of pairs-marks-aside, the format marks of format-marks and the panel of
+panel-among-source-panels, each worked out again. `check`
 compares the tool's `check`
 with the `check` of rs.ndjson, the whole plugin (layer 3). Its differences are reported, with a
 table of verdicts and, for the requests whose verdict differs, the differing fields by name.
 Under the requests the tool failed and the plugin passed, it counts each request field that went
 from not a match to a match. They do not fail the run. A request missing on either side does, and
-so does one with a verdict on one side only, one on which the probe of any of those three faults
+so does one with a verdict on one side only, one on which the probe of any of those four faults
 fails, or one that passed in the tool and failed in the plugin. Nothing is forgiven there. Where the
-tool and the plugin keep the same rows of a group, none of the three can turn a pass into a fail.
+tool and the plugin keep the same rows of a group, none of the three pairing and marks faults can
+turn a pass into a fail; panel-among-source-panels moves only a request the tool failed on its
+panel, so it cannot either.
 Where runs-per-order gives the plugin more kept rows of a group than the tool had, layer 3 can
 still fail a request for the pairing, and it fails closed. An --allowed entry naming either check
 stage for another fault exits with 2, but one naming `check` for information-missing-kept, whose
@@ -75,8 +80,8 @@ import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
 
-# The two blocks of a twin run. Only `pairs-latest-runs`, `format-marks` and `pairs-marks-aside`
-# may be allowed there, and `information-missing-kept` in `check`.
+# The two blocks of a twin run. Only `pairs-latest-runs`, `format-marks`, `pairs-marks-aside` and
+# `panel-among-source-panels` may be allowed there, and `information-missing-kept` in `check`.
 CHECK_STAGES = ['check', 'check_alone']
 
 
@@ -5728,6 +5733,202 @@ def aside_wrong(f):
                                   for p in set(rebuilt) | set(f.tool))
 
 
+# ---- panel-among-source-panels ----
+#
+# v1 can lack the source's first panel and hold another of the source's panels. The tool's check
+# compared the first panel only (`TestOrders[0]`) with every panel code v1 holds, so the request
+# field `panel_code` failed. The plugin (catalogue A24, `diff_record` in `src/check_request.rs`)
+# keeps that comparison first. Only where it meets none of v1's codes does it try the source's
+# other panels, in the request's order, each against v1's codes in order, with the same rule
+# (`string_ci`: equal after a trim and lower-casing), and takes the first pair that matches. Its
+# row then holds that panel and that v1 code, with the note of a source fallback, and of a v1
+# fallback too when the code is not v1's first. Where no panel matches, the row is the tool's.
+# The rule is gated on the request's own raw rows: the registration's test orders
+# (`registration_orders`, the decoder's `ordered_panels`) whose first is not among the panel codes
+# of the tool's own check (`v1.all_panel_codes`) and another is (`panel_worked_out`), in both
+# check blocks. The tool's row must be the first panel against v1's first code, or the request
+# cannot be worked out and its probe fails. The tool's check is rebuilt with the row worked out
+# again, the request summary counted again from the rows, and `passed` decided again
+# (`panel_rebuilt`), from the result level as the rules that move it rebuild it on the request
+# (`panel_results`): a request in several gates is held to the rebuild of all. Only these may move
+# under this rule, each to the rebuilt value: the panel row, the request summary and `passed`. Such
+# a request failed in the tool, on the panel, so layer 3 cannot see it go from passed to failed.
+
+PANEL_FAULT = 'panel-among-source-panels'
+# A request in the gate whose tool's row is not the one the rows give: its probe fails.
+PANEL_UNKNOWN = object()
+# The notes of `diff_record`, word for word, in the tool's form.
+PANEL_NOTES = {False: 'matched via DISA fallback candidate', True: 'matched via DISA + v1 fallback candidate'}
+REQUEST_STATUSES = ('match', 'mismatch', 'only_disa', 'only_v1')
+
+
+def panel_ci(source, v1):
+    """`string_ci` in `src/check_cmp.rs`: (status, reason)."""
+    if pairs_empty(source) or pairs_empty(v1):
+        return ('match' if pairs_empty(source) and pairs_empty(v1) else 'only_v1' if pairs_empty(source) else 'only_disa'), None
+    return ('match', None) if pairs_fold(source) == pairs_fold(v1) else ('mismatch', 'string differs')
+
+
+def panel_worked_out(f):
+    """In a check block: (index of the tool's panel row, the row worked out again), None outside the
+    gate (no readable registration, no twin, a first order that matches one of v1's codes, or no
+    order that does), or PANEL_UNKNOWN in the gate where the tool's row is not the first order
+    against v1's first code, a status the rule gives on them."""
+    if f.rs_stage not in CHECK_STAGES or not f.facts.readable:
+        return None
+    orders = f.facts.orders
+    tool_check = (f.tool_stages or {}).get('check')
+    v1 = tool_check.get('v1') if isinstance(tool_check, dict) else None
+    codes = v1.get('all_panel_codes') if isinstance(v1, dict) and v1.get('found') is True else None
+    if not orders or not isinstance(codes, list) or not codes or not all(isinstance(c, str) for c in codes):
+        return None
+    if any(panel_ci(orders[0], c)[0] == 'match' for c in codes):
+        return None
+    hit = next(((i, j) for i in range(1, len(orders)) for j in range(len(codes)) if panel_ci(orders[i], codes[j])[0] == 'match'), None)
+    if hit is None:
+        return None
+    i, j = hit
+    row = {'field': 'panel_code', 'status': 'match', 'disa': orders[i], 'openldr_v1': codes[j], 'note': PANEL_NOTES[j > 0]}
+    status, reason = panel_ci(orders[0], codes[0])
+    first = {'field': 'panel_code', 'status': status, 'disa': orders[0], 'openldr_v1': codes[0], **({'reason': reason} if reason else {})}
+    request = tool_check.get('request') if isinstance(tool_check.get('request'), dict) else {}
+    rows = request.get('fields') if isinstance(request.get('fields'), list) else []
+    at = [k for k, r in enumerate(rows) if isinstance(r, dict) and r.get('field') == 'panel_code']
+    if len(at) != 1 or not same_json(rows[at[0]], first):
+        return PANEL_UNKNOWN
+    return at[0], row
+
+
+def panel_summary(rows):
+    """The request summary counted from the request rows, in the tool's names; None when a row's
+    status is none of the four."""
+    out = dict.fromkeys(('total',) + REQUEST_STATUSES, 0)
+    for r in rows:
+        status = r.get('status') if isinstance(r, dict) else None
+        if status not in REQUEST_STATUSES:
+            return None
+        out['total'] += 1
+        out[status] += 1
+    return out
+
+
+def panel_results(f):
+    """The result level's summary as the rules that move it rebuild it on the request: in `check`,
+    in the gate of `information-missing-kept`, that rule's rebuild (`missing_check_rebuilt`); else
+    with a marked group, the rebuild of every marked or paired group (`marks_check_rebuilt`); else
+    with a group `pairs-latest-runs` gates, that rule's (`pairs_rebuilt`); else the tool's. None when
+    a rebuild the request needs cannot be made."""
+    flat = None
+    if f.rs_stage == 'check':
+        missing = missing_check_worked(f)
+        if missing is MISSING_UNKNOWN:
+            return None
+        if missing is not None:
+            flat = missing_check_rebuilt(f)
+            if flat is None:
+                return None
+    if flat is None:
+        marks = marks_worked_out(f)
+        pairs = pairs_worked_out(f)
+        if marks is not None and marks[1]:
+            flat = marks_check_rebuilt(f)
+        elif pairs is not None and pairs[1]:
+            flat = pairs_rebuilt(f)
+        else:
+            results = f.tool_stages['check'].get('results')
+            summary = results.get('summary') if isinstance(results, dict) else None
+            return summary if isinstance(summary, dict) else None
+        if flat is None:
+            return None
+    return {k: flat.get('.results.summary.' + k) for k in SUMMARY_KEYS}
+
+
+PANEL_CACHE = {}
+
+
+def panel_rebuilt(f):
+    """The tool's check, flat, with the panel row worked out again, the request summary counted
+    again from the rows and `passed` decided again, from the result level as `panel_results` gives
+    it. None outside the gate or when it cannot be made. Cached on the request's two lines."""
+    worked = panel_worked_out(f)
+    if worked is None or worked is PANEL_UNKNOWN:
+        return None
+    key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
+    hit = PANEL_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
+        return hit[3]
+    k, row = worked
+    tool_check = f.tool_stages['check']
+    rows = list(tool_check['request']['fields'])
+    rows[k] = row
+    summary, results = panel_summary(rows), panel_results(f)
+    out = None
+    if summary is not None and results is not None:
+        rebuilt = dict(tool_check)
+        rebuilt['request'] = {**tool_check['request'], 'fields': rows, 'summary': summary}
+        rebuilt['passed'] = pairs_request_pass(rebuilt) and pairs_results_pass(results)
+        out = flatten(rebuilt, '', {})
+    PANEL_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
+    return out
+
+
+def panel_among_source_panels(f):
+    """A field of a check block that the panel moves: the request is in the gate with its row worked
+    out (`panel_worked_out`), the rebuild (`panel_rebuilt`) changes the field, the field is in the
+    panel row, a count of the request summary or `passed`, and the plugin holds the rebuilt value."""
+    if f.rs_stage not in CHECK_STAGES:
+        return False
+    worked = panel_worked_out(f)
+    if worked is None or worked is PANEL_UNKNOWN:
+        return False
+    rebuilt = panel_rebuilt(f)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    m = re.fullmatch(r'\.request\.fields\[(\d+)\]\.\w+', f.path)
+    if m:
+        if int(m[1]) != worked[0]:
+            return False
+    elif f.path != '.passed' and not f.path.startswith('.request.summary.'):
+        return False
+    return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def panel_wrong(f):
+    """True when a request in the gate does not hold the panel worked out again: the tool's row is
+    not the one the rows give (PANEL_UNKNOWN); the plugin's check has no twin, or its panel row,
+    at the tool's place, is not the row worked out; its request summary is not counted from its own
+    rows (so a row another rule moves in the whole plugin, such as `clinical_info`, counts as the
+    plugin holds it); or its `passed` is not what its own request rows and result summary give. In
+    the check alone also a field the rebuild changes that does not hold its rebuilt value. `f` is a
+    probe of the request; a rule runs only for a field that differs, so a request that did not move
+    would pass without this."""
+    worked = panel_worked_out(f)
+    if worked is None:
+        return False
+    if worked is PANEL_UNKNOWN:
+        return True
+    check = (f.own_stages or {}).get(f.rs_stage)
+    if not isinstance(check, dict) or not isinstance(check.get('v1'), dict) or check['v1'].get('found') is not True:
+        return True
+    request = check.get('request') if isinstance(check.get('request'), dict) else {}
+    rows = request.get('fields') if isinstance(request.get('fields'), list) else []
+    at = [k for k, r in enumerate(rows) if isinstance(r, dict) and r.get('field') == 'panel_code']
+    if at != [worked[0]] or not same_json(rows[at[0]], worked[1]):
+        return True
+    counted = panel_summary(rows)
+    if counted is None or not same_json(request.get('summary'), counted):
+        return True
+    results = check.get('results') if isinstance(check.get('results'), dict) else {}
+    summary = results.get('summary') if isinstance(results.get('summary'), dict) else {}
+    if not held(check.get('passed', MISSING), pairs_request_pass(check) and pairs_results_pass(summary)):
+        return True
+    if f.rs_stage != 'check_alone':
+        return False
+    rebuilt = panel_rebuilt(f)
+    return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
+                                  for p in set(rebuilt) | set(f.tool))
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -5749,6 +5950,7 @@ RULES = {
     MARKS_FAULT: format_marks,
     MISSING_FAULT: information_missing_kept,
     ASIDE_FAULT: pairs_marks_aside,
+    PANEL_FAULT: panel_among_source_panels,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -5814,6 +6016,10 @@ class Field:
                      self.tool_stages, self.own_stages, self.rs_stage, self.check_input)
 
 
+# The faults an --allowed entry may name for either check block.
+CHECK_FAULTS = (PAIRS_FAULT, MARKS_FAULT, ASIDE_FAULT, PANEL_FAULT)
+
+
 def load_allowed(path):
     """(the allowed-differences list, None), or (None, why) when the file is not a list of
     { fault, stage, paths } or names a fault with no rule."""
@@ -5835,7 +6041,7 @@ def load_allowed(path):
             return None, 'the --allowed file is not a list of { fault, stage, paths }'
         if e['fault'] not in RULES:
             return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
-        if e['stage'] in CHECK_STAGES and e['fault'] not in (PAIRS_FAULT, MARKS_FAULT, ASIDE_FAULT) and (e['fault'], e['stage']) != (MISSING_FAULT, 'check'):
+        if e['stage'] in CHECK_STAGES and e['fault'] not in CHECK_FAULTS and (e['fault'], e['stage']) != (MISSING_FAULT, 'check'):
             return None, f"the --allowed file names the stage {e['stage']}: the check stages cannot be allowed away"
     return entries, None
 
@@ -5928,8 +6134,9 @@ def print_verdicts(pairs, differing_names, failures, fixed):
     tool failed and the plugin passed, each request field that went from not a match to a match.
     Counts and names only. Returns True when no verdict is missing on a side and no request went
     from passed in the tool to failed in the plugin. Each such count above 0 gets its own line.
-    Nothing is forgiven. `pairs-latest-runs`, `pairs-marks-aside` and `format-marks` can each only
-    turn a mismatch into a match. So where the tool and the plugin keep the same rows of a group, a
+    Nothing is forgiven. `pairs-latest-runs`, `pairs-marks-aside`, `format-marks` and
+    `panel-among-source-panels` can each only turn a mismatch into a match. The last moves only a
+    request the tool failed on its panel, so such a request cannot go from passed to failed. So where the tool and the plugin keep the same rows of a group, a
     request the tool passed cannot fail through them. Where `runs-per-order` gives the plugin more
     kept rows of a group than the tool had, the pairing starts from other rows, and a request the
     tool passed can still fail for it here; that fails closed and goes to the operator."""
@@ -6026,8 +6233,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_marks = any(e['fault'] == MARKS_FAULT for e in here)
     check_missing = any(e['fault'] == MISSING_FAULT for e in here)
     check_aside = rs_stage in CHECK_STAGES and any(e['fault'] == ASIDE_FAULT for e in here)
+    check_panel = rs_stage in CHECK_STAGES and any(e['fault'] == PANEL_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = number_missing = pairs_missing = marks_missing = kept_missing = aside_missing = 0
+    frame11_missing = number_missing = pairs_missing = marks_missing = kept_missing = aside_missing = panel_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -6138,6 +6346,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 aside_missing += 1
                 missing = True
                 failed_rules.add(ASIDE_FAULT)
+        if check_panel:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'),
+                          stages_of(line), own, rs_stage, line.get('check_input'))
+            if panel_wrong(probe):
+                panel_missing += 1
+                missing = True
+                failed_rules.add(PANEL_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -6236,6 +6452,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'a result "Information missing" kept not held: {kept_missing} requests')
     if check_aside:
         print(f'pairing with the format marks set aside not held: {aside_missing} requests')
+    if check_panel:
+        print(f"panel among the source's panels not held: {panel_missing} requests")
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -6261,6 +6479,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not marks_missing
         and not kept_missing
         and not aside_missing
+        and not panel_missing
     )
 
 
@@ -6618,13 +6837,13 @@ def main():
         clean = compare_stage(stage, ts, rs, births, allowed, codes, regs=regs, run=run, explain=explain) and clean
     if twin_run:
         clean = not alone_unreadable and not alone_errors and clean
-        # Layer 2: nothing is allowed but the pairing of the latest runs and the format marks, each
-        # worked out again.
+        # Layer 2: nothing is allowed but the pairings, the format marks and the panel, each worked
+        # out again.
         note = "the check alone, on the tool's own inputs (rs-check.ndjson)"
-        clean = compare_stage('check', ts, alone, births, allowed, set(), rs_stage='check_alone', note=note, explain=explain) and clean
-        # Layer 3: differences are reported; a missing request, or a probe of those two that fails,
-        # still fails.
-        clean = compare_stage('check', ts, rs, births, allowed, set(), note='the whole plugin (rs.ndjson)', verdicts=True, explain=explain) and clean
+        clean = compare_stage('check', ts, alone, births, allowed, set(), rs_stage='check_alone', note=note, regs=regs, explain=explain) and clean
+        # Layer 3: differences are reported; a missing request, or a probe of those rules that
+        # fails, still fails.
+        clean = compare_stage('check', ts, rs, births, allowed, set(), note='the whole plugin (rs.ndjson)', verdicts=True, regs=regs, explain=explain) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
     if explain is not None:
         explain.write()

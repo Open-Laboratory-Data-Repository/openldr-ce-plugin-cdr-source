@@ -180,7 +180,7 @@ A row's `status` is `match`, `mismatch`, `only_source` or `only_v1`. At the requ
 that is not a match fails the check. At the result level a mismatch or a row only in v1 fails it.
 A row only in the source does not.
 
-Three rules differ from the old check:
+Four rules differ from the old check:
 
 - The rows of one test and parameter are paired in up to three attempts, in order. The first
   that makes every row holding a v1 row a match wins:
@@ -204,6 +204,11 @@ Three rules differ from the old check:
 - Where registration frame 11 holds clinical text, `clinical_info` also takes the frame 11 text
   and the frame 12 text, each as its own candidate, after the old four. A match on one of them is
   noted as a `registration text` fallback.
+- `panel_code` compares the first ordered panel with every panel code v1 holds, as the old check
+  does. Only where none matches are the other ordered panels tried, in the request's order, and
+  the first that matches a v1 code is the field's source. Where none of them matches either, the
+  field shows the first panel, as before. So the field can go from a mismatch to a match, never
+  the reverse.
 
 A failed check holds the request, so it has no `resources`. The audit still runs, and `findings`
 still holds every finding.

@@ -22,6 +22,9 @@ pub struct SourceFields {
     pub ward_resolved: Option<String>,
     /// `String(TestOrders[0])`, or none when there is no order.
     pub first_panel: Option<String>,
+    /// The orders after the first, in the request's order (`TestOrders[1..]`). Candidates of
+    /// `panel_code` after the first panel, which the old tool did not have.
+    pub other_panels: Vec<String>,
     pub specimen: Option<String>,
     pub taken: Option<String>,
     pub collected: Option<String>,
@@ -51,6 +54,7 @@ impl SourceFields {
             ward: r.ward_clinic.clone(),
             ward_resolved: r.ward_resolved.clone(),
             first_panel: r.test_orders.first().cloned(),
+            other_panels: r.test_orders.iter().skip(1).cloned().collect(),
             specimen: r.specimen.clone(),
             taken: r.taken.clone(),
             collected: r.collected.clone(),
@@ -81,6 +85,10 @@ impl SourceFields {
             ward: text("WardClinic"),
             ward_resolved: text("WardClinicResolved"),
             first_panel: v.get("TestOrders").and_then(|t| t.get(0)).and_then(js_string_of),
+            other_panels: match v.get("TestOrders") {
+                Some(Value::Array(list)) => list.iter().skip(1).filter_map(js_string_of).collect(),
+                _ => Vec::new(),
+            },
             specimen: text("Specimen"),
             taken: text("TakenDateTime"),
             collected: text("CollectedDateTime"),
@@ -221,7 +229,9 @@ fn defs(src: &SourceFields, twin: &Twin, format: PocFormat) -> Vec<Def> {
         def("facility_name", Rule::FacilityName, one(&src.facility_name), vec![cell_of(&poc_facility)], false, false),
         def("ward", Rule::Ward, one(&ward_source), vec![cell_of(&poc_ward)], false, false),
         // v1 splits a panel into one order row per sub-test: every code is a candidate (`:129-139`).
-        def("panel_code", Rule::StringCi, one(&src.first_panel), twin.all_panel_codes.iter().map(|c| Cell::Text(c.clone())).collect(), false, false),
+        // The first panel is compared first, as the old tool does; only where it meets none of
+        // v1's codes are the source's other panels tried, in the request's order (catalogue A24).
+        def("panel_code", Rule::StringCi, panels(src), twin.all_panel_codes.iter().map(|c| Cell::Text(c.clone())).collect(), false, false),
         def("specimen_code", Rule::StringCi, one(&src.specimen), col("LIMSSpecimenSourceCode"), false, false),
         def("taken_at", Rule::Datetime, many(&[&src.taken, &src.collected]), col("SpecimenDateTime"), true, false),
         def("collected_at", Rule::Datetime, many(&[&src.collected, &src.taken]), col("SpecimenDateTime"), true, false),
@@ -232,6 +242,14 @@ fn defs(src: &SourceFields, twin: &Twin, format: PocFormat) -> Vec<Def> {
         def("therapy", Rule::StringCi, many(&[&src.therapy, &src.therapy_text]), col("Therapy"), false, false),
         clinical_info(src, def("clinical_info", Rule::Loose, many(&[&src.notes, &src.notes_text, &src.clinical_diagnosis, &src.clinical_diagnosis_text]), col("ClinicalInfo"), false, false)),
     ]
+}
+
+/// The source candidates of `panel_code`: the first panel, then the other orders. A match on a
+/// later one is noted as a source fallback, as the old tool notes a later candidate of its own.
+fn panels(src: &SourceFields) -> Vec<Cell> {
+    let mut out = vec![cell_of(&src.first_panel)];
+    out.extend(src.other_panels.iter().map(|p| Cell::Text(p.clone())));
+    out
 }
 
 /// `clinical_info` with the old tool's four candidates, then, only where frame 11 is clinical
@@ -470,6 +488,106 @@ mod tests {
         let d = run(&base_source(), &[], &base_row());
         assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"only_disa","disa":"A","openldr_v1":null}));
         assert_eq!(d["summary"], json!({"total":13,"match":12,"mismatch":0,"only_disa":1,"only_v1":0}));
+    }
+
+    // ---- panel-among-source-panels ----
+    //
+    // The source's panels are its `TestOrders`, in the request's order. Each expected row is worked
+    // out by hand from the loop of `diff_record`: pair (0,0) first; then, source candidate by source
+    // candidate, each v1 candidate, the first match kept; `string_ci` is equal after a trim and
+    // lower-casing. Rows marked "as today" were pinned by running the code before the fix
+    // (task-3-red-rust.txt).
+
+    /// `base_source` with the source's panels `panels`, read as the tool's request JSON gives them.
+    fn with_panels(panels: &[&str]) -> SourceFields {
+        let b = base_source();
+        let v = json!({
+            "Facility": { "Code": b.facility_code, "FacilityName": b.facility_name },
+            "WardClinic": b.ward, "TestOrders": panels, "Specimen": b.specimen, "TakenDateTime": b.taken,
+            "CollectedDateTime": b.collected, "ReceivedInLabDateTime": b.received_in_lab, "Priority": b.priority, "Sex": b.sex,
+        });
+        SourceFields::from_toolchain_json(&v)
+    }
+
+    fn all_match() -> Value {
+        serde_json::from_str(ALL_MATCH).unwrap()
+    }
+
+    #[test]
+    fn the_first_panel_in_v1_matches_as_today() {
+        let d = run(&with_panels(&["A", "B"]), &["a", "b"], &base_row());
+        // As today: pair (0,0) `A` with `a` matches, `A` against `b` does not replace it.
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"match","disa":"A","openldr_v1":"a"}));
+        assert_eq!(d["summary"], all_match());
+        // Byte for byte the output of the first panel alone.
+        let alone = run(&with_panels(&["A"]), &["a", "b"], &base_row());
+        assert_eq!(serde_json::to_string(&d).unwrap(), serde_json::to_string(&alone).unwrap());
+    }
+
+    #[test]
+    fn a_later_panel_in_v1_matches() {
+        let d = run(&with_panels(&["A", "B", "C"]), &["b", "c"], &base_row());
+        // `A` meets neither `b` nor `c`; `B` meets `b`, the first v1 candidate, so only the source
+        // side fell back.
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"match","disa":"B","openldr_v1":"b","note":"matched via DISA fallback candidate"}));
+        assert_eq!(d["summary"], all_match());
+    }
+
+    #[test]
+    fn no_panel_in_v1_is_a_mismatch_on_the_first() {
+        let d = run(&with_panels(&["A", "B"]), &["x"], &base_row());
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"mismatch","disa":"A","openldr_v1":"x","reason":"string differs"}));
+        assert_eq!(d["summary"], json!({"total":13,"match":12,"mismatch":1,"only_disa":0,"only_v1":0}));
+    }
+
+    #[test]
+    fn no_v1_panel_is_only_in_the_source() {
+        let d = run(&with_panels(&["A", "B"]), &[], &base_row());
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"only_disa","disa":"A","openldr_v1":null}));
+        assert_eq!(d["summary"], json!({"total":13,"match":12,"mismatch":0,"only_disa":1,"only_v1":0}));
+    }
+
+    #[test]
+    fn no_source_panel_is_as_today() {
+        let s = with_panels(&[]);
+        let d = run(&s, &["x"], &base_row());
+        // As today: no order is a null first panel, only in v1.
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"only_v1","disa":null,"openldr_v1":"x"}));
+        assert_eq!(d["summary"], json!({"total":13,"match":12,"mismatch":0,"only_disa":0,"only_v1":1}));
+    }
+
+    #[test]
+    fn the_source_order_decides_and_the_v1_candidate_is_the_one_that_matched() {
+        // `A` meets neither; `B` is tried against `c` then `b`, and meets `b`, the second v1
+        // candidate. `C` is never tried, though it would meet `c` first.
+        let d = run(&with_panels(&["A", "B", "C"]), &["c", "b"], &base_row());
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"match","disa":"B","openldr_v1":"b","note":"matched via DISA + v1 fallback candidate"}));
+        assert_eq!(d["summary"], all_match());
+        // Only the third panel is in v1.
+        let d = run(&with_panels(&["A", "B", "C"]), &["x", "C"], &base_row());
+        assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"match","disa":"C","openldr_v1":"C","note":"matched via DISA + v1 fallback candidate"}));
+    }
+
+    #[test]
+    fn a_later_panel_reaches_the_plugin_output_with_no_note_and_the_source_name_replaced() {
+        let row = base_row();
+        let codes = vec!["b".to_string()];
+        let twin = Twin { request: &row, all_panel_codes: codes, observations: vec![] };
+        let diff = diff_record(&with_panels(&["A", "B"]), &twin, PocFormat::FacilityWard);
+        assert!(diff.passed());
+        let out = diff.output_fields();
+        let panel = out.iter().find(|f| f.field == "panel_code").unwrap();
+        assert_eq!((panel.status, &panel.source, &panel.v1), ("match", &json!("B"), &json!("b")));
+        assert_eq!(panel.note.as_deref(), Some("matched via source fallback candidate"));
+        assert_eq!(panel.reason, None);
+    }
+
+    #[test]
+    fn the_panels_read_from_the_tool_json_are_its_test_orders_in_order() {
+        assert_eq!(with_panels(&["A"]), base_source());
+        let s = with_panels(&["A", "B", "C"]);
+        assert_eq!(s.first_panel.as_deref(), Some("A"));
+        assert_eq!(with_panels(&[]).first_panel, None);
     }
 
     #[test]

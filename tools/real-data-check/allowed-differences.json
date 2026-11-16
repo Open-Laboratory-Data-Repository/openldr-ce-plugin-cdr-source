@@ -1341,5 +1341,33 @@
       ".results.summary.observations_only_disa",
       ".results.summary.observations_only_v1"
     ]
+  },
+  {
+    "fault": "panel-among-source-panels",
+    "stage": "check_alone",
+    "paths": [
+      ".passed",
+      ".request.fields[].disa",
+      ".request.fields[].note",
+      ".request.fields[].openldr_v1",
+      ".request.fields[].reason",
+      ".request.fields[].status",
+      ".request.summary.match",
+      ".request.summary.mismatch"
+    ]
+  },
+  {
+    "fault": "panel-among-source-panels",
+    "stage": "check",
+    "paths": [
+      ".passed",
+      ".request.fields[].disa",
+      ".request.fields[].note",
+      ".request.fields[].openldr_v1",
+      ".request.fields[].reason",
+      ".request.fields[].status",
+      ".request.summary.match",
+      ".request.summary.mismatch"
+    ]
   }
 ]

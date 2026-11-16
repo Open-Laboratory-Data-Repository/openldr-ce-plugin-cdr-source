@@ -5896,3 +5896,268 @@ test('pairs-marks-aside: beside information-missing-kept on one request, the who
     assert.match(stageOnly(bad.stdout, 'check'), other(0));
   }
 });
+
+// ---- panel-among-source-panels ----
+//
+// The check compares the source's first panel with every panel code v1 holds. Where none matches,
+// the plugin tries the source's other panels, in the request's order, and takes the first that
+// matches a v1 code (A24, `diff_record` in `src/check_request.rs`). The source's panels are the
+// registration's test orders (bytes 187 on, 7-byte slots, the first 5 characters the code). Each row
+// below is worked out by hand from that loop: the first panel against each v1 code in turn, then
+// the second panel against each, and so on; equal after a trim and lower-casing. A match on a later
+// panel notes a source fallback, and a v1 code after the first a v1 fallback as well.
+
+const PANEL_ALLOWED = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault === 'panel-among-source-panels');
+const panelNotHeld = (n) => new RegExp(`panel among the source's panels not held: ${n} requests`);
+const panelAllowed = (n) => new RegExp(`allowed panel-among-source-panels: requests ${n}, `);
+/** A registration record whose test orders are `codes`, one 7-byte slot each from byte 187. */
+const panelsReg = (codes) => regRecord(codes.map((c, i) => [187 + i * 7, [...Buffer.from(c, 'latin1')]]));
+const panelRow = (status, disa, v1, extra = {}) => ({ field: 'panel_code', status, disa, openldr_v1: v1, ...extra });
+const NO_MATCH = { reason: 'string differs' };
+const SOURCE_FALLBACK = { note: 'matched via DISA fallback candidate' };
+const BOTH_FALLBACK = { note: 'matched via DISA + v1 fallback candidate' };
+
+/** A check in the tool's form: three request fields, the panel row between two matches, and the result rows. */
+function panelCheck(codes, panel, { v1 = [], rows = [], info } = {}) {
+  const fields = [
+    { field: 'facility_code', status: 'match', disa: 'FX001', openldr_v1: 'FX001' }, panel,
+    { field: 'ward', status: 'match', disa: 'Made up ward', openldr_v1: 'Made up ward' },
+    ...(info ? [info] : []),
+  ];
+  const count = (s) => fields.filter((x) => x.status === s).length;
+  const summary = { total: fields.length, match: count('match'), mismatch: count('mismatch'), only_disa: count('only_disa'), only_v1: count('only_v1') };
+  const s = pairsSummary(rows);
+  const resultsPass = s.observations_mismatch + s.observations_only_v1 + s.fields_mismatch + s.fields_only_v1 === 0;
+  return {
+    twin_key: 'TZDISAZZFIX00001',
+    v1: { found: true, all_panel_codes: codes, facility: null, ward: 'Made up ward', observations: v1 },
+    request: { fields, summary },
+    results: { observations: rows, summary: s },
+    passed: summary.match === summary.total && resultsPass,
+  };
+}
+
+// FXPAA meets neither v1 code; FXPBB, the second order, meets fxpbb, v1's first code.
+const LATER = {
+  orders: ['FXPAA', 'FXPBB', 'FXPCC'], codes: ['fxpbb', 'FXPCC'],
+  tool: panelRow('mismatch', 'FXPAA', 'fxpbb', NO_MATCH), plugin: panelRow('match', 'FXPBB', 'fxpbb', SOURCE_FALLBACK),
+};
+// FXPBB meets FXPBB, v1's second code: both sides fell back.
+const V1_LATER = {
+  orders: ['FXPAA', 'FXPBB'], codes: ['FXPXX', 'FXPBB'],
+  tool: panelRow('mismatch', 'FXPAA', 'FXPXX', NO_MATCH), plugin: panelRow('match', 'FXPBB', 'FXPBB', BOTH_FALLBACK),
+};
+// Outside the gate: the first panel is in v1, or no panel is.
+const FIRST = { orders: ['FXPAA', 'FXPBB'], codes: ['FXPAA', 'FXPBB'], tool: panelRow('match', 'FXPAA', 'FXPAA') };
+const NONE = { orders: ['FXPAA', 'FXPBB'], codes: ['FXPXX'], tool: panelRow('mismatch', 'FXPAA', 'FXPXX', NO_MATCH) };
+
+/**
+ * A made-up twin run of panel cases. Each request is { key, c, tool, rs, alone, reg, kept, v1, rows }:
+ * `c` a case above, `tool`, `rs` and `alone` the three checks (the case's tool row, and its plugin
+ * row in both of the plugin's, when left out), `reg` the registration record (the case's orders
+ * when left out, none when null), `kept` the kept rows of both sides, `v1` v1's result rows and
+ * `rows` the result rows of all three checks.
+ */
+function panelRun(requests, allowed = ownAllowed) {
+  const d = temp();
+  const base = (kept) => ({ request: { a: 1 }, observations: { kept }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } });
+  const ts = [], rs = [], alone = [], raw = [];
+  for (const q of requests) {
+    const kept = q.kept ?? [];
+    const own = panelCheck(q.c.codes, q.c.plugin ?? q.c.tool, { v1: q.v1, rows: q.rows });
+    ts.push({ key: q.key, stages: { ...base(kept), check: q.tool ?? panelCheck(q.c.codes, q.c.tool, { v1: q.v1, rows: q.rows }) }, check_input: { fields: {}, kept } });
+    rs.push({ key: q.key, stages: { ...base(kept), check: q.rs ?? own } });
+    alone.push({ key: q.key, stages: { check_alone: q.alone ?? own } });
+    const reg = q.reg === null ? {} : { registration: [{ REGDAT4_STATUS: (q.reg ?? panelsReg(q.c.orders)).toString('base64') }] };
+    raw.push({ key: q.key, rows: { births: [], ...reg } });
+  }
+  const write = (name, lines) => writeFileSync(join(d, name), lines.map((l) => JSON.stringify(l) + '\n').join(''));
+  write('ts.ndjson', ts);
+  write('rs.ndjson', rs);
+  write('rs-check.ndjson', alone);
+  write('raw.ndjson', raw);
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+  writeDict(d, []);
+  return compareWith(d, allowed);
+}
+
+test('panel-among-source-panels: the check alone and the whole plugin take a later panel of the source that v1 holds', () => {
+  const r = panelRun([{ key: 'ZZFIX00001', c: LATER }, { key: 'ZZFIX00002', c: V1_LATER }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, /requests identical: 0\n/);
+  assert.match(alone, panelAllowed(2));
+  assert.match(alone, panelNotHeld(0));
+  assert.match(alone, /fields different: 0\n/);
+  const whole = stageOnly(r.stdout, 'check');
+  assert.match(whole, panelNotHeld(0));
+  // Layer 3: the tool failed both on the panel and the plugin passes them. That is no failure.
+  assert.match(whole, /verdict passed in both: 0\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 2\n  by request field that went from not a match to a match:\n    panel_code: 2\n/);
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
+  assert.doesNotMatch(r.stdout, /FXPAA|FXPBB|fxpbb|ZZFIX/);
+  // Without this rule's entries the check alone may not differ from the tool.
+  const without = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault !== 'panel-among-source-panels');
+  const no = panelRun([{ key: 'ZZFIX00001', c: LATER }], allowedFile(without));
+  assert.equal(no.status, 1, no.stdout);
+  assert.match(stageOnly(no.stdout, 'check_alone'), /requests identical: 0\n[\s\S]*differs 1 of 3  \.request\.fields\[\]\.disa /);
+});
+
+test('panel-among-source-panels: a request in the gate that has not moved fails the run', () => {
+  for (const c of [LATER, V1_LATER]) {
+    for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
+      const old = panelCheck(c.codes, c.tool);
+      const r = panelRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: old } : { alone: old }) }]);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(stageOnly(r.stdout, where), panelNotHeld(1), where);
+      assert.match(stageOnly(r.stdout, other), panelNotHeld(0), other);
+      assert.match(r.stdout, /result: FAIL/);
+    }
+  }
+});
+
+/** A copy of `check` with a wrong value at the place the generic `path` names, in the panel row. */
+function panelWrongAt(check, path) {
+  const c = structuredClone(check);
+  const row = c.request.fields[1];
+  if (path === '.passed') c.passed = !c.passed;
+  else if (path.startsWith('.request.summary.')) c.request.summary[path.split('.').at(-1)] += 1;
+  // Another of the source's panels, a v1 code it does not match, a status and a note the loop
+  // does not give, and a reason on a match.
+  else if (path === '.request.fields[].disa') row.disa = 'FXPCC';
+  else if (path === '.request.fields[].openldr_v1') row.openldr_v1 = 'FXPCC';
+  else if (path === '.request.fields[].status') row.status = 'only_disa';
+  else if (path === '.request.fields[].note') row.note = 'matched via v1 fallback candidate';
+  else if (path === '.request.fields[].reason') row.reason = 'string differs';
+  else throw new Error(`no wrong value for ${path}`);
+  return c;
+}
+
+test('panel-among-source-panels: a wrong value at each allowed path fails the run, in both check blocks', () => {
+  assert.deepEqual(PANEL_ALLOWED.map((e) => e.stage), ['check_alone', 'check']);
+  for (const stage of ['check_alone', 'check']) {
+    const { paths } = PANEL_ALLOWED.find((e) => e.stage === stage);
+    assert.deepEqual(paths, ['.passed', '.request.fields[].disa', '.request.fields[].note', '.request.fields[].openldr_v1', '.request.fields[].reason',
+      '.request.fields[].status', '.request.summary.match', '.request.summary.mismatch'], stage);
+    const good = panelCheck(LATER.codes, LATER.plugin);
+    const requests = paths.map((p, i) => {
+      const bad = panelWrongAt(good, p);
+      assert.notDeepEqual(bad, good, p);
+      return { key: `ZZFIX${String(i + 1).padStart(5, '0')}`, c: LATER, ...(stage === 'check' ? { rs: bad } : { alone: bad }) };
+    });
+    const r = panelRun(requests);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageOnly(r.stdout, stage), panelNotHeld(paths.length), stage);
+    if (stage === 'check_alone') assert.match(stageOnly(r.stdout, stage), panelAllowed(0));
+  }
+});
+
+test('panel-among-source-panels: where the first panel is in v1, or no panel is, the tool\'s row stands', () => {
+  const r = panelRun([{ key: 'ZZFIX00001', c: FIRST }, { key: 'ZZFIX00002', c: NONE }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(stageOnly(r.stdout, 'check_alone'), /requests identical: 2\n/);
+  assert.match(stageOnly(r.stdout, 'check_alone'), panelAllowed(0));
+  // A plugin that takes the second panel anyway: outside the gate, refused, and no probe runs.
+  for (const [c, moved] of [[FIRST, panelRow('match', 'FXPBB', 'FXPBB', BOTH_FALLBACK)], [NONE, panelRow('match', 'FXPBB', 'FXPXX', SOURCE_FALLBACK)]]) {
+    const bad = panelRun([{ key: 'ZZFIX00001', c, alone: panelCheck(c.codes, moved) }]);
+    assert.equal(bad.status, 1, bad.stdout);
+    assert.match(stageOnly(bad.stdout, 'check_alone'), panelAllowed(0));
+    assert.match(stageOnly(bad.stdout, 'check_alone'), panelNotHeld(0));
+    assert.match(stageOnly(bad.stdout, 'check_alone'), /requests identical: 0\n/);
+  }
+  // A request with no registration row is outside the gate too: its move is refused.
+  const unread = panelRun([{ key: 'ZZFIX00001', c: LATER, reg: null }]);
+  assert.equal(unread.status, 1, unread.stdout);
+  assert.match(stageOnly(unread.stdout, 'check_alone'), panelAllowed(0));
+});
+
+test('panel-among-source-panels: a tool row that is not the first panel against v1\'s first code fails closed', () => {
+  // The tool's row names a first panel the rows do not give: the rule cannot vouch for the rebuild.
+  const odd = panelCheck(LATER.codes, panelRow('mismatch', 'FXPZZ', 'fxpbb', NO_MATCH));
+  const r = panelRun([{ key: 'ZZFIX00001', c: LATER, tool: odd }]);
+  assert.equal(r.status, 1, r.stdout);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), panelNotHeld(1), stage);
+});
+
+test('panel-among-source-panels: beside pairs-latest-runs on one request, each rule holds its own part', () => {
+  // The panel row moves at the request level, v1's row meets the latest run at the result level,
+  // and only both together pass the request: `passed` is the panel rule's, worked out from the
+  // pairing rule's rows.
+  const at = (panel, rows) => panelCheck(LATER.codes, panel, { v1: LATEST.v1, rows });
+  const both = { key: 'ZZFIX00001', c: LATER, kept: LATEST.kept, v1: LATEST.v1, tool: at(LATER.tool, LATEST.tool()), rs: at(LATER.plugin, LATEST.plugin()), alone: at(LATER.plugin, LATEST.plugin()) };
+  assert.equal(both.tool.passed, false);
+  assert.equal(both.rs.passed, true);
+  const r = panelRun([both]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), panelNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), pairsNotHeld(0), stage);
+  }
+  assert.match(stageOnly(r.stdout, 'check_alone'), panelAllowed(1));
+  assert.match(stageOnly(r.stdout, 'check_alone'), pairsAllowed(1));
+  assert.match(stageOnly(r.stdout, 'check_alone'), /fields different: 0\n/);
+  // The results left as the tool paired them: the pairing rule fails; in the whole plugin the
+  // panel rule holds its own row, summary and verdict.
+  const stuck = at(LATER.plugin, LATEST.tool());
+  const a = panelRun([{ ...both, rs: stuck, alone: stuck }]);
+  assert.equal(a.status, 1, a.stdout);
+  assert.match(stageOnly(a.stdout, 'check'), pairsNotHeld(1));
+  assert.match(stageOnly(a.stdout, 'check'), panelNotHeld(0));
+  // In the check alone the panel rule's `passed` is worked out from the pairing rule's rows, so the
+  // stuck pairing fails it there too.
+  assert.match(stageOnly(a.stdout, 'check_alone'), panelNotHeld(1));
+  // The panel row left as the tool's: the panel rule fails in both blocks, the pairing rule holds.
+  const old = at(LATER.tool, LATEST.plugin());
+  const b = panelRun([{ ...both, rs: old, alone: old }]);
+  assert.equal(b.status, 1, b.stdout);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(b.stdout, stage), panelNotHeld(1), stage);
+    assert.match(stageOnly(b.stdout, stage), pairsNotHeld(0), stage);
+  }
+});
+
+test('panel-among-source-panels: in the whole plugin the request summary counts every row the plugin moved', () => {
+  // The whole plugin also moved `clinical_info` to a match, as frame 11 does there: the summary is
+  // shared, and the panel rule counts it from the plugin's own rows.
+  const info = (status) => ({ field: 'clinical_info', status, disa: status === 'match' ? 'Cough' : null, openldr_v1: 'Cough', ...(status === 'match' ? { reason: 'substring match' } : {}) });
+  const tool = panelCheck(LATER.codes, LATER.tool, { info: info('only_v1') });
+  const plugin = panelCheck(LATER.codes, LATER.plugin, { info: info('match') });
+  const alone = panelCheck(LATER.codes, LATER.plugin, { info: info('only_v1') });
+  const r = panelRun([{ key: 'ZZFIX00001', c: LATER, tool, rs: plugin, alone }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(stageOnly(r.stdout, 'check'), panelNotHeld(0));
+  assert.match(stageOnly(r.stdout, 'check_alone'), panelAllowed(1));
+  // A summary that does not count the plugin's own rows fails it.
+  const bad = structuredClone(plugin);
+  bad.request.summary.match -= 1;
+  bad.request.summary.only_v1 += 1;
+  const f = panelRun([{ key: 'ZZFIX00001', c: LATER, tool, rs: bad, alone }]);
+  assert.equal(f.status, 1, f.stdout);
+  assert.match(stageOnly(f.stdout, 'check'), panelNotHeld(1));
+});
+
+test('panel-among-source-panels: it may name a check stage, and explain names the rule and no code', () => {
+  for (const stage of ['check', 'check_alone']) {
+    const r = panelRun([{ key: 'ZZFIX00001', c: LATER }], allowedFile([{ fault: 'panel-among-source-panels', stage, paths: ['.passed'] }]));
+    assert.notEqual(r.status, 2, r.stderr);
+    assert.doesNotMatch(r.stderr, /cannot be allowed/);
+  }
+  // The explain file of a probe that failed.
+  const old = panelCheck(LATER.codes, LATER.tool);
+  const run = (() => {
+    const out = temp();
+    const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
+    const line = (stages, extra = {}) => JSON.stringify({ key: 'ZZFIX00001', stages, ...extra }) + '\n';
+    writeFileSync(join(out, 'ts.ndjson'), line({ ...base, check: old }, { check_input: { fields: {}, kept: [] } }));
+    writeFileSync(join(out, 'rs.ndjson'), line({ ...base, check: old }));
+    writeFileSync(join(out, 'rs-check.ndjson'), line({ check_alone: panelCheck(LATER.codes, LATER.plugin) }));
+    writeFileSync(join(out, 'raw.ndjson'), JSON.stringify({ key: 'ZZFIX00001', rows: { births: [], registration: [{ REGDAT4_STATUS: panelsReg(LATER.orders).toString('base64') }] } }) + '\n');
+    writeFileSync(join(out, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+    writeDict(out, []);
+    return out;
+  })();
+  const ex = explained(run);
+  assert.ok(ex.rows.some((l) => l.stage === 'check' && l.rule === 'panel-among-source-panels'), ex.text);
+  assert.equal(ex.last.summary.lines.check['panel-among-source-panels'], 1);
+  assert.equal(ex.plain.stdout, ex.r.stdout);
+  assert.doesNotMatch(ex.text, /FXPAA|FXPBB|fxpbb|ZZFIX/);
+});
