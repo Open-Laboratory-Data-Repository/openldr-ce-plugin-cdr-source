@@ -24,6 +24,12 @@ use std::path::PathBuf;
 /// went missing.
 const MIN_FIXTURES: usize = 100;
 
+/// The check fixtures there are, exactly, and how many of them the tool's own expected values give
+/// as passed, failed and unchecked (`expected.passed` true, false, and `expected.v1.found` not
+/// true). A fixture added, lost or moved from one verdict to another fails `verdict_stage`.
+const FIXTURES: usize = 119;
+const VERDICTS: (usize, usize, usize) = (67, 51, 1);
+
 fn fixtures() -> Vec<(String, Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("check-fixtures");
     let mut out = Vec::new();
@@ -122,6 +128,7 @@ fn check_twin(name: &str, fixture: &Value) -> Option<String> {
 fn twin_stage() {
     let all = fixtures();
     assert!(all.len() >= MIN_FIXTURES, "only {} check fixtures found, expected at least {MIN_FIXTURES}", all.len());
+    assert_eq!(all.len(), FIXTURES, "the check fixtures");
     let failures: Vec<String> = all.iter().filter_map(|(name, f)| check_twin(name, f)).collect();
     assert!(failures.is_empty(), "{} of {} check fixtures differ:\n{}", failures.len(), all.len(), failures.join("\n"));
 }
@@ -306,5 +313,8 @@ fn verdict_stage() {
         }
     }
     assert!(unchecked > 0 && passed > 0 && failed > 0, "{unchecked} {passed} {failed}");
+    // The counts come from each fixture's own expected values, never from the check's answers.
+    assert_eq!(all.len(), FIXTURES, "the check fixtures");
+    assert_eq!((passed, failed, unchecked), VERDICTS, "passed, failed and unchecked, by the fixtures' expected values");
     assert!(failures.is_empty(), "{} of {} differ:\n{}", failures.len(), all.len(), failures.join("\n"));
 }

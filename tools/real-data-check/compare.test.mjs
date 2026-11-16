@@ -174,17 +174,12 @@ test('an allowed file that is not a list of entries is an error', () => {
   assert.equal(compareWith(d, f).status, 2);
 });
 
-test('the known two-birth-rows case is counted apart and the other request still fails the run', () => {
-  const d = runOf(
-    [
-      { key: 'ZZFIX00001', ts: { DobAge: 1 }, rs: { DobAge: 2 }, births: 2 },
-      { key: 'ZZFIX00002', ts: { DobAge: 1 }, rs: { DobAge: 2 }, births: 1 },
-    ],
-    { stage: 'request' },
-  );
+test('no known case: a request with two birth rows that differs only in its date of birth fails', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { DobAge: 1 }, rs: { DobAge: 2 }, births: 2 }], { stage: 'request' });
   const r = compareWith(d, null);
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /requests known, two birth rows: 1/);
+  assert.doesNotMatch(r.stdout, /known/);
+  assert.match(r.stdout, /requests compared: 1\nrequests identical: 0\n/);
   assert.match(r.stdout, /fields different: 1/);
 });
 
@@ -251,39 +246,6 @@ test('neutral-messages: one old clause becomes its new clause, with the exponent
   const bad = compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs: other }], { stage: 'audit' }), ownAllowed);
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
   assert.match(bad.stdout, /allowed neutral-messages: requests 0, fields 0/);
-});
-
-test('birth-index-date: the request date is the same calendar date, on a request with a birth row', () => {
-  const run = (rs, births) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts: { DobAge: '1990-05-06T00:00:00.000Z' }, rs: { DobAge: rs }, births }], { stage: 'request' }), ownAllowed);
-  const ok = run('05/06/1990', 1);
-  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.match(ok.stdout, /allowed birth-index-date: requests 1, fields 1/);
-  assert.equal(run('05/07/1990', 1).status, 1);
-  assert.equal(run('05/06/1990', 0).status, 1);
-  const two = run('05/07/1990', 2);
-  assert.equal(two.status, 0, two.stdout + two.stderr);
-  assert.match(two.stdout, /requests known, two birth rows: 1/);
-  assert.match(two.stdout, /allowed birth-index-date: requests 0, fields 0/);
-});
-
-test('birth-index-date: in the payload the long text becomes MM/DD/YYYY and the derived values were null or absent', () => {
-  const ts = {
-    patient: { date_of_birth: null, patient_data: { dob_or_age_raw: LONG } },
-    isolates: [{ patient_age_days: null }],
-    data_quality: { anomalies: [{ message: `Patient DOB "${LONG}" is in the future.`, details: { dob_raw: LONG } }] },
-  };
-  const rs = {
-    patient: { date_of_birth: '1990-05-06', patient_data: { age_years_at_received: 28 } },
-    isolates: [{ patient_age_days: 10373 }],
-    data_quality: { anomalies: [{ message: 'Patient DOB "05/06/1990" is in the future.', details: { dob_raw: '05/06/1990' } }] },
-  };
-  const r = compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, births: 1 }]), ownAllowed);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /allowed birth-index-date: requests 1, fields 6/);
-  const known = { ...ts, patient: { ...ts.patient, date_of_birth: '1990-05-05' } };
-  const bad = compareWith(runWithDict([{ key: 'ZZFIX00001', ts: known, rs, births: 1 }]), ownAllowed);
-  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
-  assert.match(bad.stdout, /differs 1 of 1  \.patient\.date_of_birth /);
 });
 
 test('middle-name: the tool had no middle name and the plugin has one that is not blank', () => {
@@ -595,8 +557,17 @@ const TIMED = [5, 7];
 /** The three long dates: the request field, the date's offset, the time's offset. */
 const LONG_DATES = [['CollectedDateTime', 159, 163], ['ReceivedInLabDateTime', 666, 154], ['RegisteredDateTime', 126, 132]];
 
-/** `req` is the request stage of both sides: the plugin's own dates and date of birth, which a finding is worked out from. */
-const one = (ts, rs, reg, stage, births, req) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, births, req }], stage ? { stage } : undefined), ownAllowed);
+/**
+ * `req` is the request stage of both sides: the plugin's own dates and date of birth, which a
+ * finding is worked out from. `also`, when given, is another stage of both sides.
+ */
+const one = (ts, rs, reg, stage, births, req, also) =>
+  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, births, req, also }], stage ? { stage } : undefined), ownAllowed);
+/**
+ * `one` in the audit stage, with the payload's block holding the same findings on each side, as
+ * the plugin writes them. Where the birth rows give a date, the probe holds the findings of both.
+ */
+const audited = (ts, rs, reg, births, req) => one(ts, rs, reg, 'audit', births, req, bothFindingStages('audit', ts, rs, { p: 'x' }));
 /**
  * The mark the plugin adds where the date of birth comes from the age (birth-date-estimated), and
  * a lab request's source payload that holds only it. The plugin side of a payload in that gate
@@ -721,18 +692,18 @@ test('date-with-no-time: a finding that reads the date of birth may appear, with
     details: { dob_raw: '03/10/2019', taken_at_raw: null, collected_at_raw: null, received_at_raw: '03/05/2019' },
   };
   const ask = asked('03/10/2019', null, null, '03/05/2019');
-  const ok = one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), r, 'audit', born, ask);
+  const ok = audited(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), r, born, ask);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 9\n  findings that appear or go: 1 requests/);
   // The received date at 00:00, as before, fails.
   const midnight = { ...appeared, details: { ...appeared.details, received_at_raw: '03/05/2019 00:00' } };
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, midnight], 'error'), r, 'audit', born, asked('03/10/2019', null, null, '03/05/2019 00:00')).status, 1);
+  assert.equal(audited(audit([OTHER], 'warn'), audit([OTHER, midnight], 'error'), r, born, asked('03/10/2019', null, null, '03/05/2019 00:00')).status, 1);
   // A finding of another class appears.
   assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('sex_code_invalid')], 'error'), r, 'audit', undefined, ask).status, 1);
   // The worst severity is not the worst of the plugin's list.
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'info'), r, 'audit', born, ask).status, 1);
+  assert.equal(audited(audit([OTHER], 'warn'), audit([OTHER, appeared], 'info'), r, born, ask).status, 1);
   // A record with no zero-time date (and a stored age, so the other gate does not hold either).
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), 'audit', born, ask).status, 1);
+  assert.equal(audited(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), born, ask).status, 1);
 });
 
 /** A record with a timed collected date and no stored age: 414, 417 and 418 are 0. */
@@ -806,20 +777,20 @@ test('I3 A1: a finding may appear only as the zero-time date and the date of bir
   const right = afterSpecimen('03/10/2019', '03/04/2019');
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
   // The collected date has a zero time: the finding appears at that date, with its own message.
-  const ok = one(audit([], null), audit([right], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born, asked('03/10/2019', null, '03/04/2019'));
+  const ok = audited(audit([], null), audit([right], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), born, asked('03/10/2019', null, '03/04/2019'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   // The collected date at 00:00, as before, fails.
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019 00:00')], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born, asked('03/10/2019', null, '03/04/2019 00:00')).status, 1);
+  assert.equal(audited(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019 00:00')], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), born, asked('03/10/2019', null, '03/04/2019 00:00')).status, 1);
   // Only the registered date has a zero time: no finding can appear.
   const regOnly = regRecord([...COLLECTED_TIMED, [126, MARCH_5], ...AGE_30]);
-  assert.equal(one(audit([], null), audit([right], 'error'), regOnly, 'audit', born, asked('03/10/2019', null, '03/04/2019')).status, 1);
+  assert.equal(audited(audit([], null), audit([right], 'error'), regOnly, born, asked('03/10/2019', null, '03/04/2019')).status, 1);
   // Any message, and a date of birth that is not a date.
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'audit', born, asked('03/10/2019', null, '03/04/2019')).status, 1);
-  assert.equal(one(audit([], null), audit([afterSpecimen('not a date', '03/04/2019')], 'error'), zero, 'audit', born, asked('not a date', null, '03/04/2019')).status, 1);
+  assert.equal(audited(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, born, asked('03/10/2019', null, '03/04/2019')).status, 1);
+  assert.equal(audited(audit([], null), audit([afterSpecimen('not a date', '03/04/2019')], 'error'), zero, born, asked('not a date', null, '03/04/2019')).status, 1);
   // A date of birth less than two days after the zero-time date, or an event that is not it.
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/05/2019', '03/04/2019')], 'error'), zero, 'audit', born, asked('03/05/2019', null, '03/04/2019')).status, 1);
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/03/2019')], 'error'), zero, 'audit', born, asked('03/10/2019', null, '03/03/2019')).status, 1);
+  assert.equal(audited(audit([], null), audit([afterSpecimen('03/05/2019', '03/04/2019')], 'error'), zero, born, asked('03/05/2019', null, '03/04/2019')).status, 1);
+  assert.equal(audited(audit([], null), audit([afterSpecimen('03/10/2019', '03/03/2019')], 'error'), zero, born, asked('03/10/2019', null, '03/03/2019')).status, 1);
   // A gained date of birth may give a finding: here, one in the future.
   assert.equal(one(audit([], null), audit([future('03/04/2030')], 'error'), FUTURE_REG, 'audit', undefined, FUTURE_REQ).status, 0);
   assert.equal(one(audit([], null), audit([future('03/04/2029')], 'error'), FUTURE_REG, 'audit', undefined, asked('03/04/2029', null, '03/04/2060')).status, 1);
@@ -828,7 +799,7 @@ test('I3 A1: a finding may appear only as the zero-time date and the date of bir
 test('a finding that appears holds the birth row\'s own date, the plugin\'s own message and its own keys', () => {
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
-  const run = (found, rows = born) => one(audit([], null), audit([found], 'error'), zero, 'audit', rows, asked('03/10/2019', null, '03/04/2019'));
+  const run = (found, rows = born) => audited(audit([], null), audit([found], 'error'), zero, rows, asked('03/10/2019', null, '03/04/2019'));
   const right = afterSpecimen('03/10/2019', '03/04/2019');
   const ok = run(right);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
@@ -865,7 +836,7 @@ test('a finding that appears is the one the plugin\'s own rule gives for its own
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
   const gained = regRecord([[159, MARCH_4], [414, [30]]]);
   const both = (right, wrong, reg, rows, req) => {
-    const run = (found) => one(audit([], null), audit([found], 'error'), reg, 'audit', rows, req);
+    const run = (found) => audited(audit([], null), audit([found], 'error'), reg, rows, req);
     return [run(right), (w) => run(w)];
   };
   // A birth-row date: the right finding passes. Each of the three event dates must be the request's own.
@@ -879,7 +850,7 @@ test('a finding that appears is the one the plugin\'s own rule gives for its own
   assert.equal(wrongOf(full({ collected_at_raw: '03/03/2019' })).status, 1);
   // The date of birth is not after any of the three dates: no finding exists.
   const before = asked('03/10/2019', '03/20/2019', '03/21/2019', '03/22/2019');
-  assert.equal(one(audit([], null), audit([full({ taken_at_raw: '03/20/2019', collected_at_raw: '03/21/2019', received_at_raw: '03/22/2019' })], 'error'), zero, 'audit', born, before).status, 1);
+  assert.equal(audited(audit([], null), audit([full({ taken_at_raw: '03/20/2019', collected_at_raw: '03/21/2019', received_at_raw: '03/22/2019' })], 'error'), zero, born, before).status, 1);
   // A gained date of birth, 03/04/1989: the right finding passes, with the request's own dates.
   const own = asked('03/04/1989', null, '03/04/2019', null);
   const mine = (d) => ({ ...afterSpecimen('03/04/1989', '03/04/2019'), details: { dob_raw: '03/04/1989', taken_at_raw: null, collected_at_raw: '03/04/2019', received_at_raw: null, ...d } });
@@ -910,9 +881,9 @@ const A3_REQ = asked('01/01/2027', null, '03/04/2019');
 test('I3 A3: a finding on both sides stays the same when another appears', () => {
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
   const tool = audit([future('01/01/2027')], 'error');
-  const ok = one(tool, audit([future('01/01/2027'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, 'audit', BORN_2027, A3_REQ);
+  const ok = audited(tool, audit([future('01/01/2027'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, BORN_2027, A3_REQ);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  const wrong = one(tool, audit([future('01/01/2027', 'CHANGED'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, 'audit', BORN_2027, A3_REQ);
+  const wrong = audited(tool, audit([future('01/01/2027', 'CHANGED'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, BORN_2027, A3_REQ);
   assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
 });
 
@@ -1011,10 +982,12 @@ test('date-with-no-time: each date path takes the date only, not its 00:00, and 
   const block = (list) => ({ p: 'x', data_quality: { max_severity: 'error', audited_at: NOW, anomalies: list } });
   const recv = regRecord([[666, MARCH_5], ...AGE_30]);
   const rq = (received) => asked('03/10/2019', null, null, received);
-  const ok = one({ p: 'x' }, block([found('03/05/2019')]), recv, 'payload', born, rq('03/05/2019'));
+  // The audit holds the same findings as each side's block.
+  const paid = (rs, req) => one({ p: 'x' }, rs, recv, 'payload', born, req, bothFindingStages('payload', { p: 'x' }, rs));
+  const ok = paid(block([found('03/05/2019')]), rq('03/05/2019'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.equal(one({ p: 'x' }, block([found('03/05/2019 00:00')]), recv, 'payload', born, rq('03/05/2019 00:00')).status, 1);
-  assert.equal(one({ p: 'x' }, block([found('03/06/2019')]), recv, 'payload', born, rq('03/06/2019')).status, 1);
+  assert.equal(paid(block([found('03/05/2019 00:00')]), rq('03/05/2019 00:00')).status, 1);
+  assert.equal(paid(block([found('03/06/2019')]), rq('03/06/2019')).status, 1);
 });
 
 test('I3 F: the data_quality block may go with its only finding, or come with its first', () => {
@@ -1033,9 +1006,11 @@ test('I3 F: the data_quality block may go with its only finding, or come with it
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
   const rqF = asked('03/10/2019', null, '03/04/2019');
-  const came = one(none, block([afterSpecimen('03/10/2019', '03/04/2019')], 'error'), zero, 'payload', born, rqF);
+  // The audit holds the same findings as each side's block.
+  const paid = (rs) => one(none, rs, zero, 'payload', born, rqF, bothFindingStages('payload', none, rs));
+  const came = paid(block([afterSpecimen('03/10/2019', '03/04/2019')], 'error'));
   assert.equal(came.status, 0, came.stdout + came.stderr);
-  assert.equal(one(none, block([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'payload', born, rqF).status, 1);
+  assert.equal(paid(block([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error')).status, 1);
 });
 
 // ---- dates-out-of-order ----
@@ -1280,6 +1255,12 @@ const AGE_REG = regRecord([...COLLECTED_TIMED, ...AGE_DAYS]);
 const AGE_BORN = '10/05/2010';
 const AGE_TOOL = '03/03/2019';
 const ageNotHeld = (n) => new RegExp(`date of birth from the age days not held: ${n} requests`);
+/**
+ * `one` for a request in the age-in-days gate, compared at `stage`: the request stage of both sides
+ * holds the age's date of birth, as the plugin writes it, so the request stage's own probe holds.
+ */
+const AGE_REQ = { DobAge: AGE_BORN };
+const aged = (ts, rs, reg, stage, births) => one(ts, rs, reg, stage, births, AGE_REQ);
 
 test('age-in-days: the request date of birth is the collected day minus the days', () => {
   const run = (tool, plugin, reg = AGE_REG, births) => one({ DobAge: tool }, { DobAge: plugin }, reg, 'request', births);
@@ -1328,40 +1309,40 @@ test('age-in-days: the payload date of birth and the ages from it', () => {
   // October 2010, 8 years (March is before October) and 3,072 + 1 = 3,073 whole days.
   const ts = { patient: { date_of_birth: '2019-03-03', patient_data: { age_years_at_received: 0 } }, lab_requests: lab, isolates: [{ patient_age_days: 2 }] };
   const rs = { patient: { date_of_birth: '2010-10-05', patient_data: { age_years_at_received: 8 } }, lab_requests: [{ ...lab[0], ...MARKED }], isolates: [{ patient_age_days: 3073 }] };
-  const ok = one(ts, rs, AGE_REG);
+  const ok = aged(ts, rs, AGE_REG);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed age-in-days: requests 1, fields 3/);
   assert.match(ok.stdout, ageNotHeld(0));
   // A wrong value at each path.
   const born = (d) => ({ ...rs, patient: { ...rs.patient, date_of_birth: d } });
-  assert.equal(one(ts, born('2010-10-04'), AGE_REG).status, 1);
-  assert.equal(one(ts, born('10/05/2010'), AGE_REG).status, 1);
-  assert.equal(one(ts, { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 9 } } }, AGE_REG).status, 1);
-  assert.equal(one(ts, { ...rs, isolates: [{ patient_age_days: 3072 }] }, AGE_REG).status, 1);
+  assert.equal(aged(ts, born('2010-10-04'), AGE_REG).status, 1);
+  assert.equal(aged(ts, born('10/05/2010'), AGE_REG).status, 1);
+  assert.equal(aged(ts, { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 9 } } }, AGE_REG).status, 1);
+  assert.equal(aged(ts, { ...rs, isolates: [{ patient_age_days: 3072 }] }, AGE_REG).status, 1);
   // The raw text is kept only for a date that does not read; this one does.
-  assert.equal(one(ts, { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 8, dob_or_age_raw: AGE_BORN } } }, AGE_REG).status, 1);
+  assert.equal(aged(ts, { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 8, dob_or_age_raw: AGE_BORN } } }, AGE_REG).status, 1);
   // The tool's values left in the plugin's output: no field differs, and the run still fails.
-  const old = one(ts, ts, AGE_REG);
+  const old = aged(ts, ts, AGE_REG);
   assert.equal(old.status, 1, old.stdout);
   assert.match(old.stdout, ageNotHeld(1));
   // An age the tool's values left while the date of birth moved.
-  assert.equal(one(ts, { ...rs, isolates: [{ patient_age_days: 2 }] }, AGE_REG).status, 1);
+  assert.equal(aged(ts, { ...rs, isolates: [{ patient_age_days: 2 }] }, AGE_REG).status, 1);
   // The same right values outside the gate, with no mark: a birth row that holds a date.
-  assert.equal(one(ts, { ...rs, lab_requests: lab }, AGE_REG, 'payload', [{ DOBDATE: '2010-10-05T00:00:00.000' }]).status, 1);
+  assert.equal(aged(ts, { ...rs, lab_requests: lab }, AGE_REG, 'payload', [{ DOBDATE: '2010-10-05T00:00:00.000' }]).status, 1);
 });
 
 test('age-in-days: the FHIR birth date', () => {
   const patient = (d) => ({ resources: [{ resourceType: 'Patient', birthDate: d }] });
-  const ok = one(patient('2019-03-03'), patient('2010-10-05'), AGE_REG, 'fhir');
+  const ok = aged(patient('2019-03-03'), patient('2010-10-05'), AGE_REG, 'fhir');
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed age-in-days: requests 1, fields 1/);
-  assert.equal(one(patient('2019-03-03'), patient('2010-10-06'), AGE_REG, 'fhir').status, 1);
-  assert.equal(one(patient('2019-03-03'), patient('2010-10-05T00:00:00+03:00'), AGE_REG, 'fhir').status, 1);
-  const old = one(patient('2019-03-03'), patient('2019-03-03'), AGE_REG, 'fhir');
+  assert.equal(aged(patient('2019-03-03'), patient('2010-10-06'), AGE_REG, 'fhir').status, 1);
+  assert.equal(aged(patient('2019-03-03'), patient('2010-10-05T00:00:00+03:00'), AGE_REG, 'fhir').status, 1);
+  const old = aged(patient('2019-03-03'), patient('2019-03-03'), AGE_REG, 'fhir');
   assert.equal(old.status, 1, old.stdout);
   assert.match(old.stdout, ageNotHeld(1));
   // Outside the gate: no days stored.
-  assert.equal(one(patient('2019-03-03'), patient('2010-10-05'), regRecord([...COLLECTED_TIMED, [414, [8]]]), 'fhir').status, 1);
+  assert.equal(aged(patient('2019-03-03'), patient('2010-10-05'), regRecord([...COLLECTED_TIMED, [414, [8]]]), 'fhir').status, 1);
 });
 
 test('age-in-days: a finding that reads the date of birth is the plugin\'s own', () => {
@@ -1440,47 +1421,47 @@ const YEARS_REG = regRecord([...COLLECTED_TIMED, [414, [30]]]);
 
 test('birth-date-estimated: the mark added last where the date of birth comes from the age passes', () => {
   for (const [label, reg] of [['days', AGE_REG], ['years only', YEARS_REG], ['collected with no time', regRecord([[159, MARCH_4], ...AGE_DAYS])]]) {
-    const pay = one(facts([THERAPY]), facts([THERAPY, MARK]), reg);
+    const pay = aged(facts([THERAPY]), facts([THERAPY, MARK]), reg);
     assert.equal(pay.status, 0, label + pay.stdout + pay.stderr);
     assert.match(pay.stdout, /allowed birth-date-estimated: requests 1, fields 3/);
     assert.match(pay.stdout, markNotHeld(0));
-    const fhir = one(requests([THERAPY_EXT]), requests([THERAPY_EXT, MARK_EXT]), reg, 'fhir');
+    const fhir = aged(requests([THERAPY_EXT]), requests([THERAPY_EXT, MARK_EXT]), reg, 'fhir');
     assert.equal(fhir.status, 0, label + fhir.stdout + fhir.stderr);
     assert.match(fhir.stdout, /allowed birth-date-estimated: requests 1, fields 8/);
   }
   // A birth row whose date cannot be read leaves the age's date, and so the mark.
-  assert.equal(one(facts([THERAPY]), facts([THERAPY, MARK]), AGE_REG, 'payload', [{ DOBDATE: null }]).status, 0);
+  assert.equal(aged(facts([THERAPY]), facts([THERAPY, MARK]), AGE_REG, 'payload', [{ DOBDATE: null }]).status, 0);
   // The mark as the only attribute, the only extension, and the first request fact.
-  assert.equal(one(facts(null), facts([MARK]), AGE_REG).status, 0);
-  assert.equal(one(requests(null), requests([MARK_EXT]), AGE_REG, 'fhir').status, 0);
+  assert.equal(aged(facts(null), facts([MARK]), AGE_REG).status, 0);
+  assert.equal(aged(requests(null), requests([MARK_EXT]), AGE_REG, 'fhir').status, 0);
   const empty = { lab_requests: [{ source_payload: { request_facts: {} } }] };
-  const first = one(empty, { lab_requests: [{ source_payload: { request_facts: { attributes: [MARK] } } }] }, AGE_REG);
+  const first = aged(empty, { lab_requests: [{ source_payload: { request_facts: { attributes: [MARK] } } }] }, AGE_REG);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   // Every lab request and every ServiceRequest carries it.
-  assert.equal(one(facts([THERAPY], null), facts([THERAPY, MARK], [MARK]), AGE_REG).status, 0);
-  assert.equal(one(requests([THERAPY_EXT], null), requests([THERAPY_EXT, MARK_EXT], [MARK_EXT]), AGE_REG, 'fhir').status, 0);
+  assert.equal(aged(facts([THERAPY], null), facts([THERAPY, MARK], [MARK]), AGE_REG).status, 0);
+  assert.equal(aged(requests([THERAPY_EXT], null), requests([THERAPY_EXT, MARK_EXT], [MARK_EXT]), AGE_REG, 'fhir').status, 0);
 });
 
 test('birth-date-estimated: a mark missing where it should be fails', () => {
   // Neither side has it: no field differs, and the run still fails.
-  const pay = one(facts([THERAPY]), facts([THERAPY]), AGE_REG);
+  const pay = aged(facts([THERAPY]), facts([THERAPY]), AGE_REG);
   assert.equal(pay.status, 1, pay.stdout);
   assert.match(pay.stdout, markNotHeld(1));
-  const years = one(facts([THERAPY]), facts([THERAPY]), YEARS_REG);
+  const years = aged(facts([THERAPY]), facts([THERAPY]), YEARS_REG);
   assert.equal(years.status, 1, years.stdout);
   assert.match(years.stdout, markNotHeld(1));
-  const fhir = one(requests([THERAPY_EXT]), requests([THERAPY_EXT]), AGE_REG, 'fhir');
+  const fhir = aged(requests([THERAPY_EXT]), requests([THERAPY_EXT]), AGE_REG, 'fhir');
   assert.equal(fhir.status, 1, fhir.stdout);
   assert.match(fhir.stdout, markNotHeld(1));
-  assert.equal(one(requests(null), requests(null), AGE_REG, 'fhir').status, 1);
+  assert.equal(aged(requests(null), requests(null), AGE_REG, 'fhir').status, 1);
   // One lab request or one ServiceRequest of two without it.
-  assert.equal(one(facts([THERAPY], null), facts([THERAPY, MARK], null), AGE_REG).status, 1);
-  assert.equal(one(requests([THERAPY_EXT], null), requests([THERAPY_EXT, MARK_EXT], null), AGE_REG, 'fhir').status, 1);
+  assert.equal(aged(facts([THERAPY], null), facts([THERAPY, MARK], null), AGE_REG).status, 1);
+  assert.equal(aged(requests([THERAPY_EXT], null), requests([THERAPY_EXT, MARK_EXT], null), AGE_REG, 'fhir').status, 1);
 });
 
 test('birth-date-estimated: a mark where the date of birth does not come from the age fails', () => {
   const run = (reg, births, stage = 'payload') =>
-    stage === 'payload' ? one(facts([THERAPY]), facts([THERAPY, MARK]), reg, stage, births) : one(requests([THERAPY_EXT]), requests([THERAPY_EXT, MARK_EXT]), reg, stage, births);
+    stage === 'payload' ? aged(facts([THERAPY]), facts([THERAPY, MARK]), reg, stage, births) : aged(requests([THERAPY_EXT]), requests([THERAPY_EXT, MARK_EXT]), reg, stage, births);
   for (const stage of ['payload', 'fhir']) {
     // A birth row that holds a date.
     assert.equal(run(AGE_REG, [{ DOBDATE: '2010-10-05T00:00:00.000' }], stage).status, 1, stage);
@@ -1495,7 +1476,7 @@ test('birth-date-estimated: a mark where the date of birth does not come from th
 });
 
 test('birth-date-estimated: a mark of another value, code, shape or place fails', () => {
-  const pay = (attributes) => one(facts([THERAPY]), facts(attributes), AGE_REG).status;
+  const pay = (attributes) => aged(facts([THERAPY]), facts(attributes), AGE_REG).status;
   for (const value of [false, 'true', 1, null]) assert.equal(pay([THERAPY, { ...MARK, valueBoolean: value }]), 1, String(value));
   assert.equal(pay([THERAPY, { code: 'birth-date-estimated', valueString: 'true' }]), 1);
   assert.equal(pay([THERAPY, { ...MARK, code: 'newborn' }]), 1);
@@ -1505,10 +1486,10 @@ test('birth-date-estimated: a mark of another value, code, shape or place fails'
   assert.equal(pay([THERAPY, MARK, MARK]), 1);
   assert.equal(pay([MARK]), 1);
   // Another fact changed beside it.
-  assert.equal(one(facts([THERAPY]), { lab_requests: [{ source_payload: { request_facts: { registered_by: 'Other user', attributes: [THERAPY, MARK] } } }] }, AGE_REG).status, 1);
+  assert.equal(aged(facts([THERAPY]), { lab_requests: [{ source_payload: { request_facts: { registered_by: 'Other user', attributes: [THERAPY, MARK] } } }] }, AGE_REG).status, 1);
 
   const fhir = (extension, resourceType = 'ServiceRequest') =>
-    one(requests([THERAPY_EXT]), { resources: [{ resourceType: 'Patient' }, { resourceType, extension }] }, AGE_REG, 'fhir').status;
+    aged(requests([THERAPY_EXT]), { resources: [{ resourceType: 'Patient' }, { resourceType, extension }] }, AGE_REG, 'fhir').status;
   for (const value of [{ valueBoolean: false }, { valueBoolean: 'true' }, { valueString: 'true' }]) {
     assert.equal(fhir([THERAPY_EXT, markExt('birth-date-estimated', value)]), 1, JSON.stringify(value));
   }
@@ -1521,7 +1502,7 @@ test('birth-date-estimated: a mark of another value, code, shape or place fails'
   assert.equal(fhir([THERAPY_EXT, MARK_EXT], 'DiagnosticReport'), 1);
   // A request facts object the tool has empty gains the mark and another attribute.
   const empty = { lab_requests: [{ source_payload: { request_facts: {} } }] };
-  assert.equal(one(empty, { lab_requests: [{ source_payload: { request_facts: { attributes: [THERAPY, MARK] } } }] }, AGE_REG).status, 1);
+  assert.equal(aged(empty, { lab_requests: [{ source_payload: { request_facts: { attributes: [THERAPY, MARK] } } }] }, AGE_REG).status, 1);
 });
 
 // ---- birth-date-by-age: two birth dates are settled by the stored age ----
@@ -1535,7 +1516,7 @@ const BIRTHS_REG = regRecord([...COLLECTED_TIMED, ...DAYS_300]);
 const born = (...dates) => dates.map((d) => ({ DOBDATE: `${d}T00:00:00.000` }));
 const SETTLED = born('2017-01-01', '2018-05-08');
 const UNSETTLED = born('2017-01-01', '2018-06-01');
-const birthsNotHeld = (n) => new RegExp(`date of birth from two or more birth dates not held: ${n} requests`);
+const birthsNotHeld = (n) => new RegExp(`date of birth from the birth rows not held: ${n} requests`);
 const disagree = (dates, ageDays) => ({
   class: 'birth_dates_disagree', severity: 'warn',
   message: 'The request has more than one date of birth and its stored age confirms none of them.',
@@ -1569,7 +1550,7 @@ test('birth-date-by-age: the request date of birth is the birth date the stored 
   assert.equal(run('2017-01-01T00:00:00.000Z', '05/09/2018').status, 1);
   assert.equal(run('2018-05-08T00:00:00.000Z', '01/01/2017').status, 1);
   assert.equal(run('2017-01-01T00:00:00.000Z', '2018-05-08').status, 1);
-  // The plugin's old first-row date, which birth-index-date alone would allow: the run still fails.
+  // The plugin's old first-row date, the tool's own date in the plugin's form: no rule allows it now.
   const old = run('2017-01-01T00:00:00.000Z', '01/01/2017');
   assert.equal(old.status, 1, old.stdout);
   assert.match(old.stdout, birthsNotHeld(1));
@@ -1587,9 +1568,10 @@ test('birth-date-by-age: the request date of birth is the birth date the stored 
 
 test('birth-date-by-age: a request outside the gate with a differing date of birth fails', () => {
   const patient = (d) => ({ resources: [{ resourceType: 'Patient', birthDate: d }] });
-  const run = (births, reg = BIRTHS_REG) => birthsRun(patient('2017-01-01'), patient('2018-05-08'), { stage: 'fhir', births, reg });
+  const run = (births, reg = BIRTHS_REG) => birthsRun(patient('2017-01-01'), patient('2018-05-08'), { stage: 'fhir', births, reg, req: { DobAge: '05/08/2018' } });
   assert.equal(run(SETTLED).status, 0);
-  // One distinct date: two rows on one day, or one good row and one damaged.
+  // One distinct date: two rows on one day, outside the rule's gate; or one good row beside a
+  // damaged one, in the gate, where 8 May 2018 is not the good row's date.
   for (const births of [born('2017-01-01', '2017-01-01'), [{ DOBDATE: '2017-01-01T00:00:00.000' }, { DOBDATE: '2018-13-08T00:00:00.000' }]]) {
     const r = run(births);
     assert.equal(r.status, 1, JSON.stringify(births) + r.stdout);
@@ -1604,12 +1586,12 @@ test('birth-date-by-age: the payload date of birth and the ages from it, and the
   // Born 8 May 2018: 0 years at 5 March 2019, and 300 + 1 = 301 whole days.
   const ts = { patient: { date_of_birth: null, patient_data: { dob_or_age_raw: 'Sun Jan 01 2017 00:00:00 GMT+0000 (Coordinated Universal Time)' } }, lab_requests: lab, isolates: [{ patient_age_days: null }] };
   const rs = { patient: { date_of_birth: '2018-05-08', patient_data: { age_years_at_received: 0 } }, lab_requests: lab, isolates: [{ patient_age_days: 301 }] };
-  const run = (plugin) => birthsRun(ts, plugin, { stage: 'payload' });
+  const run = (plugin) => birthsRun(ts, plugin, { stage: 'payload', req: { DobAge: '05/08/2018' } });
   const ok = run(rs);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, birthsNotHeld(0));
-  // A wrong value at each path. birth-index-date allows any of them where the tool had none, so
-  // only this fault's check of the request finds them.
+  // A wrong value at each path. Neither birth-index-date nor this rule allows it, and the probe
+  // counts each.
   for (const bad of [
     { ...rs, patient: { ...rs.patient, date_of_birth: '2017-01-01' } },
     { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 2 } } },
@@ -1621,7 +1603,7 @@ test('birth-date-by-age: the payload date of birth and the ages from it, and the
     assert.match(r.stdout, birthsNotHeld(1));
   }
   const patient = (d) => ({ resources: [{ resourceType: 'Patient', ...(d ? { birthDate: d } : {}) }] });
-  const fhir = (tool, plugin, o = {}) => birthsRun(patient(tool), patient(plugin), { stage: 'fhir', ...o });
+  const fhir = (tool, plugin, o = {}) => birthsRun(patient(tool), patient(plugin), { stage: 'fhir', req: { DobAge: '05/08/2018' }, ...o });
   const okFhir = fhir(null, '2018-05-08');
   assert.equal(okFhir.status, 0, okFhir.stdout + okFhir.stderr);
   assert.match(okFhir.stdout, /allowed birth-index-date: requests 1, fields 1/);
@@ -1673,7 +1655,7 @@ test('birth-date-by-age: the finding of two birth dates the age does not confirm
   // Missing where the rows give it: no field differs, and the run still fails.
   const missing = run(audit([OTHER], 'warn'), audit([OTHER], 'warn'));
   assert.equal(missing.status, 1, missing.stdout);
-  assert.match(missing.stdout, /== stage audit ==[\s\S]*birth dates not held: 1 requests[\s\S]*== stage payload ==[\s\S]*birth dates not held: 1 requests/);
+  assert.match(missing.stdout, /== stage audit ==[\s\S]*birth rows not held: 1 requests[\s\S]*== stage payload ==[\s\S]*birth rows not held: 1 requests/);
   // Where the stored age confirms a date there is no finding.
   const settled = { births: SETTLED, r: asked('05/08/2018', null, '03/04/2019 07:05') };
   assert.equal(run(audit([OTHER], 'warn'), audit([OTHER, disagree(['2017-01-01', '2018-05-08'], 300)], 'warn'), settled).status, 1);
@@ -1720,28 +1702,114 @@ test('birth-date-by-age: a finding that reads the date of birth is the plugin\'s
   assert.equal(run(audit([OTHER, toolFinding], 'error'), audit([], null)).status, 1);
 });
 
-// ---- the older rules read the birth rows through the same function ----
+// ---- every request whose birth rows give a date: one distinct day or more ----
+//
+// The probe of birth-date-by-age runs for every request whose birth rows give a date, so a date of
+// birth from one row, or from two rows on one day, is held too. Born 6 May 1990: at the received
+// date, 5 March 2019, that is 28 years (May comes after March) and 10,530 whole days (6 May 1990 to
+// 6 May 2019 is 29 x 365 days and the 7 leap days of 1992 to 2016, 10,592; 5 March to 6 May 2019
+// is 26 + 30 + 6 = 62 days).
 
-test('birth_date: a damaged first birth row no longer hides a good one, for the older rules', () => {
+const ONE_BORN = born('1990-05-06');
+const SAME_DAY = [{ DOBDATE: '1990-05-06T08:00:00.000' }, { DOBDATE: '1990-05-06T13:00:00.000' }];
+const BORN_REQ = { DobAge: '05/06/1990' };
+
+test('birth rows: the request date of birth from one row or from two rows on one day is held', () => {
+  const run = (plugin, births, tool = '1990-05-06T08:00:00.000Z') => birthsRun({ DobAge: tool }, { DobAge: plugin }, { births });
+  for (const births of [ONE_BORN, SAME_DAY]) {
+    const ok = run('05/06/1990', births);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /allowed birth-index-date: requests 1, fields 1/);
+    assert.match(ok.stdout, birthsNotHeld(0));
+    // A wrong date, a day off, or none: the probe counts it.
+    for (const bad of ['01/01/2000', '05/07/1990', null]) {
+      const r = run(bad, births);
+      assert.equal(r.status, 1, JSON.stringify(bad) + r.stdout);
+      assert.match(r.stdout, birthsNotHeld(1));
+    }
+    // The same wrong date on both sides: no field differs, and the run still fails.
+    const both = run('01/01/2000', births, '01/01/2000');
+    assert.equal(both.status, 1, both.stdout);
+    assert.match(both.stdout, birthsNotHeld(1));
+  }
+  // No birth row at all: birth-index-date allows nothing.
+  assert.equal(run('05/06/1990', []).status, 1);
+});
+
+test('birth rows: the payload date of birth and the ages from one row, and the FHIR birth date', () => {
+  const lab = [{ received_at: '2019-03-05T09:20:00' }];
+  const ts = { patient: { date_of_birth: null, patient_data: { dob_or_age_raw: LONG } }, lab_requests: lab, isolates: [{ patient_age_days: null }] };
+  const rs = { patient: { date_of_birth: '1990-05-06', patient_data: { age_years_at_received: 28 } }, lab_requests: lab, isolates: [{ patient_age_days: 10530 }] };
+  const run = (plugin, births = ONE_BORN) => birthsRun(ts, plugin, { stage: 'payload', births, req: BORN_REQ });
+  for (const births of [ONE_BORN, SAME_DAY]) {
+    const ok = run(rs, births);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /allowed birth-index-date: requests 1, fields 4/);
+    assert.match(ok.stdout, birthsNotHeld(0));
+  }
+  // A wrong value at each path, or the date of birth lost. birth-index-date allowed any of them
+  // where the tool had none; now each must be the value the row gives.
+  for (const bad of [
+    { ...rs, patient: { ...rs.patient, date_of_birth: '1999-09-09' } },
+    { ...rs, patient: { ...rs.patient, date_of_birth: '1990-05-07' } },
+    { ...rs, patient: { ...rs.patient, date_of_birth: null } },
+    { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 29 } } },
+    { ...rs, isolates: [{ patient_age_days: 10531 }] },
+    { ...rs, patient: { ...rs.patient, patient_data: { age_years_at_received: 28, dob_or_age_raw: '05/06/1990' } } },
+  ]) {
+    const r = run(bad);
+    assert.equal(r.status, 1, JSON.stringify(bad) + r.stdout);
+    assert.match(r.stdout, birthsNotHeld(1));
+  }
+  assert.equal(run({ ...rs, patient: { ...rs.patient, date_of_birth: '1999-09-09' } }, SAME_DAY).status, 1);
+  // Neither side's patient holds a date of birth at all: the probe still holds the field.
+  const unborn = (side) => ({ ...side, patient: { patient_data: side.patient.patient_data } });
+  const none = birthsRun(unborn(ts), unborn(rs), { stage: 'payload', births: ONE_BORN, req: BORN_REQ });
+  assert.equal(none.status, 1, none.stdout);
+  assert.match(none.stdout, birthsNotHeld(1));
+  const patient = (d) => ({ resources: [{ resourceType: 'Patient', ...(d ? { birthDate: d } : {}) }] });
+  const fhir = (tool, plugin) => birthsRun(patient(tool), patient(plugin), { stage: 'fhir', births: ONE_BORN, req: BORN_REQ });
+  const okFhir = fhir(null, '1990-05-06');
+  assert.equal(okFhir.status, 0, okFhir.stdout + okFhir.stderr);
+  assert.match(okFhir.stdout, /allowed birth-index-date: requests 1, fields 1/);
+  assert.equal(fhir(null, '1990-05-07').status, 1);
+  // Lost on both sides: no field differs, and the run still fails.
+  const lost = fhir(null, null);
+  assert.equal(lost.status, 1, lost.stdout);
+  assert.match(lost.stdout, birthsNotHeld(1));
+});
+
+test('birth rows: a damaged row beside a good one no longer hides it', () => {
   const damagedFirst = [{ DOBDATE: null }, { DOBDATE: '1990-01-01T00:00:00.000' }];
-  // no-age-no-birth-date: a good second row is a birth date, so the date of birth is not lost.
-  // Two rows make the request stage's known case, so the rule's own count shows the change.
+  // The tool read the damaged row first and, with no stored age, took the collected date as the
+  // date of birth. The plugin skips that row and takes the good one, 1 January 1990.
   const lost = { CollectedDateTime: '03/04/2019 07:05', DobAge: '03/04/2019' };
-  const one_row = one(lost, { ...lost, DobAge: null }, NO_AGE, 'request', [{ DOBDATE: null }]);
-  assert.equal(one_row.status, 0, one_row.stdout);
-  assert.match(one_row.stdout, /allowed no-age-no-birth-date: requests 1, fields 1/);
-  const second = one(lost, { ...lost, DobAge: null }, NO_AGE, 'request', damagedFirst);
-  assert.match(second.stdout, /allowed no-age-no-birth-date: requests 0, fields 0/);
-  assert.match(second.stdout, /requests known, two birth rows: 1/);
-  // age-in-days: the date of birth is the row's, not the age's. In FHIR, which has no known case.
+  const run = (dob) => one(lost, { ...lost, DobAge: dob }, NO_AGE, 'request', damagedFirst);
+  const ok = run('01/01/1990');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed birth-date-by-age: requests 1, fields 1/);
+  assert.match(ok.stdout, birthsNotHeld(0));
+  // The date lost, a day off, or the tool's collected date left in place.
+  for (const bad of [null, '01/02/1990', '03/04/2019']) {
+    const r = run(bad);
+    assert.equal(r.status, 1, JSON.stringify(bad) + r.stdout);
+    assert.match(r.stdout, birthsNotHeld(1));
+    assert.match(r.stdout, /allowed no-age-no-birth-date: requests 0, fields 0/);
+  }
+  // no-age-no-birth-date: one damaged row alone gives no date, so the date of birth is lost.
+  const oneRow = one(lost, { ...lost, DobAge: null }, NO_AGE, 'request', [{ DOBDATE: null }]);
+  assert.equal(oneRow.status, 0, oneRow.stdout);
+  assert.match(oneRow.stdout, /allowed no-age-no-birth-date: requests 1, fields 1/);
+  // age-in-days: the date of birth is the row's, not the age's.
   const patient = (d) => ({ resources: [{ resourceType: 'Patient', birthDate: d }] });
-  assert.equal(one(patient('2019-03-03'), patient('2010-10-05'), AGE_REG, 'fhir', [{ DOBDATE: null }]).status, 0);
-  const ageSecond = one(patient('2019-03-03'), patient('2010-10-05'), AGE_REG, 'fhir', damagedFirst);
+  assert.equal(one(patient('2019-03-03'), patient('2010-10-05'), AGE_REG, 'fhir', [{ DOBDATE: null }], { DobAge: AGE_BORN }).status, 0);
+  const ageSecond = one(patient('2019-03-03'), patient('2010-10-05'), AGE_REG, 'fhir', damagedFirst, { DobAge: '01/01/1990' });
   assert.equal(ageSecond.status, 1, ageSecond.stdout);
   assert.match(ageSecond.stdout, /allowed age-in-days: requests 0, fields 0/);
+  assert.equal(one(patient('2019-03-03'), patient('1990-01-01'), AGE_REG, 'fhir', damagedFirst, { DobAge: '01/01/1990' }).status, 0);
   // birth-date-estimated: no mark.
-  assert.equal(one(facts([THERAPY]), facts([THERAPY, MARK]), AGE_REG, 'payload', damagedFirst).status, 1);
-  assert.equal(one(facts([THERAPY]), facts([THERAPY]), AGE_REG, 'payload', damagedFirst).status, 0);
+  assert.equal(one(facts([THERAPY]), facts([THERAPY, MARK]), AGE_REG, 'payload', damagedFirst, { DobAge: '01/01/1990' }).status, 1);
+  assert.equal(one(facts([THERAPY]), facts([THERAPY]), AGE_REG, 'payload', damagedFirst, { DobAge: '01/01/1990' }).status, 0);
 });
 
 test('birth_date: a finding that appears holds the date the birth rows give, not the first row', () => {
@@ -1775,9 +1843,14 @@ const TAKEN_REG = regRecord(COLLECTED_TIMED);
 const takenRows = (...dates) => dates.map((d) => ({ TAKENDATE: `${d}T00:00:00.000` }));
 const TWO_TAKEN = takenRows('2019-03-09', '2019-03-04');
 const takenNotHeld = (n) => new RegExp(`taken date from two or more taken dates not held: ${n} requests`);
-/** One request with taken rows, compared at `stage`. `also` is another stage of both sides. */
-const takenRun = (ts, rs, { stage = 'request', taken = TWO_TAKEN, reg = TAKEN_REG, also } = {}) =>
-  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, taken, also }], { stage }), ownAllowed);
+/**
+ * One request with taken rows, compared at `stage`. `also` is another stage of both sides. `req`
+ * is the request stage of both sides when another stage is compared.
+ */
+const takenRun = (ts, rs, { stage = 'request', taken = TWO_TAKEN, reg = TAKEN_REG, also, req } = {}) =>
+  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, taken, req, also }], { stage }), ownAllowed);
+/** The request stage of a plugin that takes 4 March 2019 from TWO_TAKEN, with or without a collected date. */
+const TAKEN_REQ = { TakenDateTime: '2019-03-04' };
 
 test('taken-date-by-collected: the request taken date is the taken row on the collected day', () => {
   const run = (tool, plugin, o) => takenRun({ TakenDateTime: tool }, { TakenDateTime: plugin }, o);
@@ -1818,7 +1891,7 @@ test('taken-date-by-collected: a request outside the gate with a differing taken
 
 test('taken-date-by-collected: every lab request holds the taken date', () => {
   const lab = (...dates) => ({ lab_requests: dates.map((d) => ({ taken_datetime: d })) });
-  const run = (ts, rs) => takenRun(ts, rs, { stage: 'payload' });
+  const run = (ts, rs) => takenRun(ts, rs, { stage: 'payload', req: TAKEN_REQ });
   const ok = run(lab('2019-03-09', '2019-03-09'), lab('2019-03-04', '2019-03-04'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed taken-date-by-collected: requests 1, fields 2/);
@@ -1908,7 +1981,7 @@ test('taken-date-by-collected: an age whose reference is the taken date', () => 
   // 2019: 62 days to 4 March (31 + 28 + 3), 67 to the tool's 9 March, and 0 years either way.
   const lab = (taken) => [{ taken_datetime: taken, collected_datetime: null, received_at: null }];
   const pay = (taken, days) => ({ patient: { date_of_birth: '2019-01-01', patient_data: { age_years_at_received: 0 } }, lab_requests: lab(taken), isolates: [{ patient_age_days: days }] });
-  const run = (ts, rs, reg = regRecord([])) => takenRun(ts, rs, { stage: 'payload', reg });
+  const run = (ts, rs, reg = regRecord([])) => takenRun(ts, rs, { stage: 'payload', reg, req: TAKEN_REQ });
   const ok = run(pay('2019-03-09', 67), pay('2019-03-04', 62));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed taken-date-by-collected: requests 1, fields 2/);
@@ -1927,7 +2000,7 @@ test('taken-date-by-collected: a FHIR time that falls back to the taken date', (
   const resources = (d) => ({ resources: [{ resourceType: 'DiagnosticReport', effectiveDateTime: d }, { resourceType: 'Observation', effectiveDateTime: d }, { resourceType: 'QuestionnaireResponse', authored: d }] });
   const lab = (taken, collected = null) => ({ lab_requests: [{ taken_datetime: taken, collected_datetime: collected, received_at: null }] });
   const run = (ts, rs, { payTool = lab('2019-03-09'), payPlugin = lab('2019-03-04') } = {}) =>
-    takenRun(ts, rs, { stage: 'fhir', reg: regRecord([]), also: { payload: { ts: payTool, rs: payPlugin } } });
+    takenRun(ts, rs, { stage: 'fhir', reg: regRecord([]), req: TAKEN_REQ, also: { payload: { ts: payTool, rs: payPlugin } } });
   const ok = run(resources('2019-03-09'), resources('2019-03-04'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /== stage fhir ==[\s\S]*allowed taken-date-by-collected: requests 1, fields 3/);
@@ -2424,4 +2497,116 @@ test('runs-per-order: a request outside the gate with a differing kept list fail
   outside({ reg: regRecord([[187, [...Buffer.from('FXP02')]]]) });
   // No registration row at all.
   outside({ reg: null });
+});
+
+test('runs-per-order: a wrong authorised time on a moved order fails', () => {
+  // Run 1's header holds a reviewed time at byte 21: 6 March 2019 (day, month, year low byte, year
+  // high byte), then 30 minutes and 11 hours. Order 1 now keeps run 1, which holds reviewer
+  // initials, so it is authorised at 2019-03-06T11:30:00, and its report is issued then, in the
+  // site's zone. Run 2's header holds no time, so order 2 and the tool's orders have none.
+  const header = Buffer.from(runHeader(), 'base64');
+  header.set([6, 3, 0xe3, 0x07, 30, 11], 21);
+  const tests = testRows([1, 2]).map((row) => (row.TESTINDEX === 1 ? { ...row, TESTDATA_STATUS: header.toString('base64') } : row));
+  const timed = (p) => {
+    p.payload.lab_requests[0].authorised_at = '2019-03-06T11:30:00';
+    p.fhir.resources[2].issued = '2019-03-06T11:30:00+03:00';
+  };
+  const run = (edit = () => {}) => runsRun(TWICE, (p) => {
+    timed(p);
+    edit(p);
+  }, { tests });
+  const ok = run();
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  // A minute off, none, or the time on the other order; the report issued at another time.
+  failsAt(run((p) => {
+    p.payload.lab_requests[0].authorised_at = '2019-03-06T11:31:00';
+  }), 'payload');
+  failsAt(run((p) => {
+    p.payload.lab_requests[0].authorised_at = null;
+  }), 'payload');
+  failsAt(run((p) => {
+    p.payload.lab_requests[1].authorised_at = '2019-03-06T11:30:00';
+  }), 'payload');
+  failsAt(run((p) => {
+    p.fhir.resources[2].issued = '2019-03-06T11:30:00Z';
+  }), 'fhir');
+  // The tool's lab request fields where the header gives a time: the guard counts it.
+  failsAt(runsRun(TWICE, () => {}, { tests }), 'payload');
+});
+
+test('runs-per-order with an estimated date of birth: the mark and the runs facts are each held', () => {
+  // Ordered once, collected 4 March 2019 07:05, 30 years at byte 414 and no days: the date of
+  // birth is worked out from the age, so the plugin marks it. Run 2 brings a coded rejection to
+  // the order (REJECTED). The mark's rule leaves out the request facts and extensions the runs
+  // give, which runs-per-order works out again (`runs_vouch`).
+  const reg = regRecord([...COLLECTED_TIMED, [414, [30]], [187, [...Buffer.from('FXP01')]]]);
+  const mark = (p) => {
+    for (const lr of p.payload.lab_requests) (lr.source_payload.request_facts.attributes ??= []).push(MARK);
+    for (const x of p.fhir.resources) if (x.resourceType === 'ServiceRequest') (x.extension ??= []).push(MARK_EXT);
+  };
+  const run = (edit = () => {}) => runsRun(REJECTED, (p) => {
+    mark(p);
+    edit(p);
+  }, { reg });
+  const ok = run();
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  for (const stage of ['payload', 'fhir']) {
+    assert.match(stageBlock(ok.stdout, stage), markNotHeld(0), stage);
+    assert.match(stageBlock(ok.stdout, stage), /allowed birth-date-estimated: requests 1, fields [1-9]/, stage);
+    assert.match(stageBlock(ok.stdout, stage), /allowed runs-per-order: requests 1, fields [1-9]/, stage);
+  }
+  // One runs fact wrong beside the mark: the rejection's reason in the payload, or in FHIR.
+  failsAt(run((p) => {
+    p.payload.lab_requests[0].source_payload.request_facts.rejection_reason = 'Another reason';
+  }), 'payload');
+  failsAt(run((p) => {
+    p.fhir.resources[1].extension[0].extension[1].valueString = 'Another reason';
+  }), 'fhir');
+  // The mark missing, or not last.
+  const noMark = runsRun(REJECTED, () => {}, { reg });
+  assert.equal(noMark.status, 1, noMark.stdout);
+  for (const stage of ['payload', 'fhir']) assert.match(stageBlock(noMark.stdout, stage), markNotHeld(1), stage);
+  const first = run((p) => {
+    p.fhir.resources[1].extension.reverse();
+  });
+  assert.equal(first.status, 1, first.stdout);
+  assert.match(stageBlock(first.stdout, 'fhir'), /not held: 1 requests/);
+});
+
+// ---- the request-stage guards of the three date probes ----
+
+test('a request in a gate whose plugin request stage lacks the date fails', () => {
+  // Neither side's request stage holds the key: no field differs there, and the probe counts it.
+  const births = birthsRun({ a: 1 }, { a: 1 }, { births: ONE_BORN });
+  assert.equal(births.status, 1, births.stdout);
+  assert.match(stageBlock(births.stdout, 'request'), birthsNotHeld(1));
+  const age = one({ a: 1 }, { a: 1 }, AGE_REG, 'request');
+  assert.equal(age.status, 1, age.stdout);
+  assert.match(stageBlock(age.stdout, 'request'), ageNotHeld(1));
+  const taken = takenRun({ a: 1 }, { a: 1 });
+  assert.equal(taken.status, 1, taken.stdout);
+  assert.match(stageBlock(taken.stdout, 'request'), takenNotHeld(1));
+  // With the right value on both sides each passes.
+  assert.equal(birthsRun(BORN_REQ, BORN_REQ, { births: ONE_BORN }).status, 0);
+  assert.equal(one({ DobAge: AGE_BORN }, { DobAge: AGE_BORN }, AGE_REG, 'request').status, 0);
+  assert.equal(takenRun({ TakenDateTime: '2019-03-04' }, { TakenDateTime: '2019-03-04' }).status, 0);
+});
+
+test('taken-date-by-collected: a request with no twin is not held to a check source', () => {
+  // `decode_file` writes a check stage for every request; with no twin it is unchecked.
+  const run = (check) => takenRun({ TakenDateTime: '2019-03-09' }, { TakenDateTime: '2019-03-04' }, { also: { check: { rs: check } } });
+  const ok = run({ request: null, v1: { found: false } });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, takenNotHeld(0));
+  // With a twin, the source value of the taken_at row is still held.
+  const row = (disa) => ({ field: 'taken_at', status: 'match', disa, openldr_v1: '2019-03-04T09:45:00.000Z' });
+  const twin = (disa) => ({ twin_key: 'TZDISAZZFIX00001', v1: { found: true }, request: { fields: [row(disa)], summary: {} }, results: { observations: [], summary: {} }, passed: true });
+  assert.equal(run(twin('2019-03-04')).status, 0);
+  const wrong = run(twin('2019-03-09'));
+  assert.equal(wrong.status, 1, wrong.stdout);
+  assert.match(wrong.stdout, takenNotHeld(1));
+  // A twin found and no taken_at row still fails.
+  assert.equal(run({ ...twin('2019-03-04'), request: { fields: [], summary: {} } }).status, 1);
 });

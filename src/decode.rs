@@ -766,6 +766,51 @@ mod tests {
         }
     }
 
+    /// The code of a request attribute extension, else None.
+    fn attribute_code(e: &Value) -> Option<&str> {
+        if e["url"] != "urn:openldr:ext:request-attribute" {
+            return None;
+        }
+        e["extension"][0]["valueCoding"]["code"].as_str()
+    }
+
+    #[test]
+    fn the_estimated_birth_date_mark_comes_before_the_check_mark() {
+        // A clean fixture with no birth rows and 100 whole days stored at bytes 417 and 418: its
+        // date of birth is worked out from the age, so each lab request carries the
+        // `birth-date-estimated` attribute, and each ServiceRequest the extension, then the check's
+        // mark last (README, "the v1 check").
+        let estimated = |name: &str| {
+            let mut input = page(&[name]);
+            input["rows"]["births"] = json!([]);
+            let reg = &mut input["rows"]["registration"][0];
+            let mut record = crate::text::base64_decode(reg["REGDAT4_STATUS"].as_str().unwrap_or_default());
+            if record.len() < 419 {
+                return None;
+            }
+            record[417..419].copy_from_slice(&[100, 0]);
+            reg["REGDAT4_STATUS"] = json!(b64(&record));
+            let out = source_decode(&input).unwrap();
+            let g = groups(&out)[0].clone();
+            let marked = g["resources"].is_array() && service_requests(&g).iter().any(|sr| {
+                sr["extension"].as_array().is_some_and(|l| l.iter().any(|e| attribute_code(e) == Some("birth-date-estimated")))
+            });
+            marked.then_some(g)
+        };
+        let (name, g) = clean_names().into_iter().find_map(|n| estimated(&n).map(|g| (n, g))).expect("a clean fixture whose date of birth is worked out from the age");
+        let srs = service_requests(&g);
+        assert!(!srs.is_empty(), "{name}");
+        for sr in srs {
+            let codes: Vec<Option<&str>> = sr["extension"].as_array().unwrap().iter().map(attribute_code).collect();
+            let at = |code: &str| codes.iter().position(|c| *c == Some(code));
+            let (born, check) = (at("birth-date-estimated"), at("v1-check"));
+            assert!(born.is_some() && check.is_some(), "{name}: {codes:?}");
+            assert!(born < check, "{name}: the estimate comes before the check mark: {codes:?}");
+            assert_eq!(check, Some(codes.len() - 1), "{name}: the check mark is last: {codes:?}");
+            assert_eq!(born, Some(codes.len() - 2), "{name}: the estimate is the last attribute before it: {codes:?}");
+        }
+    }
+
     #[test]
     fn a_failed_check_holds_the_request_and_still_returns_the_findings() {
         // A clean request whose twin differs in one field: the audit does not hold it, the check does.
