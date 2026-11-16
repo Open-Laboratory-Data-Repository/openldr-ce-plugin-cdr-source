@@ -45,6 +45,8 @@ pub struct SiteProfile {
     pub limits: Option<(usize, usize)>,
     /// Section letters to section codes, in the settings file's order. The empty text is a blank section.
     pub section_codes: &'static [(&'static str, &'static str)],
+    /// How many leading characters of the lab number are the laboratory's code. 0 names none.
+    pub lab_code_len: usize,
 }
 
 /// A site with no settings: every optional field empty. The toolchain uses this for a site with no file.
@@ -65,6 +67,7 @@ pub const BLANK: SiteProfile = SiteProfile {
     newborn: None,
     limits: None,
     section_codes: &[],
+    lab_code_len: 0,
 };
 
 /// Request attribute codes in urn:openldr:cs:request-attribute. Same for every site.
@@ -132,6 +135,9 @@ static TANZANIA: SiteProfile = SiteProfile {
         ("TB", "OTH"),
         ("", "OTH"),
     ],
+    // Counted 2026-11-16 on the restored databases: the first three characters of the lab number
+    // equal v1's receiving laboratory code on 3,437,966 of 3,437,966 order rows.
+    lab_code_len: 3,
 };
 
 /// Finds a profile by exact, case-sensitive name.
@@ -249,6 +255,11 @@ mod tests {
         assert_eq!(REQUEST_ATTRIBUTES.reference_numbers, Some("reference-numbers"));
         assert_eq!(REQUEST_ATTRIBUTES.unique_id, Some("unique-id"));
         assert_eq!(REQUEST_ATTRIBUTES.newborn, Some("newborn"));
+    }
+    #[test]
+    fn lab_code_len() {
+        assert_eq!(tz().lab_code_len, 3);
+        assert_eq!(BLANK.lab_code_len, 0);
     }
     #[test]
     fn blank_has_nothing() {

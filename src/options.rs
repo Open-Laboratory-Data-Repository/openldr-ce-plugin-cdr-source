@@ -43,14 +43,33 @@ fn db_name(v: &Value, key: &str, default: &str) -> Result<String, String> {
     }
 }
 
-/// Reads `dataDb`, `globalDb` and `dictDb`, and `role`. With `role` = `reference` it also reads
-/// `v1Db` and `requestIdPrefix`. Without a role those two are not read. Unknown names are ignored.
-pub fn parse_copy_options(v: &Value) -> Result<CopyOptions, String> {
-    let reference = match v.get("role") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s == "reference" => Some(reference_options(v)?),
-        Some(_) => return Err("role must be reference or left out".to_string()),
+/// Checks `kind` against the role. A source is `lab-system`, the default. A reference is
+/// `openldr-v1`, the default. An `openldr-v1` source is not built yet, so it is refused.
+fn check_kind(v: &Value, is_reference: bool) -> Result<(), String> {
+    let kind = match v.get("kind") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(s)) if s == "lab-system" || s == "openldr-v1" => s.as_str(),
+        Some(_) => return Err("kind must be lab-system or openldr-v1".to_string()),
     };
+    match (is_reference, kind) {
+        (false, "openldr-v1") => Err("an OpenLDR v1 source is not supported yet".to_string()),
+        (true, "lab-system") => Err("a reference must be OpenLDR v1".to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// Reads `dataDb`, `globalDb` and `dictDb`, `role` and `kind`. With `role` = `reference` it also
+/// reads `v1Db` and `requestIdPrefix`. Without that role those two are not read. Unknown names
+/// are ignored. The kind changes no statement: a source is a lab system and a reference is v1.
+pub fn parse_copy_options(v: &Value) -> Result<CopyOptions, String> {
+    let is_reference = match v.get("role") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) if s == "source" => false,
+        Some(Value::String(s)) if s == "reference" => true,
+        Some(_) => return Err("role must be source, reference or left out".to_string()),
+    };
+    check_kind(v, is_reference)?;
+    let reference = if is_reference { Some(reference_options(v)?) } else { None };
     Ok(CopyOptions {
         data_db: db_name(v, "dataDb", "DisalabData")?,
         global_db: db_name(v, "globalDb", "DisaGlobal")?,
@@ -159,6 +178,52 @@ mod tests {
             parse_copy_options(&json!({"dictDb": 5})).unwrap_err(),
             "dictDb must be 1 to 64 letters, digits or underscores"
         );
+    }
+    #[test]
+    fn a_source_is_a_lab_system_by_default_and_by_name() {
+        for o in [json!({}), json!({"role": "source"}), json!({"kind": "lab-system"}), json!({"role": "source", "kind": "lab-system"}), json!({"kind": null})] {
+            let got = parse_copy_options(&o).unwrap();
+            assert_eq!(got, parse_copy_options(&json!({})).unwrap(), "{o}");
+            assert!(got.reference.is_none(), "{o}");
+        }
+    }
+    #[test]
+    fn an_openldr_v1_source_is_refused_for_now() {
+        for o in [json!({"kind": "openldr-v1"}), json!({"role": "source", "kind": "openldr-v1"})] {
+            assert_eq!(parse_copy_options(&o).unwrap_err(), "an OpenLDR v1 source is not supported yet", "{o}");
+        }
+    }
+    #[test]
+    fn a_reference_is_openldr_v1_by_default_and_by_name() {
+        for kind in [None, Some(json!("openldr-v1")), Some(json!(null))] {
+            let mut o = json!({"role": "reference", "requestIdPrefix": "TZDISA"});
+            if let Some(k) = kind.clone() {
+                o["kind"] = k;
+            }
+            let got = parse_copy_options(&o).unwrap();
+            assert_eq!(got.reference.unwrap().prefix, "TZDISA", "{kind:?}");
+        }
+    }
+    #[test]
+    fn a_lab_system_reference_is_refused() {
+        let o = json!({"role": "reference", "kind": "lab-system", "requestIdPrefix": "TZDISA"});
+        assert_eq!(parse_copy_options(&o).unwrap_err(), "a reference must be OpenLDR v1");
+    }
+    #[test]
+    fn any_other_kind_is_refused() {
+        let msg = "kind must be lab-system or openldr-v1";
+        for role in [json!(null), json!("source"), json!("reference")] {
+            for bad in [json!("Lab-System"), json!("v1"), json!(""), json!(" openldr-v1"), json!(5), json!(true), json!({})] {
+                let o = json!({"role": role, "kind": bad, "requestIdPrefix": "TZDISA"});
+                assert_eq!(parse_copy_options(&o).unwrap_err(), msg, "{o}");
+            }
+        }
+    }
+    #[test]
+    fn any_other_role_is_refused() {
+        for bad in [json!("Source"), json!("Reference"), json!("x"), json!(""), json!(5)] {
+            assert_eq!(parse_copy_options(&json!({"role": bad})).unwrap_err(), "role must be source, reference or left out", "{bad}");
+        }
     }
     fn base() -> serde_json::Value {
         json!({"site": "tanzania", "labCode": "TDS", "tz": "+03:00"})

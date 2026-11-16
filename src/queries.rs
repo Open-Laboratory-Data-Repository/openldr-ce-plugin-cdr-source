@@ -360,8 +360,24 @@ mod tests {
     #[test]
     fn any_other_role_is_refused() {
         for bad in [json!("Reference"), json!("x"), json!(""), json!(" reference"), json!(5), json!(true), json!({})] {
-            assert_eq!(reference_copy(json!({ "role": bad })).unwrap_err(), "role must be reference or left out", "{bad}");
+            assert_eq!(reference_copy(json!({ "role": bad })).unwrap_err(), "role must be source, reference or left out", "{bad}");
         }
+    }
+
+    #[test]
+    fn a_kind_changes_no_statement() {
+        let today = crate::import_copy(&json!({ "options": {} })).unwrap().to_string();
+        for o in [json!({ "role": "source" }), json!({ "kind": "lab-system" }), json!({ "role": "source", "kind": "lab-system" })] {
+            assert_eq!(crate::import_copy(&json!({ "options": o })).unwrap().to_string(), today, "{o}");
+        }
+        let reference = reference_copy(json!({})).unwrap().to_string();
+        assert_eq!(reference_copy(json!({ "kind": "openldr-v1" })).unwrap().to_string(), reference);
+    }
+
+    #[test]
+    fn a_kind_the_role_forbids_is_refused_by_the_copy() {
+        assert_eq!(crate::import_copy(&json!({ "options": { "kind": "openldr-v1" } })).unwrap_err(), "an OpenLDR v1 source is not supported yet");
+        assert_eq!(reference_copy(json!({ "kind": "lab-system" })).unwrap_err(), "a reference must be OpenLDR v1");
     }
 
     #[test]

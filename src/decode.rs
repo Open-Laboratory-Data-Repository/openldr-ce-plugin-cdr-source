@@ -102,8 +102,25 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
     check_twin_rows(twin_requests, twin_results)?;
     let ctx = PageCtx { dict: &dict, cb: &cb, twins: TwinIndex::new(twin_requests, twin_results), options: &options, now, now_ms };
 
-    let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &ctx)).collect();
+    let groups: Vec<Value> = keys.iter().map(|key| with_laboratory(decode_one(key, &page, &ctx), key, options.site.lab_code_len)).collect();
     Ok(json!({ "groups": groups }))
+}
+
+/// The laboratory a request comes from: the first `len` characters of its lab number, trimmed.
+/// None unless that is 1 to 32 letters, digits, dots, underscores or hyphens. It comes from the
+/// key alone, so a group with an error carries it too. Only CE's counts read it.
+fn laboratory(key: &str, len: usize) -> Option<Value> {
+    let lead: String = key.chars().take(len).collect();
+    let code = lead.trim();
+    let fits = (1..=32).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    fits.then(|| json!({ "code": code }))
+}
+
+fn with_laboratory(mut group: Value, key: &str, len: usize) -> Value {
+    if let Some(lab) = laboratory(key, len) {
+        group["laboratory"] = lab;
+    }
+    group
 }
 
 /// Fails the call on a twin row the check cannot read. A row that is not an object, or that
@@ -353,7 +370,7 @@ mod tests {
         let out = source_decode(&input).unwrap();
         let g = groups(&out);
         assert_eq!(g.len(), 3);
-        assert_eq!(g[1], json!({ "key": "ZZNOSUCHKEY", "held": false, "findings": [], "error": "NO_REGISTRATION" }));
+        assert_eq!(g[1], json!({ "key": "ZZNOSUCHKEY", "held": false, "findings": [], "error": "NO_REGISTRATION", "laboratory": { "code": "ZZN" } }));
         for i in [0usize, 2] {
             assert_eq!(g[i]["held"], json!(false));
             assert!(g[i]["resources"].as_array().is_some_and(|r| !r.is_empty()));
@@ -507,6 +524,39 @@ mod tests {
         odd_key["keys"] = json!(["", "\u{0}", "é\u{1F600}", "x".repeat(5000)]);
         let out = source_decode(&odd_key).unwrap();
         assert_eq!(groups(&out).len(), 4);
+    }
+
+    #[test]
+    fn every_group_names_the_laboratory_from_its_lab_number() {
+        let all = fixtures();
+        let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+        let out = source_decode(&page(&names)).unwrap();
+        for g in groups(&out) {
+            let key = g["key"].as_str().unwrap();
+            let want: String = key.chars().take(3).collect::<String>().trim().to_string();
+            assert_eq!(g["laboratory"], json!({ "code": want }), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_laboratory_code_is_trimmed_and_checked() {
+        let mut input = page(&["plain-numeric"]);
+        input["keys"] = json!([" AB-1", "TDS0001", "ab", "A B9", "x.y_z", "", "   9", "\u{e9}AB1", "A;B1"]);
+        let out = source_decode(&input).unwrap();
+        let got: Vec<Value> = groups(&out).iter().map(|g| g.get("laboratory").cloned().unwrap_or(Value::Null)).collect();
+        assert_eq!(
+            got,
+            [json!({ "code": "AB" }), json!({ "code": "TDS" }), json!({ "code": "ab" }), Value::Null, json!({ "code": "x.y" }), Value::Null, Value::Null, Value::Null, Value::Null]
+        );
+    }
+
+    #[test]
+    fn a_profile_with_no_code_length_names_no_laboratory() {
+        assert_eq!(laboratory("TDS0001", 0), None);
+        assert_eq!(laboratory("TDS0001", 3), Some(json!({ "code": "TDS" })));
+        assert_eq!(laboratory("TDS0001", 40), Some(json!({ "code": "TDS0001" })));
+        assert_eq!(laboratory(&"A".repeat(40), 32), Some(json!({ "code": "A".repeat(32) })));
+        assert_eq!(laboratory(&"A".repeat(40), 33), None);
     }
 
     #[test]

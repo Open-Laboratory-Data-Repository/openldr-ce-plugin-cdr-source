@@ -34,11 +34,25 @@ A dictionary row whose code is null or blank is not copied.
 So the count in CE can be lower than the count in the table.
 Two dictionary rows with one key stop the copy.
 
-## The reference copy
+## Role and kind
 
-With the option `role` set to `reference`, the copy reads the v1 rows the check needs instead.
-Any other `role` is refused. Without `role`, the copy is the one above, and the two options below
-are not read.
+`role` is `source` or `reference`. Left out, it is `source`. Any other value is refused with
+`role must be source, reference or left out`.
+
+`kind` says what the connector holds: `lab-system` or `openldr-v1`. Any other value is refused
+with `kind must be lab-system or openldr-v1`. The kind changes no statement.
+
+- A source is `lab-system`, the default. `openldr-v1` is refused with
+  `an OpenLDR v1 source is not supported yet`.
+- A reference is `openldr-v1`, the default. `lab-system` is refused with
+  `a reference must be OpenLDR v1`.
+
+With no `role` and no `kind`, the output is the source read above, byte for byte.
+
+## The reference
+
+With the option `role` set to `reference`, the read takes the v1 rows the check needs instead.
+Without that role the two options below are not read.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
@@ -108,6 +122,12 @@ The manifest names it, and `source_twin_keys`, in `importSource.entrypoints` as 
 ```
 
 There is one group per key, in the order of `keys`.
+
+- `laboratory` is `{ "code": "..." }`: the first characters of the lab number, as many as the
+  site profile's `lab_code_len` (3 for `tanzania`), trimmed. It is there only when that gives 1 to
+  32 letters, digits, `.`, `_` or `-`. A group with `error` carries it too, since it comes from the
+  key alone. CE counts by it. It changes nothing in `findings`, `check` or `resources`: a request
+  is still filed under `labCode`.
 
 - `label` lets the host count groups without reading `findings` or `check`. A group with `error`
   has no label. A held group is `held_check` (the check failed, no finding is an error),
