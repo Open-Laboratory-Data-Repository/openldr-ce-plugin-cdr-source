@@ -156,6 +156,20 @@ size of them, spread evenly across the table in key order, or all of them when t
 `district_facility_ward`. It follows the folder rule below and prints counts only, as `dump.mjs`
 does.
 
+To run chosen requests instead of a sample, give `--labs-file <path>` in place of the sample size:
+
+```sh
+TZ=UTC node --import tsx $CHECK/dump-twins.mjs $CHECK/data/twins --labs-file <path> --v1-db <v1 database> --prefix <prefix>
+```
+
+The file holds one lab number per line. A line is trimmed, a blank line is skipped, a repeat is
+dropped, and a lab number is 1 to 10 printable ASCII characters; any other line stops the run
+before a connection, naming its line number only. The run takes the listed requests that have a
+twin, by the same twin test, and prints `lab numbers listed: N` and `listed requests with a twin:
+M`. The numbers reach the database only as parameters of the statement (`@lab0`, `@lab1`, and so
+on, at most 1,000 to a statement), never in its text. Keep the file outside git, as the dump
+folder: lab numbers are patient data.
+
 One kind of request is outside the sample. The tool keeps a lab number that already starts with
 the prefix, in any letter case, as its twin key, without adding the prefix again. The twin test
 above never finds those twins, so those requests are never sampled. Before sampling, the tool
@@ -187,9 +201,8 @@ folder, and their `.partial` files, before it writes. They were made from the ol
 `compare.py` sees a twin run when a `ts.ndjson` line has `check` or `rs-check.ndjson` exists. It
 then prints two more blocks after the five stages:
 
-- `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here and no case
-  is known. `--allowed` cannot name this stage or `check`: an entry that does stops the run with
-  exit code 2.
+- `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here.
+  `--allowed` cannot name this stage or `check`: an entry that does stops the run with exit code 2.
 - `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
   requests passed on both sides, failed on both, passed in the tool and failed in the plugin, and the
   reverse. Under the reverse, the requests the tool failed and the plugin passed, it counts the
@@ -261,10 +274,10 @@ fails, because those requests were never compared. A `run.json` that is missing,
 or has no `failed` count fails too. A `run.json` from before this check has no count, so dump
 that run again.
 
-One known case is counted apart, in the `request` stage only. A request that has two or more
-rows in `births` and differs only in `.DobAge` is "known, two birth rows". The toolchain reads
-those rows in no fixed order, so its own answer changes between runs. Any other difference in
-such a request still counts.
+No case is counted apart. There was one: a request with two or more birth rows that differed only
+in `.DobAge` passed whatever the plugin's date was. It is gone. The date the birth rows give is now
+worked out again on every request whose rows give one (`birth_date`), and its check runs on each of
+them whether or not a field differs (see `date of birth from the birth rows not held` below).
 
 ## After a fault is fixed
 
@@ -289,13 +302,18 @@ all its differing fields are listed under `fields different`.
 |---|---|
 | `exponent-zeros` | Both text. `b` with the zeros that end its exponent removed is `a` |
 | `neutral-messages` | Both text. One of the four old clauses in `a`, replaced by its new clause, is `b`. The exponent and birth date fixes may be in the same message |
-| `birth-index-date` | The request has a `births` row. `.DobAge`: `a` is an ISO time and `b` the same date as `MM/DD/YYYY`. A message or `dob_raw`: `a` with its long date text written `MM/DD/YYYY` is `b`. A date of birth or an age: `a` is null or absent. `dob_or_age_raw`: `b` is absent |
+| `birth-index-date` | The birth rows give a date (`birth_date`). `.DobAge`: `a` is an ISO time, and `b` is the same date as `MM/DD/YYYY` and is the rows' date. A message or `dob_raw`: `a` with its long date text written `MM/DD/YYYY` is `b`, and a `dob_raw` is the rows' date. A date of birth: `a` is null or absent, and `b` is the rows' date as the path writes it (as under `birth-date-by-age`). An age: `a` is null or absent, and `b` is the age the plugin's own date of birth and reference date give, with the stage's date of birth the rows'. `dob_or_age_raw`: `b` is absent |
 | `middle-name` | `a` null or absent, `b` a text that is not blank. A `given[#len]`: `b` is `a` plus 1, with no list counted as 0 |
 | `organism-stems` | `a` is `bacteria` and `b` is `fungus` or `parasite` |
 | `context-9-to-13` | The result's parameter has a record in `<dir>/dict.json` whose byte 121 is 9 to 13 or 160 |
 | `date-with-no-time` | The record holds a long date with a zero time. A date field: the first record field of the path's chain (table below, in order) that holds a date has a zero time, `b` is that date with no time in the stage's own text, and `a` is null or absent, or another text where the field replaces a fallback. A chain whose first date has a time allows nothing. A date of birth: `a` is null or absent, the collected date has a zero time, no birth row holds a date, the age is not all 0, and `b` is the whole text of the collected date minus the age, as that path writes a date. An age: `b` is the age the plugin's own date of birth and reference date give (below), and on the same request a date of birth gained as above or a date field that moved as above. `patient_data{#len}`: `a` 0, `b` absent, and a date of birth gained. A finding: see below |
-| `no-age-no-birth-date` | No birth row holds a date and the record holds 0 at bytes 414, 416 and 418. A date of birth (`.DobAge`, `date_of_birth`, `dob_or_age_raw`, `birthDate`): `a` is the same calendar date as the tool's own collected date in that stage, and `b` is null or absent. An age: `b` null or absent, and the date of birth on the same request passed. `patient_data{#len}`: `a` absent, `b` 0, and the date of birth passed. A finding: see below |
+| `no-age-no-birth-date` | No birth row holds a date and the record holds no stored age (below). A date of birth (`.DobAge`, `date_of_birth`, `dob_or_age_raw`, `birthDate`): `a` is the same calendar date as the tool's own collected date in that stage, and `b` is null or absent. An age: `b` null or absent, and the date of birth on the same request passed. `patient_data{#len}`: `a` absent, `b` 0, and the date of birth passed. A finding: see below |
 | `dates-out-of-order` | The plugin's finding list ends with one `dates_out_of_order` finding and the tool's has none. That finding equals, in every key and value, the one the tool works out again from the plugin's own request stage (the four request dates) and payload stage (each `lab_requests[]` row's `analysis_at`, `authorised_at` and panel code). Two timed steps are out of order only when more than 10 minutes apart. A row on panel ARTID, EIDID, VLID, TBCOL or COL gives no pair. The worst severity is the worst of each side's own list. In the payload the `data_quality` block may come with the finding, its `audited_at` the `now` of `run.json` |
+| `age-in-days` | The record holds days above 0 at bytes 417 and 418, and a collected date the plugin reads (with or without a time), and the birth rows give no date. The date of birth is the collected day less the days. A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and FHIR, the raw text only for a year that is not four digits), whatever `a` is. An age: `b` is the age the plugin's own date of birth and reference date give, and the stage's date of birth passed. A finding: see below |
+| `birth-date-estimated` | The birth rows give no date, and the stored age gives a date of birth from a collected date the plugin reads: days above 0, or days 0 and years above 0, with or without a time. The field is in a lab request's `source_payload.request_facts` (payload) or a ServiceRequest's `extension` (FHIR). That object or list on the plugin's side is the tool's with exactly one item added last to the list: `{ code: "birth-date-estimated", valueBoolean: true }` in `attributes`, or the `urn:openldr:ext:request-attribute` extension with the code `birth-date-estimated` in `urn:openldr:cs:request-attribute` and `valueBoolean` true. A request facts object the tool has empty may gain `attributes` with that one item. Nothing else in it may change |
+| `birth-date-by-age` | The birth rows give two or more distinct days, or one day beside a row that gives none (the plugin skips that row; the tool may have read it first). The date of birth is the first of them, earliest first, that is the collected day less the stored days, else the earliest (`birth_date`). A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` with the year padded to four digits in the request, `YYYY-MM-DD` in the payload, and in FHIR for a real date with a year of 1000 or more, no raw text), whatever `a` is. An age: as under `age-in-days`, against this date. A finding list may end with `birth_dates_disagree` exactly when no day was confirmed: see below |
+| `taken-date-by-collected` | The registration has no taken date of its own (bytes 615 to 618) and the taken rows give two or more distinct days. The taken date is the first of them, earliest first, on the collected day, else the earliest, as `YYYY-MM-DD` with the year not padded. `.TakenDateTime` and each `lab_requests[].taken_datetime`: `b` is that text, whatever `a` is. An age, where the first lab request has no `received_at` and no `collected_datetime` and its `taken_datetime` is that text: `b` is the age the plugin's own date of birth and that date give. A FHIR `effectiveDateTime` of a DiagnosticReport or an Observation, where no lab request of the plugin's payload has a `collected_datetime`, or a QuestionnaireResponse's `authored`, where none has a `received_at` either: `b` is the taken text, or absent when it is not a real date with a four-digit year. A finding: see below |
+| `runs-per-order` | A test code whose `tests` rows hold two or more order numbers (`TESTINDEX`, less 100 above 100) is ordered on the registration at least once. The kept runs and the dropped runs are worked out again from the tool's own `observations.all` (below). The field is in the part of its stage this fault moves, and the whole of that part holds: the observations' `kept` and `superseded`; the audit's and the payload block's findings, worst severity and `scanned_observations`; each lab request's run fields (status, times, tester, authoriser, analyzer, rejection), `lab_results`, `isolates` and `susceptibility_tests`; in FHIR the reports' `status`, `issued`, `resultsInterpreter` and `result`, the ServiceRequests' `status` and run extensions, the Observations of the results, isolates and tests, and the documentation after them. A value another fault's fix moves in that part is left to that fault's rule, run on the value worked out again |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -303,17 +321,155 @@ the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, wh
 writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
 exit code 2.
 
-The `date-with-no-time` and `no-age-no-birth-date` rules read the request's own rows in
-`<dir>/raw.ndjson`, which the dump writes: the first registration row and the birth rows. A long
+The `date-with-no-time`, `no-age-no-birth-date`, `age-in-days`, `birth-date-estimated`,
+`birth-date-by-age`, `taken-date-by-collected` and `runs-per-order` rules read the request's own
+rows in `<dir>/raw.ndjson`, which the dump writes: the first registration row, the birth rows, the
+taken rows and the test rows. A long
 date is day, month, year low byte, year high byte, read with JavaScript's date rollover. It has a
 zero time when its four date bytes are not all NUL or space and its two time bytes are both NUL.
-The age is the years, days and hours at bytes 414, 416 and 418; a byte past the record's end
-counts as 0. A birth row holds a date when the first one's `DOBDATE` starts with `YYYY-MM-DD`,
-month 1 to 12 and day 1 to 31, as the decoder reads it. The date of birth from the age is the
-collected date less the years off the year, then the days off the day, as `dob_or_age` in
-`src/records.rs` does. The hours are not taken off, as a date with no time has no time to take
-them from. A request with no readable record never
-passes either rule. A long date holds a time when its two time bytes are not both NUL or space.
+The stored age is the whole years at byte 414 and the whole days at bytes 417 and 418,
+little-endian. Byte 416 is not part of it. A record too short to hold byte 418 holds no stored
+age, and neither does one with years and days both 0. A birth row gives a day when its `DOBDATE`
+starts with `YYYY-MM-DD`, month 1 to 12 and day 1 to 31, as the decoder reads it; a row that
+gives none is skipped, and two rows on one day are one day. Of the distinct days, sorted by number,
+one is the date the birth rows give; of two or more, the one the collected day less the stored
+days confirms, else the earliest; none when no row gives a day. One function in `compare.py`,
+`birth_date`, says so for every rule. A taken row gives a day when its `TAKENDATE` reads as
+`Core.DateOnlyIso` reads it: a whole number, `-`, two digits, `-`, two digits. The date of birth from the
+age is, as `dob_or_age` in `src/records.rs` works it out: with days above 0, the collected day
+less that many calendar days; with days 0 and years above 0, the collected date less that many
+calendar years. No time of day is used. A request with no readable record never passes any of
+these rules. A long date holds a time when its two time bytes are not both NUL or space.
+
+The `runs-per-order` rule works the runs out again as the plugin does. The registration's orders
+are its 20 slots of 7 bytes from byte 187, the code in the first 5, Latin-1, NUL read as space,
+trimmed, a blank slot skipped and repeats kept. A run is a `tests` row: `TESTCODE` trimmed and
+`TESTINDEX`, or 0 when it is not a number. A run with no result counts too. A code's order numbers
+are its runs' distinct indexes less 100 above 100, sorted. The i-th order number goes to the code's
+i-th order, and one past the last order goes to the last order; for the tool's rule it goes to no
+order. From the tool's `observations.all` the items the decoder drops are dropped again (empty
+values, unresulted items, stray status flags, "information missing", the two rejection codes).
+On that list the tool's rule, the latest run per test code, must give the tool's own `kept` and
+`superseded`, or the request is not allowed. The plugin's rule keeps the latest run per test code
+and order: the later `datestamp`, none being earliest, then the higher index. A code with no order
+keeps the tool's rule. The dropped runs are sorted by code in the order the tool's own list gives
+the codes, then by index, and each names the winner of its own order. An order moved when its
+kept runs differ between the two rules.
+
+Each check below rebuilds the tool's side of a part: what the runs give is worked out again, and
+every other value is the tool's own. Where the plugin differs from the rebuilt part, the rule of
+another fault must allow the difference, as it would outside this gate: an entry of the allowed
+file for the stage lists the path, and that fault's rule holds with the rebuilt value as the
+tool's. A context code the plugin decodes in a kept result (`context-9-to-13`), a message in the
+neutral wording (`neutral-messages`), a date with no time (`date-with-no-time`) and the other
+rules are so decided on the rebuilt value, never let through. Anything else that differs fails.
+
+Two older rules are looser than this gate allows, so here the value is worked out again on top
+of them. A difference `context-9-to-13` allows (that rule checks only that the parameter is at
+context 9 to 13) must be the decoder's own (`result_item` in `src/request.rs:414-437`): the tool's
+rebuilt value is the result's raw code, trimmed, and the plugin's is the description of the
+comment of the parameter's context and that trimmed code in `<dir>/dict.json` (the parameter found by its `CODE`, the
+comment by its context and `CODE`, each as SQL Server compares keys, the first row winning),
+trimmed. Where `dict.json` holds no such comment, or a blank one, the decoder keeps the code, so
+the plugin's value must be the code and no difference is allowed. Only a coded result's value
+text passes: `value` and `valueStr` in the observations, `result_value`, the kept raw code at
+`raw_result.raw_value` and the `numeric_value` each text reads as in the payload (a code padded in
+its slot, such as `POS` and two spaces, has its raw text kept on both sides, and only its value
+text differs), and the coded
+value's `display` and `text` in FHIR. A result of a numeric type, a FHIR code or quantity, and
+any other path that rule lists are refused here. An isolate's `organism_type` must be the
+plugin's own class of the organism's description (`classify` in `src/codebook.rs`, a fungus or
+parasite stem needing no end of word, with the no-growth codes); `organism-stems`, which lets any
+bacterium become a fungus or a parasite, does not decide it here. Outside this gate both older
+rules are as they were.
+
+Then:
+
+- Observations: `kept` and `superseded` are the plugin's rule's, with the tool's values.
+- Audit and the payload's block: the finding list is the tool's with its dropped-run findings
+  (`panel_iterations_superseded`, one block) replaced where they stood by those of the plugin's
+  dropped runs, and each `panel_specimen_mismatch` finding counted again: the plugin's kept
+  observations of its panel, corroborated and a warning when it has some, with the tool's own
+  message for that count. The plugin's own `birth_dates_disagree` and `dates_out_of_order` at its
+  end are their own rules'. The tool's own block must be the findings of its own dropped list,
+  which also gives each panel's description, and the tool's count must be its own kept count. Each
+  side's worst severity is the worst of its own list.
+  `scanned_observations` is the count of kept observations. The payload's block is there exactly
+  when a finding is, with the tool's `audited_at`, or the `now` of `run.json` where the tool has
+  none.
+- Each order's run fields are worked out again from the raw `tests` rows, under both rules, as
+  `status_by_obr` in `src/payload.rs` does. Every run is an iteration, linked to an order by its
+  index with 100 taken off once more (A14), by the same linking as the results: a spare run goes to
+  the last order. The winner is the latest linked run (the later `DATESTAMP`, then the higher
+  index), the first the lowest index. A test row's header is the first 80 bytes of
+  `TESTDATA_STATUS`: the reviewer's initials at bytes 77 to 79, the reviewed time a long date and
+  time at 21, the analysis time one at 15, the analyzer code at 56 to 60 and the tester's initials
+  at 74 to 76, NUL dropped and trimmed, a year 2000 to 2100 only and 00:00 none. An order holding a
+  coded rejection (`RJREA` in the tool's `observations.all`, first per order) is `X`, one with no
+  kept observation `I`, else `F` with the winner's reviewed time when the winner's header holds
+  reviewer initials, and `R` when not. `analysis_at` is the first run's, `tested_by`,
+  `authorised_by` and the request facts' `analyzer_code` the winner's, the two people named by
+  the users of `<dir>/dict.json`, and `rejection_code` and `rejection_reason` the rejection's. The
+  tool's rule must give the tool's own values on every order, or the request is not allowed. The
+  isolates are worked out the same way: one per kept ORGS observation with a value that links to
+  an order and is not documentation, by run then slot, its code the raw text or the value, its
+  display the value text, and its display and type otherwise those of the tool's own isolate of
+  that code. A code no tool isolate shows takes the description of its organism row (context 50
+  of the comments in `<dir>/dict.json`) and the type the tool's own classes give that description
+  (`classify` in the toolchain's `codebook.ts`, with the no-growth codes); the plugin's own isolate
+  must then hold the plugin's class, as above. The susceptibility tests are worked out the same way too: one per
+  kept antibiotic observation (context 79 or 60) read S, I or R, linked to an order and not
+  documentation, in observation order, with the nearest isolate, and the parameter's description
+  and units from `<dir>/dict.json` (bytes 12 to 41 and 126 to 135 of its record). The tool's rule
+  must give the tool's own isolates and tests. An order moved when its kept runs or any of these
+  fields differ between the rules.
+- Payload: the same orders in the same order, and every lab request's run fields are the plugin's
+  rule's, whether or not they differ from the tool's. Every result is, one for one, a kept
+  observation that links to an order and is not documentation (a form panel of the site, or a
+  questionnaire parameter of `<dir>/dict.json`): its test code, order, number in its run,
+  parameter code and type byte, and its isolate: an ORGS result's own, an antibiotic's with S, I
+  or R the nearest isolate with growth, else none. A result of an order that did not move is
+  rebuilt as the tool's, in order, but for `isolate_index`. One of an order that moved is rebuilt
+  as the plugin's with the raw text and value text of its kept observation, the tool's values, or
+  a limit where one censored it. The isolates are the plugin's rule's, with the first lab
+  request's sex and ward and one age on all, and the susceptibility tests the plugin's rule's. No
+  other lab request field may differ under this rule. So a result of an order that moved is
+  checked on who it is (test code, order, number in its run, parameter code, type byte), its raw
+  text, its value text and its isolate only. Its numeric value, units, range, flags and display
+  are not checked here, and a censored value is matched on its comparator only. The same builder
+  writes every other result, which the run compares in full.
+- FHIR: each side's own payload must pass the payload check. One Observation per lab result, one
+  per isolate and one per susceptibility test follow the reports, then documentation. Every
+  Observation's `effectiveDateTime` is that of the first report, and is not compared with the
+  tool's here. A result Observation of an order that did not move is rebuilt as the tool's, in
+  order, but for its `id`; one of an order that moved names its order, its number and its
+  parameter code, and holds its result's value. Each `id` is its place in the list. Each isolate
+  and each susceptibility test is the one `src/fhir.rs` writes for the plugin's own isolate or
+  test, an isolate with the tests that name it as members. The documentation is rebuilt as
+  `src/fhir.rs` writes it from the recompute's kept documentation, the tool's values: a
+  Questionnaire and a QuestionnaireResponse per form (the site's form of a form panel, else the
+  panel's code), each answer a number of a numeric type or the value text, each item's text the
+  parameter's description, with the tool's patient, first order and `authored`. The tool's own
+  tests and documentation must be what the same rebuild gives on its side. A ServiceRequest is `revoked` exactly
+  when its order is `X`, and its extensions are the tool's with the analysis time, tester,
+  analyzer and rejection its lab request gives in their places, and the mark of an estimated date
+  of birth last where that fault's gate holds. A report's `status`, `issued` and
+  `resultsInterpreter` are the ones its lab request gives, and its `result` lists its own result
+  Observations, then its own isolates. No other field of a Patient, Specimen, Organization,
+  ServiceRequest or report is this fault's. Where this rule holds, the `birth-date-estimated` rule
+  leaves the run fields out of the lists it compares.
+
+The rule reads `<dir>/dict.json` and the site in `run.json`; when the allowed file names this
+fault and `dict.json` cannot be read, the run stops with exit code 2. A site other than
+`tanzania` has no header slots here, so its gated requests are not allowed. Not worked out again,
+so such a request fails the run: a run newly kept whose results raise an audit finding of their
+own (a result format, a microscopy panel with an antibiotic, one parameter under two panels): the
+rule expects the tool's finding list with only the dropped-run block replaced and the specimen
+counts redone (`runs_expected_findings`), so any other new finding fails the request. Such a
+finding at `error` can also newly hold the request in the plugin. A difference where two rules
+read one whole list at once, such as a finding of the date of birth that appears beside a message
+in the neutral wording, fails as it does outside this gate. Sort the run's failures by these
+causes before reading them as faults.
 
 The text of a date with no time is the one each stage writes: `MM/DD/YYYY` in the request stage
 and in a finding's details, and `YYYY-MM-DD` in the payload and in FHIR, with no time and no zone.
@@ -361,15 +517,37 @@ taken out, and the two sides hold a different list of those. Then, per class of 
 - Only in the tool, under `no-age-no-birth-date` only: the date of its `dob_raw` is the record's
   collected date, which holds a time.
 
+Under `age-in-days` the lists are checked another way, since the tool's date of birth read the
+wrong bytes and a finding may change, appear or go. The plugin's `DobAge` in its own request stage
+must be the date of birth from the age. Its findings that read the date of birth must be exactly
+the ones its own request stage gives, in every key and value (`dob_future_dated` against the
+`now` of `run.json`, `dob_after_specimen_date` against the earliest of its taken, collected and
+received dates). Every other finding is the same on both sides and in order. What the tool's
+findings of the date of birth said is not checked.
+
+Under `taken-date-by-collected` the lists are checked the same way, against the plugin's own
+request stage, whose `TakenDateTime` must be the taken date the rows give: the
+`dob_after_specimen_date` finding reads the earliest of the taken, collected and received dates,
+so its `taken_at_raw` can change and the finding can appear or go.
+
+Under `birth-date-by-age` the lists are checked the same way, against the date the birth rows give,
+and one more finding is allowed. The plugin's list ends with `birth_dates_disagree` exactly when no
+day was confirmed, and holds it nowhere else. That finding equals, in every key and value, the one
+the tool works out again from the rows and the record: class `birth_dates_disagree`, severity
+`warn`, the fixed message, `details.dates` the distinct days as `YYYY-MM-DD` earliest first, and
+`details.age_days` the stored days, or null when they are 0 or the record is too short. It comes
+after a `dates_out_of_order` finding, and each is checked by its own rule.
+
 The worst severity on each side must be the worst of that side's own list. An absent one counts
 as none. In the payload, when one side has no `data_quality` block at all, its `audited_at` is
 allowed too, when the side that has it holds the `now` of `run.json`. Each such request is counted on the line
 `findings that appear or go: N requests` under the fault's `allowed` line. The plugin's last
-finding may also be `dates_out_of_order`, when it equals the one the tool works out from the
-plugin's own request and payload stages. Any other change in the findings fails.
+findings may also be `dates_out_of_order`, when it equals the one the tool works out from the
+plugin's own request and payload stages, and after it `birth_dates_disagree`, when it equals the
+one worked out from the rows and the record. Any other change in the findings fails.
 
 A rule runs only for a field that differs. So a finding or a fix that stops appearing would be the
-same on both sides, and pass. Two checks run on every request to catch that, and each prints its
+same on both sides, and pass. Seven checks run on every request to catch that, and each prints its
 count:
 
 - `dates_out_of_order missing: N requests`, in the audit and payload stages when the allowed file
@@ -379,12 +557,46 @@ count:
   `date-with-no-time`. `CollectedDateTime`, `ReceivedInLabDateTime` or `RegisteredDateTime` has a
   zero time in the record, and the plugin's value is not that date as `MM/DD/YYYY`. A field that
   neither side holds is not checked.
+- `date of birth from the age days not held: N requests`, in every stage the allowed file names
+  `age-in-days` for, on each request in that fault's gate. The plugin's value at a date-of-birth
+  path or an age that either side holds is not the one the rule works out, the request stage's
+  `.DobAge` is missing or not it, its worst severity is not the worst of its own list, or its
+  findings that read the date of birth are not its own.
+- `mark of a date of birth from the age not held: N requests`, in the payload and FHIR stages
+  when the allowed file names `birth-date-estimated` for them, on each request in that fault's
+  gate. A lab request of the plugin's payload, or a ServiceRequest of its FHIR, whose list is not
+  the tool's with the mark added last. A request with no lab request has nothing to check.
+- `date of birth from the birth rows not held: N requests`, in every stage the allowed file names
+  `birth-date-by-age` for, on every request whose birth rows give a date: one distinct day or more,
+  wider than the rule's own gate, so a date of birth from one birth row, which `birth-index-date`
+  allows, is held too. The plugin's value at a date-of-birth path or an age that either side holds
+  is not the date the rows give (`birth_date`), as each path writes it; the request stage's
+  `.DobAge` is missing or not it; the payload's `date_of_birth`, where the plugin's payload holds a
+  patient, or the `birthDate` of a Patient in its FHIR, is not it, also where neither side holds
+  the field; its worst severity is not the worst of its own list; its findings that read the date
+  of birth are not its own; or its list does not end with exactly the `birth_dates_disagree`
+  finding the rows give (or holds one where they give none).
+- `taken date from two or more taken dates not held: N requests`, in every stage the allowed
+  file names `taken-date-by-collected` for, on each request in that fault's gate. The plugin's
+  `TakenDateTime` is missing or not the taken date the rule works out, or a lab request's
+  `taken_datetime` is not the taken
+  date the rule works out; an age counted from the taken date, or a FHIR time that falls back to
+  it, is not the one the rule works out; or, in the audit and the payload's block, its findings
+  that read the date of birth are not its own, or its worst severity is not the worst of its own
+  list. Where the plugin's own `check` found a twin (`v1.found` true), the request stage also reads
+  it: its `taken_at` row's source (`disa`) must be that taken date, or the request's collected date
+  where the row notes a source fallback matched. A check with no twin, which `decode_file` writes
+  for every request that has none, has no row to read and is not held.
+- `kept runs of each order not held: N requests`, in the observations, audit, payload and FHIR
+  stages when the allowed file names `runs-per-order` for them, on each request in that fault's
+  gate. The stage does not pass every check of the rule above, or the tool's own lists cannot be
+  worked out again. A request whose kept runs should move and that equals the tool fails here.
 
-Either count above 0 fails the run.
+Any count above 0 fails the run.
 
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an
-entry that matched nothing shows `requests 0`. The two-birth-rows case is checked after the rules.
+entry that matched nothing shows `requests 0`.
 
 Without `--allowed` nothing is allowed. A file that is not such a list, or that names a fault
 with no rule in `compare.py`, stops the run with exit code 2. A new fault needs a new rule.
@@ -392,10 +604,80 @@ with no rule in `compare.py`, stops the run with exit code 2. A new fault needs 
 A list that grows or shrinks differs at `<path>[#len]` and `<path>[]`, never at `<path>`. List
 those two paths, not the list's own path.
 
+## Explaining a rule that did not hold
+
+```sh
+python3 -B $CHECK/compare.py $CHECK/data/twins --allowed $CHECK/allowed-differences.json --explain <file>
+```
+
+`--explain <file>` writes the shape of each case where a value rule did not hold, so it can be built
+again with made-up data. The two options come after the folder, in either order. The run prints the
+same lines and exits with the same code as without the option. A file that cannot be written stops
+the run with exit code 2.
+
+What the file never holds: a value of a request, a key, a lab number, a name or a date. It holds
+panel codes, run indexes, field paths, counts, positions, ranks, yes or no answers and short reason
+codes. That is all. It is the same promise as the printed output, and the file may go where the
+printed output may. A test code is written only when it is 1 to 8 ASCII letters, digits or `-`.
+Any other code, from the registration, a `tests` row or a stage, is written as
+`unusual_code#<n>:<class>:<length>`. `n` numbers the request's distinct unusual codes, so two stay
+two. The class is one of the text classes below, and the length is `0`, `1-8` or `9+`. A number
+that is not finite is written as `number`, and every line is strict JSON.
+
+The file holds one JSON line per request, stage and rule where the rule did not hold: its own check
+failed (a `not held` count above), or the allowed file listed it for a differing path and it
+refused that path. A request that fails only at differences no rule lists, with no rule failing,
+gets one line with `rule` null and its paths. A request where every rule holds writes no line. The
+last line is `{"summary": ...}`: how many requests the file names, the count of lines per stage and
+rule (`lines`), and per stage the count of the requests with a line of no rule (`unlisted`).
+
+The file is written when the run ends, with the summary line last. A file without a summary line is
+incomplete: the run stopped before the end. Do not read it as a count.
+
+Each line holds:
+
+- `n`, a running number in place of the request's key. The first request the file names is 1, and
+  each request keeps its number on all its lines. Only someone who holds the same data folder can
+  tell which request a number is.
+- `stage` and `rule`, the fault's name.
+- `paths`, every differing path of that request in that stage, written `[]` as the stage block
+  writes it, with its type pair (`string vs missing`), a `count`, and `allowed_by`, the fault that
+  allowed it, or null. Where both sides hold text at a result value path (`Value` and `RawValue`
+  in the request, `value`, `valueStr` and `rawValue` in the observations, `result_value`,
+  `coded_value`, `text_value` and `raw_result.raw_value` in the payload, `valueString` and the
+  coded value's `text`, `code` and `display` in FHIR), the entry adds only `type_code` (the type
+  character as a number, or `disa_type_code`; none in FHIR), `length_differs`, `case_only`, and
+  `classes`, the class of each side: `empty`, `space`, `digits`, `letters` or `mixed`. Never the
+  text.
+- For `runs-per-order`, `runs`:
+  - `orders`: the registration's test codes, in slot order.
+  - `codes`: per test code, each run (one per distinct `tests` row code and index) with its
+    `index`, `rows` (its count of `tests` rows), `has_result` (an item of the tool's
+    `observations.all` the decoder keeps), `tool_all` and `plugin_all` (its items in each side's
+    `observations.all`), `rejected` (an `RJREA` item), `position` and `tool_position` (its place
+    among the code's orders under the plugin's rule and the tool's, null for none),
+    `stamp_rank` and `row_stamp_rank` (the place of its `datestamp`, and of its `tests` row's
+    `DATESTAMP`, among the code's runs, earliest 0), and `header`, whether the first row's header
+    holds each of the reviewer, tester, analyzer, analysis time and reviewed time.
+  - `expected`, `plugin` and `tool`: the kept runs (`code`, `index`) and the dropped runs (`code`,
+    `index`, `superseded_by`, `count`) of the rule's recompute, of the plugin's own stage, and of
+    the tool's.
+  - `checks`: `gate`, `site_known`, `dictionary_read`, `tool_lists` (`reproduced`, or why the
+    tool's own lists could not be worked out again, such as `tool_kept_differs`), `stage_holds`,
+    and with a recompute `kept_runs_match`, `dropped_match`, `kept_differs_at` (the item keys,
+    such as `.value`, where a kept item of the plugin differs from the recompute's item of the same
+    run, slot and parameter), `kept_unmatched` (the recompute's items and the plugin's with no such
+    match), `moved_orders`; in the audit and payload `findings_built` and `findings_hold`; in the
+    payload and FHIR `orders` (`reproduced` or why not), and `results_hold` or `fhir_holds`.
+
+The printed stage block lists paths with an equal count in the order of a Python set, which changes
+from run to run. To compare two printed runs byte for byte, set `PYTHONHASHSEED=0` for both. The
+explain file is sorted and does not change.
+
 ## Pass rule
 
 For every stage: zero differing fields, and no request missing on either side, on at least
-20,000 requests. Known cases and allowed differences do not count against it. Exit code 0
+20,000 requests. Allowed differences do not count against it. Exit code 0
 means pass on what was sampled, and 1 means a difference, a missing request or a stage the Rust
 side did not produce. The sample size is the pass rule's other half: read each block's
 "requests compared" line.

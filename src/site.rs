@@ -78,15 +78,21 @@ pub struct RequestAttributes {
     pub reference_numbers: Option<&'static str>,
     pub unique_id: Option<&'static str>,
     pub newborn: Option<&'static str>,
+    /// A date of birth worked out from the stored age, not read from a birth row. Last in the
+    /// fixed order, and sent only when set, as `newborn` is.
+    pub birth_date_estimated: Option<&'static str>,
 }
 
-// Copied on 2026-11-15 from cdr-toolchain config/request-attributes.yaml.
+// Copied on 2026-11-15 from cdr-toolchain config/request-attributes.yaml, except
+// `birth_date_estimated`: the toolchain has no such attribute (fault `birth-date-estimated`,
+// docs/fault-catalogue.md A9).
 pub const REQUEST_ATTRIBUTES: RequestAttributes = RequestAttributes {
     therapy: Some("therapy"),
     folder_number: Some("ordering-notes"),
     reference_numbers: Some("reference-numbers"),
     unique_id: Some("unique-id"),
     newborn: Some("newborn"),
+    birth_date_estimated: Some("birth-date-estimated"),
 };
 
 // Copied on 2026-11-15 from cdr-toolchain config/tanzania.yaml.
@@ -221,6 +227,13 @@ mod tests {
         assert_eq!(tz().age_days, Some(417));
     }
     #[test]
+    fn the_age_decoder_and_the_site_profile_read_the_same_bytes() {
+        use crate::records::{AGE_DAYS_AT, AGE_YEARS_AT};
+        assert_eq!((AGE_YEARS_AT, AGE_DAYS_AT), (414, 417));
+        assert_eq!(tz().age_years, Some(AGE_YEARS_AT));
+        assert_eq!(tz().age_days, Some(AGE_DAYS_AT));
+    }
+    #[test]
     fn newborn() {
         assert_eq!(tz().newborn, Some((409, 2)));
     }
@@ -255,6 +268,7 @@ mod tests {
         assert_eq!(REQUEST_ATTRIBUTES.reference_numbers, Some("reference-numbers"));
         assert_eq!(REQUEST_ATTRIBUTES.unique_id, Some("unique-id"));
         assert_eq!(REQUEST_ATTRIBUTES.newborn, Some("newborn"));
+        assert_eq!(REQUEST_ATTRIBUTES.birth_date_estimated, Some("birth-date-estimated"));
     }
     #[test]
     fn lab_code_len() {

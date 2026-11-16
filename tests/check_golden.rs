@@ -12,6 +12,7 @@ use cdr_source::check_request::{diff_record, SourceFields};
 use cdr_source::check_results::diff_results;
 use cdr_source::dict::Dictionaries;
 use cdr_source::observations::{flatten, supersede};
+use cdr_source::payload::run_keys;
 use cdr_source::options::parse_decode_options;
 use cdr_source::request::{decode_request, PageRows};
 use cdr_source::twin::{find_twin, parse_poc_format, twin_key};
@@ -22,6 +23,12 @@ use std::path::PathBuf;
 /// Each stage test asserts it reads at least this many check fixtures. A smaller count means files
 /// went missing.
 const MIN_FIXTURES: usize = 100;
+
+/// The check fixtures there are, exactly, and how many of them the tool's own expected values give
+/// as passed, failed and unchecked (`expected.passed` true, false, and `expected.v1.found` not
+/// true). A fixture added, lost or moved from one verdict to another fails `verdict_stage`.
+const FIXTURES: usize = 119;
+const VERDICTS: (usize, usize, usize) = (67, 51, 1);
 
 fn fixtures() -> Vec<(String, Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("check-fixtures");
@@ -121,6 +128,7 @@ fn check_twin(name: &str, fixture: &Value) -> Option<String> {
 fn twin_stage() {
     let all = fixtures();
     assert!(all.len() >= MIN_FIXTURES, "only {} check fixtures found, expected at least {MIN_FIXTURES}", all.len());
+    assert_eq!(all.len(), FIXTURES, "the check fixtures");
     let failures: Vec<String> = all.iter().filter_map(|(name, f)| check_twin(name, f)).collect();
     assert!(failures.is_empty(), "{} of {} check fixtures differ:\n{}", failures.len(), all.len(), failures.join("\n"));
 }
@@ -218,7 +226,7 @@ fn result_check_stage() {
         let twin = find_twin(&case.key, &case.requests, &case.results).unwrap();
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
-        let (kept, _) = supersede(flatten(&request, false));
+        let (kept, _) = supersede(flatten(&request, false), &request.test_orders, &run_keys(&request));
         let results = diff_results(&kept, &twin);
         ran += 1;
         if let Some(d) = diff(&format!("{name}.results"), &f["expected"]["results"], &results.to_toolchain_json()) {
@@ -249,7 +257,7 @@ fn no_output_reason_of_the_result_level_names_the_source_system() {
         let twin = find_twin(&case.key, &case.requests, &case.results).unwrap();
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
-        let (kept, _) = supersede(flatten(&request, false));
+        let (kept, _) = supersede(flatten(&request, false), &request.test_orders, &run_keys(&request));
         let results = diff_results(&kept, &twin);
         for o in &results.observations {
             let reasons = o.reason.iter().chain(o.fields.iter().filter_map(|f| f.reason.as_ref()));
@@ -285,7 +293,7 @@ fn verdict_stage() {
         let format = parse_poc_format(input["options"]["poc_format"].as_str()).unwrap();
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
-        let (kept, _) = supersede(flatten(&request, false));
+        let (kept, _) = supersede(flatten(&request, false), &request.test_orders, &run_keys(&request));
         let rows = |of: &str| input["twins"][of].as_array().cloned().unwrap_or_default();
         let (requests, results) = (rows("requests"), rows("results"));
         let twin = twin_key(input["key"].as_str().unwrap(), &options.prefix).and_then(|k| find_twin(&k, &requests, &results));
@@ -305,5 +313,8 @@ fn verdict_stage() {
         }
     }
     assert!(unchecked > 0 && passed > 0 && failed > 0, "{unchecked} {passed} {failed}");
+    // The counts come from each fixture's own expected values, never from the check's answers.
+    assert_eq!(all.len(), FIXTURES, "the check fixtures");
+    assert_eq!((passed, failed, unchecked), VERDICTS, "passed, failed and unchecked, by the fixtures' expected values");
     assert!(failures.is_empty(), "{} of {} differ:\n{}", failures.len(), all.len(), failures.join("\n"));
 }

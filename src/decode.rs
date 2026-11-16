@@ -10,7 +10,7 @@ use crate::codebook::Codebook;
 use crate::dict::Dictionaries;
 use crate::fhir::resources;
 use crate::options::{parse_decode_options, DecodeOptions};
-use crate::payload::PayloadCtx;
+use crate::payload::{run_keys, PayloadCtx};
 use crate::observations::{flatten, supersede};
 use crate::payload_results::to_payload;
 use crate::request::{decode_request, PageRows};
@@ -194,7 +194,7 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
         Ok(r) => r,
         Err(code) => return json!({ "key": key, "held": false, "findings": [], "error": code }),
     };
-    let (kept, _) = supersede(flatten(&req, false));
+    let (kept, _) = supersede(flatten(&req, false), &req.test_orders, &run_keys(&req));
     let twin = twin_key(key, &options.prefix).and_then(|k| twins.find(&k));
     let verdict: Check = check(&SourceFields::from_request(&req), &kept, twin.as_ref(), options.poc_format);
     let check_json = verdict.to_json();
@@ -361,6 +361,60 @@ mod tests {
         assert_eq!(g["resources"], marked(&crate::fixture_overrides::expected(&name, "fhir", &f)["resources"], "unchecked"));
         assert!(!g["resources"].as_array().unwrap().is_empty());
         assert!(g.as_object().unwrap().get("error").is_none());
+    }
+
+    /// Standard base64 of `bytes`, with padding.
+    fn b64(bytes: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                out.push(if i <= chunk.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn two_birth_dates_the_age_does_not_confirm_are_a_warning_that_does_not_hold_the_request() {
+        // Every fixture is registered at 08:15, before it is received at 09:20, so each carries a
+        // dates warning. Registered at 09:30 instead (bytes 132 and 133, minute then hour), the
+        // first fixture with resources whose findings are then none above info.
+        let in_order = |name: &str| {
+            let mut input = page(&[name]);
+            let reg = &mut input["rows"]["registration"][0];
+            let mut record = crate::text::base64_decode(reg["REGDAT4_STATUS"].as_str().unwrap_or_default());
+            if record.len() < 134 {
+                return None;
+            }
+            record[132..134].copy_from_slice(&[30, 9]);
+            reg["REGDAT4_STATUS"] = json!(b64(&record));
+            Some(input)
+        };
+        let (name, mut input) = fixtures()
+            .into_iter()
+            .filter_map(|(n, _)| in_order(&n).map(|i| (n, i)))
+            .find(|(_, input)| {
+                let out = source_decode(input).unwrap();
+                let g = &groups(&out)[0];
+                g["resources"].is_array() && g["findings"].as_array().unwrap().iter().all(|a| a["severity"] == "info")
+            })
+            .expect("a fixture with no finding above info");
+        let key = input["keys"][0].clone();
+        input["rows"]["births"] = json!([
+            { "__key": key, "DOBDATE": "1991-01-01T00:00:00.000" },
+            { "__key": key, "DOBDATE": "1990-05-06T00:00:00.000" },
+        ]);
+        let out = source_decode(&input).unwrap();
+        let g = &groups(&out)[0];
+        let findings = g["findings"].as_array().unwrap();
+        let last = findings.last().unwrap();
+        assert_eq!(last["class"], json!("birth_dates_disagree"), "{name}");
+        assert_eq!(last["severity"], json!("warn"));
+        assert!(findings[..findings.len() - 1].iter().all(|a| a["severity"] == "info"), "{name}: {findings:?}");
+        assert_eq!(g["held"], json!(false), "{name}");
+        assert!(g["resources"].as_array().is_some_and(|r| !r.is_empty()), "{name}");
     }
 
     #[test]
@@ -876,6 +930,51 @@ mod tests {
             let f = fixture(name);
             let want = marked(&crate::fixture_overrides::expected(name, "fhir", &f)["resources"], "passed");
             assert_eq!(g["resources"], want, "{name}");
+        }
+    }
+
+    /// The code of a request attribute extension, else None.
+    fn attribute_code(e: &Value) -> Option<&str> {
+        if e["url"] != "urn:openldr:ext:request-attribute" {
+            return None;
+        }
+        e["extension"][0]["valueCoding"]["code"].as_str()
+    }
+
+    #[test]
+    fn the_estimated_birth_date_mark_comes_before_the_check_mark() {
+        // A clean fixture with no birth rows and 100 whole days stored at bytes 417 and 418: its
+        // date of birth is worked out from the age, so each lab request carries the
+        // `birth-date-estimated` attribute, and each ServiceRequest the extension, then the check's
+        // mark last (README, "the v1 check").
+        let estimated = |name: &str| {
+            let mut input = page(&[name]);
+            input["rows"]["births"] = json!([]);
+            let reg = &mut input["rows"]["registration"][0];
+            let mut record = crate::text::base64_decode(reg["REGDAT4_STATUS"].as_str().unwrap_or_default());
+            if record.len() < 419 {
+                return None;
+            }
+            record[417..419].copy_from_slice(&[100, 0]);
+            reg["REGDAT4_STATUS"] = json!(b64(&record));
+            let out = source_decode(&input).unwrap();
+            let g = groups(&out)[0].clone();
+            let marked = g["resources"].is_array() && service_requests(&g).iter().any(|sr| {
+                sr["extension"].as_array().is_some_and(|l| l.iter().any(|e| attribute_code(e) == Some("birth-date-estimated")))
+            });
+            marked.then_some(g)
+        };
+        let (name, g) = clean_names().into_iter().find_map(|n| estimated(&n).map(|g| (n, g))).expect("a clean fixture whose date of birth is worked out from the age");
+        let srs = service_requests(&g);
+        assert!(!srs.is_empty(), "{name}");
+        for sr in srs {
+            let codes: Vec<Option<&str>> = sr["extension"].as_array().unwrap().iter().map(attribute_code).collect();
+            let at = |code: &str| codes.iter().position(|c| *c == Some(code));
+            let (born, check) = (at("birth-date-estimated"), at("v1-check"));
+            assert!(born.is_some() && check.is_some(), "{name}: {codes:?}");
+            assert!(born < check, "{name}: the estimate comes before the check mark: {codes:?}");
+            assert_eq!(check, Some(codes.len() - 1), "{name}: the check mark is last: {codes:?}");
+            assert_eq!(born, Some(codes.len() - 2), "{name}: the estimate is the last attribute before it: {codes:?}");
         }
     }
 

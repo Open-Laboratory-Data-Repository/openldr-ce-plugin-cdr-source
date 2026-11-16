@@ -359,3 +359,95 @@ plugin gives a date only. That is the first change of this branch, and the compa
 - Requests with no v1 twin. The sample holds none.
 - TBCOL and COL as forms. Neither tool sends them as forms.
 - The wasm build of either entrypoint on real rows. The run is native.
+
+## The four faults that waited for v1
+
+Branch `v1-faults`, 2026-11-16. The real-data check (`compare.py`) at be44b97; the decoder's
+code is unchanged since e5e8677, so its output from that commit was reused. Two samples, read by
+the session that holds the database login; every count below is a count, never a value.
+
+### Sample A, 20,000 requests with a twin
+
+The same 20,000 as the dates branch.
+
+| | |
+|---|---|
+| Result | fail, exit 1, for one cause only: 12 requests passed the check in the toolchain and failed it in the plugin |
+| Value rules not held | 0 at all four stages, for every rule: age in days, the estimate mark, birth rows, taken dates, runs per order |
+| Verdicts | 13,531 passed in both, 424 failed in both, 12 passed in the toolchain and failed in the plugin, 6,033 failed in the toolchain and passed in the plugin |
+| The plugin's verdicts | 19,564 pass and 436 fail, where main gives 19,504 and 496 |
+| Held | 1,857, where main holds 1,917 |
+
+Requests each rule allows at the payload stage:
+
+| Rule | Requests |
+|---|---|
+| `birth-index-date` | 10,079 |
+| `birth-date-estimated` | 8,917 |
+| `date-with-no-time` | 6,842 |
+| `age-in-days` | 6,589 |
+| `context-9-to-13` | 1,322 |
+| `no-age-no-birth-date` | 344 |
+| `neutral-messages` | 282 |
+| `runs-per-order` | 202, with 53,105 fields |
+| `dates-out-of-order` | 12 |
+| `birth-date-by-age` | 1 |
+| `taken-date-by-collected` | 1 |
+
+The 12 that pass in the toolchain and fail in the plugin are read as the check's own pairing
+of result rows: catalogue A12, open point "the check against v1". The operator decides it.
+
+### The runs rule took three runs to hold
+
+The rule `runs-per-order` did not hold on these requests, by stage (observations, audit,
+payload, FHIR):
+
+| At | Not held |
+|---|---|
+| e5e8677 | 17, 4, 19, 41 |
+| 96a7369 | 0, 0, 14, 14 |
+| be44b97 | 0, 0, 0, 0 |
+
+Each time the plugin was right and the rule was wrong. `compare.py --explain` (added at ab932c9
+and db28aa3) wrote one line per request and rule that did not hold, with no patient value: the
+stage, the rule, a running number, the differing paths with their type pairs, and for runs the
+shape of the request's orders and runs. From that file each case was rebuilt with made-up rows
+and the real plugin. At e5e8677 there were seven shapes: a kept value another fault's fix moves
+(a decoded context code, an exponent), a finding in the neutral wording, a finding that counts
+the kept results, documentation of a moved order, a date with no time in the documentation, a
+susceptibility test a moved run brings, and an isolate of a code the toolchain showed none of
+(fixed at df5ff72 and 96a7369). At 96a7369 one shape was left on all 14: a context code padded
+with spaces in its slot (fixed at be44b97).
+
+### Sample B, two birth dates or two taken dates
+
+The 374 lab numbers with two or more birth days or two or more taken days, chosen by
+`dump-twins.mjs --labs-file`. 326 have a twin.
+
+| | |
+|---|---|
+| Decode | 326 requests, 0 errors |
+| The toolchain's check | 245 passed, 81 failed |
+| Result | pass, exit 0; the explain file is empty |
+| Verdicts | 245 passed in both, 1 failed in both, 0 passed in the toolchain and failed in the plugin, 80 failed in the toolchain and passed in the plugin |
+
+Requests each rule allows:
+
+| Rule | Request stage | Observations | Payload |
+|---|---|---|---|
+| `birth-index-date` | 146 | | 287 |
+| `birth-date-by-age` | 141 | | 21 |
+| `date-with-no-time` | 93 | | |
+| `taken-date-by-collected` | 42 | | 42 |
+| `age-in-days` | 22 | | |
+| `no-age-no-birth-date` | 1 | | |
+| `birth-date-estimated` | | | 24 |
+| `runs-per-order` | | 7, with 395 fields | 7, with 626 fields |
+
+### Not covered
+
+- How many requests carry `birth_dates_disagree`, and how many birth dates the stored age
+  confirmed. The run counts the requests each rule allows, not this split.
+- That each of the 12 flips in sample A is in the runs gate. They are read as the pairing fault,
+  not shown one by one.
+- The wasm build on real rows. The run is native.

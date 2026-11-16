@@ -14,7 +14,7 @@
 
 use crate::audit_vocab::is_numeric_type_char;
 use crate::observations::{flatten, js_string, supersede, Obs, ObsValue};
-use crate::payload::{is_documentation, PayloadCtx, LAB_SYSTEM_ID};
+use crate::payload::{is_documentation, run_keys, PayloadCtx, LAB_SYSTEM_ID};
 use crate::request::{js_number, Request};
 use crate::text::{fhir_datetime, fhir_id, fhir_text, is_tz_offset, js_trim, parse_range};
 use serde_json::{json, Map, Value};
@@ -747,7 +747,7 @@ pub fn documentation(req: &Request, payload: &Value, ctx: &PayloadCtx) -> Result
     }
     let based_on = format!("ServiceRequest/{root}-obr{}", template(first.get("obr_set_id")));
     let authored = fhir_datetime(coalesce(first, &["received_at", "collected_datetime", "taken_datetime"]), tz);
-    let (kept, _) = supersede(flatten(req, false));
+    let (kept, _) = supersede(flatten(req, false), &req.test_orders, &run_keys(req));
     let docs: Vec<&Obs> = kept.iter().filter(|o| is_documentation(o, ctx)).collect();
     let describe = |code: &str| ctx.cb.param_entry(code).map(|p| p.description.clone());
     let dctx = DocCtx {
@@ -1219,6 +1219,35 @@ mod tests {
         req.collected = collected_from_record(&input, [5, 10]);
         let tz = opts.tz.as_str();
         assert_eq!(at(&req, "Specimen", "/collection/collectedDateTime"), vec![json!(format!("2019-03-04T10:05:00{tz}"))]);
+    }
+
+    #[test]
+    fn a_date_of_birth_from_the_age_leaves_as_the_last_request_attribute() {
+        let input = fixture_input("plain-numeric");
+        let opts = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+        let mut req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let pctx = PayloadCtx { opts: &opts, cb: &cb, audit: None, now_iso: input["now"].as_str().unwrap() };
+        let extensions = |req: &Request| -> Vec<Value> {
+            let payload = to_payload(req, &pctx);
+            let out = resources(req, &payload, &pctx).unwrap();
+            let sr: Vec<&Value> = out.iter().filter(|r| r["resourceType"] == "ServiceRequest").collect();
+            assert_eq!(sr.len(), 1);
+            sr[0]["extension"].as_array().cloned().unwrap_or_default()
+        };
+        let mark = json!({ "url": "urn:openldr:ext:request-attribute", "extension": [
+            { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "birth-date-estimated" } },
+            { "url": "value", "valueBoolean": true }] });
+        req.dob_from_age = false;
+        let before = extensions(&req);
+        assert!(!before.contains(&mark));
+        req.dob_from_age = true;
+        let after = extensions(&req);
+        // The same list with the mark added last, in the shape `newborn` has.
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(&after[..before.len()], &before[..]);
+        assert_eq!(after.last(), Some(&mark));
     }
 
     #[test]

@@ -147,6 +147,11 @@ There is one group per key, in the order of `keys`.
   never holds the request. Two steps that both have a time are out of order only when the later
   is more than 10 minutes before the earlier. A step with no time is compared by day. An order row
   on a form panel or a collection information panel gives no pair.
+- A request whose birth rows give two or more dates, none of which the stored age confirms,
+  carries one `birth_dates_disagree` warning, after every other finding. It lists the dates,
+  `YYYY-MM-DD`, earliest first, and the stored age in days, or null when none is stored. The
+  request takes the earliest date. It never holds the request. Where the collected day less the
+  stored days is one of the dates, that date is taken and there is no warning.
 - A held request carries its findings and no `resources`. No FHIR is built for it.
 - A request that is not held carries `resources`.
 - A request that cannot be decoded, or that gives no FHIR, carries `error` and no `resources`.
@@ -179,6 +184,18 @@ still holds every finding.
 A request that is saved has one request attribute on its ServiceRequest. It is the extension
 `urn:openldr:ext:request-attribute` with the code `v1-check`, in the code system
 `urn:openldr:cs:request-attribute`, and a text value: `passed` or `unchecked`.
+
+### A date of birth worked out from the age
+
+Where no birth row gives a date of birth, the plugin works one out from the stored age: the
+collected date less the stored days, or less the years when only years are stored. Such a date is
+an estimate, and the request says so. Each lab request's `request_facts.attributes` ends with
+`{ "code": "birth-date-estimated", "valueBoolean": true }`, and each ServiceRequest has the same
+attribute as a request-attribute extension, in the code system `urn:openldr:cs:request-attribute`,
+after the other request attributes and before the `v1-check` mark. It is sent only when set, as
+`newborn` is. A date of birth from a birth row, or no date of birth, has no such attribute. It is
+set whether the age looks typed (a round number of years) or exact. The old tool has no such
+attribute, so the request stage does not print it.
 
 ### Twin keys
 

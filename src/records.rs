@@ -1,6 +1,6 @@
 //! One parser per record kind. Each takes the record's bytes and never fails.
 
-use crate::dates::{js_set, long_datetime, mmddyyyy, mmddyyyy_hhmm, short_datetime};
+use crate::dates::{js_set, long_datetime, mmddyyyy, mmddyyyy_hhmm, short_datetime, Civil};
 use crate::text::{fix_bytes, fix_text, is_empty, js_trim, latin1, substring, Chars};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,33 +112,54 @@ fn datetime_value(raw: &[char], ds: usize, de: usize, ts: usize, te: usize) -> O
     long_datetime(&v).map(|(c, timed)| if timed { mmddyyyy_hhmm(&c) } else { mmddyyyy(&c) })
 }
 
-/// `DisaDateOfBirthOrAgeValue`: the collected time minus the age stored at 414, 416 and 418.
-/// A byte the record is too short to hold counts as 0, as `charCodeAt` giving NaN does.
-/// With no age stored there is no date of birth. With no time recorded the hours are not taken
-/// off: taken off a midnight nobody recorded, they land on the day before.
+/// The byte that holds the age in whole years.
+pub const AGE_YEARS_AT: usize = 414;
+/// The first of the two bytes, little-endian, that hold the age in whole days.
+pub const AGE_DAYS_AT: usize = 417;
+
+/// The stored age in whole days: bytes 417 and 418, little-endian. None when the record is too
+/// short to hold byte 418, or when both bytes are 0.
+pub fn stored_age_days(raw: &[char]) -> Option<u32> {
+    let lo = *raw.get(AGE_DAYS_AT)? as u32 & 0xff;
+    let hi = *raw.get(AGE_DAYS_AT + 1)? as u32 & 0xff;
+    Some(lo + 256 * hi).filter(|&d| d != 0)
+}
+
+/// The date of birth worked out from the stored age and the collected date (bytes 159 to 164).
+/// Days above 0 are the whole age: the collected day minus that many calendar days, whatever the
+/// years say. Days 0 and years above 0: the collected date minus that many calendar years. A time
+/// of day on the collected date is not used. No value when both are 0, when there is no
+/// collected date, or when the record is too short to hold byte 418.
+///
+/// The toolchain (`DisaDateOfBirthOrAgeValue`, packages/disalab/src/lib/core.ts:190) read years at
+/// 414, days at 416 and hours at 418, and gave the collected date itself with no age. Both are
+/// faults; see `docs/fault-catalogue.md`, A2 and A9.
 fn dob_or_age(raw: &[char]) -> String {
-    let byte = |i: usize| raw.get(i).map(|&c| c as i64).unwrap_or(0);
-    let (years, days, hours) = (byte(414), byte(416), byte(418));
-    // The toolchain (packages/disalab/src/lib/core.ts:190) gives the collected date itself when
-    // all three are 0; this gives none on purpose.
-    if years == 0 && days == 0 && hours == 0 {
+    if raw.len() <= AGE_DAYS_AT + 1 {
         return String::new();
     }
+    let years = raw[AGE_YEARS_AT] as i64 & 0xff;
+    let born = match stored_age_days(raw) {
+        Some(_) => born_by_age_days(raw),
+        None if years > 0 => collected_day(raw).map(|c| js_set(c.year.saturating_sub(years), c.month0, c.day, 0, 0, 0)),
+        None => None,
+    };
+    born.map(|b| mmddyyyy(&b)).unwrap_or_default()
+}
+
+/// The collected date, bytes 159 to 164, as `long_datetime` reads it. Callers use its day only.
+pub fn collected_day(raw: &[char]) -> Option<Civil> {
     let mut v = substring(raw, 159, 163).to_vec();
     v.extend_from_slice(substring(raw, 163, 165));
-    let Some((mut c, timed)) = long_datetime(&v) else {
-        return String::new();
-    };
-    if years > 0 {
-        c = js_set(c.year.saturating_sub(years), c.month0, c.day, c.hour, c.minute, c.second);
-    }
-    if days > 0 {
-        c = js_set(c.year, c.month0, c.day.saturating_sub(days), c.hour, c.minute, c.second);
-    }
-    if hours > 0 && timed {
-        c = js_set(c.year, c.month0, c.day, c.hour.saturating_sub(hours), c.minute, c.second);
-    }
-    mmddyyyy(&c)
+    long_datetime(&v).map(|(c, _timed)| c)
+}
+
+/// The collected day less the stored days (`stored_age_days`), in calendar days, at midnight: the
+/// date of birth the stored days give. None when there are no stored days or no collected date.
+pub fn born_by_age_days(raw: &[char]) -> Option<Civil> {
+    let days = stored_age_days(raw)?;
+    let c = collected_day(raw)?;
+    Some(js_set(c.year, c.month0, c.day - days as i64, 0, 0, 0))
 }
 
 /// `TXT1DATA`: nothing before character 16 is kept, and a record of 15 characters or fewer
@@ -403,25 +424,20 @@ mod tests {
     }
 
     #[test]
-    fn dob_age_subtracts_years_days_and_hours_from_the_collected_time() {
+    fn dob_age_takes_the_years_or_the_days_off_the_collected_date() {
         let collected = [(159, &[1u8, 3, 0xE4, 7][..]), (163, &[0, 10][..])];
         let mut parts = collected.to_vec();
         parts.push((414, &[1]));
         assert_eq!(registration(&rec(670, &parts)).dob_age, "03/01/2019");
         // Two days back from 1 March 2020 is 28 February.
         let mut parts = collected.to_vec();
-        parts.push((416, &[2]));
+        parts.push((417, &[2]));
         assert_eq!(registration(&rec(670, &parts)).dob_age, "02/28/2020");
-        // Eleven hours back from 10:00 is 23:00 on 29 February.
+        // Years and days at once: the days are the whole age, so the year is not taken off too.
         let mut parts = collected.to_vec();
-        parts.push((418, &[11]));
-        assert_eq!(registration(&rec(670, &parts)).dob_age, "02/29/2020");
-        // All three at once: 1 Mar 2020 10:00 minus 1 year is 1 Mar 2019, minus 2 days is
-        // 27 Feb 2019, minus 11 hours is 26 Feb 2019 23:00.
-        let mut parts = collected.to_vec();
-        parts.extend_from_slice(&[(414, &[1]), (416, &[2]), (418, &[11])]);
-        assert_eq!(registration(&rec(670, &parts)).dob_age, "02/26/2019");
-        // No offsets: no date of birth (the toolchain gives the collected date itself).
+        parts.extend_from_slice(&[(414, &[1]), (417, &[2])]);
+        assert_eq!(registration(&rec(670, &parts)).dob_age, "02/28/2020");
+        // No age: no date of birth (the toolchain gives the collected date itself).
         assert_eq!(registration(&rec(670, &collected)).dob_age, "");
     }
 
@@ -495,25 +511,9 @@ mod tests {
     }
 
     #[test]
-    fn an_age_in_hours_is_ignored_when_the_collected_date_has_no_time() {
-        let dob = |parts: &[(usize, &[u8])]| registration(&rec(670, parts)).dob_age;
-        // Collected 03/04/2019 with a zero time and an age of 5 hours: the hours are not taken off
-        // a midnight nobody recorded, so the date of birth is the collected day.
-        assert_eq!(dob(&[(159, &D_2019_03_04), (418, &[5])]), "03/04/2019");
-        // The same with the time 10:00: five hours before 10:00 is 05:00 the same day.
-        assert_eq!(dob(&[(159, &D_2019_03_04), (163, &[0, 10]), (418, &[5])]), "03/04/2019");
-        // With the time 03:00, five hours back crosses into the day before.
-        assert_eq!(dob(&[(159, &D_2019_03_04), (163, &[0, 3]), (418, &[5])]), "03/03/2019");
-        // A zero time with 30 years and 5 hours: the years only.
-        assert_eq!(dob(&[(159, &D_2019_03_04), (414, &[30]), (418, &[5])]), "03/04/1989");
-        // Days still count with a zero time: 4 March less 10 days is 22 February.
-        assert_eq!(dob(&[(159, &D_2019_03_04), (414, &[30]), (416, &[10]), (418, &[12])]), "02/22/1989");
-    }
-
-    #[test]
     fn no_stored_age_gives_no_date_of_birth() {
         let collected = [(159, &[4u8, 3, 0xE3, 0x07][..]), (163, &[0, 10][..])];
-        // Collected 03/04/2019 10:00 and bytes 414, 416 and 418 zero: no date of birth.
+        // Collected 03/04/2019 10:00 and bytes 414, 417 and 418 zero: no date of birth.
         let r = registration(&rec(670, &collected));
         assert_eq!(r.collected.as_deref(), Some("03/04/2019 10:00"));
         assert_eq!(r.dob_age, "");
@@ -521,14 +521,102 @@ mod tests {
         let mut parts = collected.to_vec();
         parts.push((414, &[30]));
         assert_eq!(registration(&rec(670, &parts)).dob_age, "03/04/1989");
-        // Byte 417 is not one of the three, so it does not count as an age.
+        // Byte 416 is not part of the age, so it does not count as one.
+        let mut parts = collected.to_vec();
+        parts.push((416, &[40]));
+        assert_eq!(registration(&rec(670, &parts)).dob_age, "");
+        // Byte 417 is: 40 days before 4 March 2019 is 23 January.
         let mut parts = collected.to_vec();
         parts.push((417, &[40]));
-        assert_eq!(registration(&rec(670, &parts)).dob_age, "");
+        assert_eq!(registration(&rec(670, &parts)).dob_age, "01/23/2019");
         // A zero-time collected date with no age gives none either.
         let r = registration(&rec(670, &[(159, &[4, 3, 0xE3, 0x07])]));
         assert_eq!(r.collected.as_deref(), Some("03/04/2019"));
         assert_eq!(r.dob_age, "");
+    }
+
+    // ---- the age: years at 414, whole days at 417 and 418 ----
+
+    /// Collected 03/04/2019 10:00 with the age bytes 414, 416, 417 and 418.
+    fn aged(years: u8, b416: u8, b417: u8, b418: u8) -> Vec<u8> {
+        rec(670, &[(159, &D_2019_03_04), (163, &[0, 10]), (414, &[years]), (416, &[b416]), (417, &[b417, b418])])
+    }
+
+    #[test]
+    fn an_age_in_days_is_taken_off_the_collected_date() {
+        // 40 + 1 x 256 = 296 days before 4 March 2019 is 12 May 2018.
+        assert_eq!(registration(&aged(0, 0, 40, 1)).dob_age, "05/12/2018");
+    }
+
+    #[test]
+    fn the_days_are_the_whole_age_not_added_to_the_years() {
+        // 32 + 3 x 256 = 800 days before 4 March 2019 is 24 December 2016. The 2 years are not
+        // taken off as well.
+        assert_eq!(registration(&aged(2, 0, 32, 3)).dob_age, "12/24/2016");
+    }
+
+    #[test]
+    fn a_typed_age_in_years_gives_an_estimated_date() {
+        // 205 + 42 x 256 = 10,957 days, 30 years of 365 days and 7 leap days, is 4 March 1989.
+        assert_eq!(registration(&aged(30, 0, 205, 42)).dob_age, "03/04/1989");
+    }
+
+    #[test]
+    fn byte_416_is_not_read() {
+        assert_eq!(registration(&aged(0, 10, 0, 0)).dob_age, "");
+    }
+
+    #[test]
+    fn an_age_of_years_only_keeps_the_calendar_years() {
+        // Days 0 and years 2: the calendar years only. Byte 416 does not take off 10 days.
+        assert_eq!(registration(&aged(2, 10, 0, 0)).dob_age, "03/04/2017");
+    }
+
+    #[test]
+    fn a_date_with_no_time_gives_the_same_date_of_birth() {
+        let zero_time = rec(670, &[(159, &D_2019_03_04), (417, &[40, 1])]);
+        let r = registration(&zero_time);
+        assert_eq!(r.collected.as_deref(), Some("03/04/2019"));
+        assert_eq!(r.dob_age, "05/12/2018");
+        // A time of 00:05 is a recorded time; it does not move the day either.
+        let just_after_midnight = rec(670, &[(159, &D_2019_03_04), (163, &[5, 0]), (417, &[40, 1])]);
+        assert_eq!(registration(&just_after_midnight).dob_age, "05/12/2018");
+    }
+
+    #[test]
+    fn a_short_record_gives_no_date_of_birth_from_the_age() {
+        // 418 characters: byte 418 is past the end, so the record holds no whole stored age.
+        let mut short = aged(2, 0, 40, 0);
+        short.truncate(418);
+        assert_eq!(registration(&short).dob_age, "");
+        let mut short = aged(2, 0, 0, 0);
+        short.truncate(418);
+        assert_eq!(registration(&short).dob_age, "");
+        // One byte more holds byte 418, and the years give the date again.
+        let mut long_enough = aged(2, 0, 0, 0);
+        long_enough.truncate(419);
+        assert_eq!(registration(&long_enough).dob_age, "03/04/2017");
+    }
+
+    #[test]
+    fn stored_age_days_reads_two_bytes_little_endian() {
+        assert_eq!(stored_age_days(&latin1(&aged(0, 0, 40, 1))), Some(296));
+        assert_eq!(stored_age_days(&latin1(&aged(0, 0, 0, 1))), Some(256));
+        assert_eq!(stored_age_days(&latin1(&aged(0, 0, 0xff, 0xff))), Some(65_535));
+        assert_eq!(stored_age_days(&latin1(&aged(30, 9, 0, 0))), None);
+        let mut short = aged(0, 0, 40, 1);
+        short.truncate(418);
+        assert_eq!(stored_age_days(&latin1(&short)), None);
+        assert_eq!(stored_age_days(&[]), None);
+    }
+
+    #[test]
+    fn byte_418_is_the_high_byte_of_the_days() {
+        // 256 days before 4 March 2019 is 21 June 2018, whatever the time of day: no hours.
+        for time in [[0u8, 0], [0, 10], [0, 3]] {
+            let b = rec(670, &[(159, &D_2019_03_04), (163, &time), (418, &[1])]);
+            assert_eq!(registration(&b).dob_age, "06/21/2018", "{time:?}");
+        }
     }
 
     /// 80 header bytes, then the given payload.

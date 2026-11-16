@@ -6,7 +6,7 @@ use crate::audit::{Anomaly, AuditReport};
 use crate::collate::js_locale_compare;
 use crate::observations::{flatten, js_string, parse_number, supersede, Obs, ObsValue};
 use crate::payload::{
-    age_days_between, age_years_between, concept, is_documentation, lab_requests, nz, patient, request_linker,
+    age_days_between, age_years_between, concept, is_documentation, lab_requests, nz, patient, request_linker, run_keys,
     text_or_null, Linker, PayloadCtx, ANTIBIOTIC_SYSTEM_ID, DEFAULT_GUIDELINE, OBSERVATION_SYSTEM_ID,
     ORGANISM_SYSTEM_ID,
 };
@@ -428,7 +428,7 @@ fn data_quality(audit: Option<&AuditReport>, now_iso: &str) -> Option<Value> {
 /// `buildLabRequest` never reads it (`:265`).
 pub fn to_payload(req: &Request, ctx: &PayloadCtx) -> Value {
     // 1. Flatten and supersede.
-    let (kept_all, _) = supersede(flatten(req, false));
+    let (kept_all, _) = supersede(flatten(req, false), &req.test_orders, &run_keys(req));
     // 2. The documentation split.
     let obs: Vec<Obs> = kept_all.iter().filter(|o| !is_documentation(o, ctx)).cloned().collect();
     // 4 to 11. The specimen flag, ordered panels, linking, counts, rejections, registration
