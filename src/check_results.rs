@@ -590,8 +590,8 @@ pub struct ObservationRow {
     pub source: Option<Obs>,
     pub v1: Option<V1Obs>,
     pub fields: Vec<ResultFieldRow>,
-    /// Set only for a v1 overflow row (`result-diff.ts:455`), and for an earlier run that v1
-    /// does not hold (`EARLIER_RUN`).
+    /// Set only for a v1 overflow row (`result-diff.ts:455`), and for an earlier source row where
+    /// v1 holds fewer rows (`EARLIER_RUN`).
     pub reason: Option<String>,
 }
 
@@ -632,9 +632,10 @@ pub struct OutputObservation {
 const OVERFLOW: &str = "v1 multi-occurrence overflow row (DISA stored single final value)";
 const V1_SYNTHESISED: &str = "v1 below-detection synthesis from DISA SCOM";
 const SOURCE_SYNTHESISED: &str = "DISA below-detection zero; v1 dropped per SCOM";
-/// An earlier run of a panel and parameter where v1 holds only the latest runs. Not the tool's: it
-/// names no source system, so it leaves the plugin as it is.
-const EARLIER_RUN: &str = "earlier run; v1 holds only the latest runs";
+/// An earlier source row of a panel and parameter where v1 holds fewer rows. The rows may be
+/// earlier runs or rows of one run, so the text says neither. Not the tool's: it names no source
+/// system, so it leaves the plugin as it is.
+const EARLIER_RUN: &str = "earlier row of this test; v1 holds fewer rows";
 
 fn first(cs: Vec<Cell>) -> Cell {
     cs.into_iter().next().unwrap_or(Cell::Null)
@@ -1255,7 +1256,7 @@ mod tests {
     // sorts by panel index, so the runs are in the order given. Expected rows worked out by hand
     // from `align_bucket`, the five field definitions and `loose_multi_candidate`.
 
-    const EARLIER: &str = "earlier run; v1 holds only the latest runs";
+    const EARLIER: &str = "earlier row of this test; v1 holds fewer rows";
     const NUM: &str = "numeric match within tolerance";
 
     /// One run of P1/FXA holding `n`, in panel iteration `iteration`.

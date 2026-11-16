@@ -29,25 +29,30 @@ same request. The number-not-comment rule reads each request's test rows and tex
 <dir>/raw.ndjson, the parameters and comments in <dir>/dict.json (it exits with 2 when that file
 cannot be read), and every stage of both sides of the same request, the plugin's check among
 them. The pairs-latest-runs rule reads, in the two check blocks only, the tool's check, the
-tool's line's `check_input.kept` and the plugin's own observations stage.
+tool's line's `check_input.kept` and the plugin's own observations stage. The format-marks rule
+reads each request's test rows and text rows in <dir>/raw.ndjson, the parameters and comments in
+<dir>/dict.json (it exits with 2 when that file cannot be read), the plugin's own observations
+stage, and in the two check blocks what pairs-latest-runs reads.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
 `check` with `check_alone` in rs-check.ndjson, the Rust check run alone on the tool's own inputs
-(layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs,
-worked out again. `check` compares the tool's `check` with the `check` of rs.ndjson, the whole
-plugin (layer 3). Its differences are reported, with a table of verdicts and, for the requests
-whose verdict differs, the differing fields by name. Under the requests the tool failed and the
-plugin passed, it counts each request field that went from not a match to a match. They do not
-fail the run. A request missing on either side does, and so does one with a verdict on one side
-only, or one that passed in the tool and failed in the plugin, unless it failed only for that
+(layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs
+and the format marks of format-marks, each worked out again. `check` compares the tool's `check`
+with the `check` of rs.ndjson, the whole plugin (layer 3). Its differences are reported, with a
+table of verdicts and, for the requests whose verdict differs, the differing fields by name.
+Under the requests the tool failed and the plugin passed, it counts each request field that went
+from not a match to a match. They do not fail the run. A request missing on either side does, and
+so does one with a verdict on one side only, one on which the probe of either of those two faults
+fails, or one that passed in the tool and failed in the plugin, unless it failed only for that
 pairing (`pairs_forgive`). An --allowed entry naming either check stage for another fault exits
 with 2.
 
 --explain <file> writes one JSON line per request, stage and rule on which a value rule did not
-hold, and a summary line last (`Explainer`). It holds no value, no key and no lab number. The
-printed output and the exit code are the same with it and without it. A file that cannot be
-written exits with 2.
+hold, and a summary line last (`Explainer`). In the check blocks the stage is `check_alone` or
+`check`; in layer 3 only a rule whose probe failed gets a line, since a difference there fails
+nothing. It holds no value, no key and no lab number. The printed output and the exit code are
+the same with it and without it. A file that cannot be written exits with 2.
 """
 import base64
 import collections
@@ -61,7 +66,7 @@ import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
 
-# The two blocks of a twin run. Neither can be allowed away.
+# The two blocks of a twin run. Only `pairs-latest-runs` and `format-marks` may be allowed there.
 CHECK_STAGES = ['check', 'check_alone']
 
 
@@ -3546,8 +3551,10 @@ def frame_check_wrong(check, request, frames):
     text, clinical diagnosis, diagnosis text, then the frame 11 text and the frame 12 text when not
     blank, each worked out from the rows (`frames`); the first, unless the row notes that a later
     candidate matched, `DISA` for one of the old three, `registration text` for one of the frame
-    texts). No check stage, or a check with no twin (`v1.found` not true): nothing to check, as
-    under `taken-date-by-collected`."""
+    texts). Also when the row's status is not the one the check's loose rule (`pairs_ci_loose`, the
+    port of `string_ci_loose`) gives on the row's own source and v1 values: the printed pair is the
+    pair the check kept, so its status is that rule's answer on them. No check stage, or a check
+    with no twin (`v1.found` not true): nothing to check, as under `taken-date-by-collected`."""
     if not isinstance(check, dict):
         return False
     v1 = check.get('v1') if isinstance(check.get('v1'), dict) else {}
@@ -3568,7 +3575,12 @@ def frame_check_wrong(check, request, frames):
         allowed = candidates[1:]
     else:
         allowed = candidates[:1]
-    return not any(held(info.get('disa', MISSING), c) for c in allowed)
+    if not any(held(info.get('disa', MISSING), c) for c in allowed):
+        return True
+    v1_value = info.get('openldr_v1', MISSING)
+    if v1_value is MISSING or not (v1_value is None or isinstance(v1_value, str) or kind(v1_value) == 'number'):
+        return True
+    return info.get('status') != pairs_ci_loose(info['disa'], v1_value)[0]
 
 
 def frame_11_wrong(f):
@@ -4105,11 +4117,13 @@ def number_wrong(f):
 # level below (`pairs_results`), never from the plugin's check. The kept rows are the ones the
 # check in that block was given: `check_input.kept` of the tool's line in the check alone, the
 # plugin's own observations stage `kept` in the whole plugin (which the observations block holds
-# to the tool's). v1's rows are the tool's own check's `v1.observations`.
+# to the tool's). v1's rows are the tool's own check's `v1.observations`. The gate does not ask that
+# the source rows be different runs: two rows of one run are gated too, so the earlier row's reason
+# names a row, not a run.
 
 PAIRS_FAULT = 'pairs-latest-runs'
 # The texts of `src/check_results.rs`, word for word.
-PAIRS_EARLIER = 'earlier run; v1 holds only the latest runs'
+PAIRS_EARLIER = 'earlier row of this test; v1 holds fewer rows'
 PAIRS_OVERFLOW = 'v1 multi-occurrence overflow row (DISA stored single final value)'
 PAIRS_V1_SYNTHESISED = 'v1 below-detection synthesis from DISA SCOM'
 PAIRS_SOURCE_SYNTHESISED = 'DISA below-detection zero; v1 dropped per SCOM'
@@ -4281,7 +4295,7 @@ def without_format_marks(text):
 
 
 def pairs_text_line(o):
-    """`is_text_line` in `src/check_results.rs`: a text value of type 5 or 6."""
+    """`is_text_line` in `src/observations.rs`: a text value of type 5 or 6."""
     return isinstance(o.value, str) and o.code() in (5, 6)
 
 
@@ -4599,10 +4613,13 @@ def pairs_results_pass(summary):
 
 
 def pairs_request_pass(check):
-    """`RequestDiff::passed`, read from the check's request summary: nothing but matches."""
+    """`RequestDiff::passed`: nothing but matches, read from the check's request summary and from
+    each of its request fields, so a summary that undercounts a field does not pass."""
     request = check.get('request') if isinstance(check.get('request'), dict) else {}
     summary = request.get('summary') if isinstance(request.get('summary'), dict) else {}
-    return all(summary.get(k) == 0 for k in ('mismatch', 'only_disa', 'only_v1'))
+    fields = request.get('fields')
+    return (all(summary.get(k) == 0 for k in ('mismatch', 'only_disa', 'only_v1'))
+            and isinstance(fields, list) and all(isinstance(x, dict) and x.get('status') == 'match' for x in fields))
 
 
 def pairs_check_rows(check):
@@ -4645,28 +4662,36 @@ def pairs_bucket_rows(rows, bucket):
 def pairs_rebuilt(f):
     """The tool's check, flat, with each gated bucket's rows replaced by the rows worked out again,
     the summary counted again from the rows and `passed` decided again. None when nothing is gated,
-    or the tool's check does not hold each gated bucket's source rows in place."""
+    or the tool's check does not hold each gated bucket's source rows in place. Cached with
+    `pairs_worked_out`."""
     worked = pairs_worked_out(f)
     if worked is None or not worked[1]:
         return None
+    key = ('rebuilt', f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
+    hit = PAIRS_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
+        return hit[3]
     rows, gated = worked
     tool_check = f.tool_stages.get('check')
     tool_rows = pairs_check_rows(tool_check)
-    if tool_rows is None:
-        return None
-    new_rows = list(tool_rows)
-    for bucket in gated:
-        want = pairs_bucket_rows(rows, bucket)
-        at = [i for i, r in enumerate(tool_rows) if (r.get('panel_code'), r.get('param_code')) == bucket]
-        if len(at) != len(want) or not all(same_json(tool_rows[i].get('disa'), w['disa']) for i, w in zip(at, want)):
-            return None
-        for i, w in zip(at, want):
-            new_rows[i] = w
-    summary = pairs_summary(new_rows)
-    rebuilt = dict(tool_check)
-    rebuilt['results'] = {**tool_check['results'], 'observations': new_rows, 'summary': summary}
-    rebuilt['passed'] = pairs_request_pass(tool_check) and pairs_results_pass(summary)
-    return flatten(rebuilt, '', {})
+    out = None
+    if tool_rows is not None:
+        new_rows = list(tool_rows)
+        for bucket in gated:
+            want = pairs_bucket_rows(rows, bucket)
+            at = [i for i, r in enumerate(tool_rows) if (r.get('panel_code'), r.get('param_code')) == bucket]
+            if len(at) != len(want) or not all(same_json(tool_rows[i].get('disa'), w['disa']) for i, w in zip(at, want)):
+                break
+            for i, w in zip(at, want):
+                new_rows[i] = w
+        else:
+            summary = pairs_summary(new_rows)
+            rebuilt = dict(tool_check)
+            rebuilt['results'] = {**tool_check['results'], 'observations': new_rows, 'summary': summary}
+            rebuilt['passed'] = pairs_request_pass(tool_check) and pairs_results_pass(summary)
+            out = flatten(rebuilt, '', {})
+    PAIRS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
+    return out
 
 
 def pairs_latest_runs(f):
@@ -4762,7 +4787,10 @@ def pairs_forgive(f):
 #   audit reads, which the observations block holds to the tool's), each of which must be one of
 #   those slots with that value (`marks_wanted`). The tool's side is rebuilt with the finding and
 #   the worst severity (`marks_rebuilt`); a field it moves must hold the rebuilt value, or be a
-#   change the rule of another fault allows on it (`marks_leaf_holds`).
+#   change the rule of another fault allows on it (`marks_leaf_holds`). On a request in the gate of
+#   `number-not-comment` too, the rebuild starts from that rule's rebuild (`marks_start`): the
+#   finding the tool's number gave goes and this one comes, often at the same index, and a field
+#   only this finding has is touched only against the rebuild of both.
 # - the check, in a text line, compares the `result` and `text_value` fields on the stored text
 #   first, as the tool does, and where that is no match tries again with the source's marks set
 #   aside (`compare_field` in `src/check_results.rs`). The pairing reads the stored text, so it is
@@ -4868,26 +4896,42 @@ def marks_finding(lines, marks):
     return out
 
 
+def marks_start(f):
+    """The side the marks rebuild starts from. Where the allowed file names `number-not-comment`
+    for the stage and the request holds a slot in that fault's gate (`number_slots`), the tool's
+    side rebuilt with the plugin's numbers (`number_rebuilt`), so a field is touched or not against
+    the rebuild of both faults; None when that rebuild cannot be made. Else the tool's side."""
+    if any(e['fault'] == NUMBER_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ()):
+        slots = number_slots(f)
+        if slots:
+            return number_rebuilt(f, slots)
+    return f.tool
+
+
 def marks_rebuilt(f, want):
-    """The tool's side of the audit or the payload with the finding of `want` put before the first
-    finding of a class in AFTER_MARKS, else last, and the worst severity of the list. In the payload,
-    where the tool has no `data_quality` block, the block comes with it, stamped with the `now` of
-    run.json. The side as it is when `want` counts no line or the list already holds the finding.
-    None when the block would come and run.json gives no `now`."""
+    """The tool's side of the audit or the payload (`marks_start`) with the finding of `want` put
+    before the first finding of a class in AFTER_MARKS, else last, and the worst severity of the
+    list. In the payload, where that side has no `data_quality` block, the block comes with it,
+    stamped with the `now` of run.json. The side as it is when `want` counts no line or the list
+    already holds the finding. None when the block would come and run.json gives no `now`, or the
+    side cannot be made."""
+    start = marks_start(f)
+    if start is None:
+        return None
     base = FINDING_LISTS[f.stage]
-    items = findings(f.tool, base)
+    items = findings(start, base)
     lines, marks = want
     if not lines or any(x.get('.class') == MARKS_CLASS for x in items):
-        return dict(f.tool)
+        return dict(start)
     at = next((i for i, x in enumerate(items) if x.get('.class') in AFTER_MARKS), len(items))
     items = items[:at] + [marks_finding(lines, marks)] + items[at:]
-    out = replaced(f.tool, base, items)
-    if f.stage == 'payload' and not has_block(f.tool):
+    out = replaced(start, base, items)
+    if f.stage == 'payload' and not has_block(start):
         if not isinstance(f.now, str):
             return None
         out['.data_quality.audited_at'] = f.now
         out['.data_quality.max_severity'] = worst(items)
-    elif SEVERITY_PATHS[f.stage] in f.tool:
+    elif SEVERITY_PATHS[f.stage] in start:
         out[SEVERITY_PATHS[f.stage]] = worst(items)
     return out
 
@@ -5509,11 +5553,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
             else:
                 refused.update(tried)
         rest = [p for p in differing if p not in fault_of]
+        # In layer 3 a difference fails nothing, so only a rule whose probe failed gets a line there.
+        if verdicts:
+            refused = set()
         if explain is not None and (failed_rules or refused):
-            explain.add(key, stage, [x for x in faults if x in failed_rules | refused], a, b, differing, fault_of, runs_probe)
-        elif explain is not None and rest:
+            explain.add(key, rs_stage, [x for x in faults if x in failed_rules | refused], a, b, differing, fault_of, runs_probe)
+        elif explain is not None and rest and not verdicts:
             # It fails at a difference no rule lists, and no rule failed: a line with no rule.
-            explain.add(key, stage, [None], a, b, differing, fault_of, runs_probe)
+            explain.add(key, rs_stage, [None], a, b, differing, fault_of, runs_probe)
         if differing and not rest and not missing:
             allowed_requests += 1
             allowed_fields += len(fault_of)
@@ -5945,11 +5992,13 @@ def main():
         clean = compare_stage(stage, ts, rs, births, allowed, codes, regs=regs, run=run, explain=explain) and clean
     if twin_run:
         clean = not alone_unreadable and not alone_errors and clean
-        # Layer 2: nothing is allowed but the pairing of the latest runs, worked out again.
+        # Layer 2: nothing is allowed but the pairing of the latest runs and the format marks, each
+        # worked out again.
         note = "the check alone, on the tool's own inputs (rs-check.ndjson)"
-        clean = compare_stage('check', ts, alone, births, allowed, set(), rs_stage='check_alone', note=note) and clean
-        # Layer 3: differences are reported; a missing request still fails.
-        clean = compare_stage('check', ts, rs, births, allowed, set(), note='the whole plugin (rs.ndjson)', verdicts=True) and clean
+        clean = compare_stage('check', ts, alone, births, allowed, set(), rs_stage='check_alone', note=note, explain=explain) and clean
+        # Layer 3: differences are reported; a missing request, or a probe of those two that fails,
+        # still fails.
+        clean = compare_stage('check', ts, rs, births, allowed, set(), note='the whole plugin (rs.ndjson)', verdicts=True, explain=explain) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
     if explain is not None:
         explain.write()

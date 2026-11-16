@@ -1163,7 +1163,8 @@
       ".results.summary.fields_match",
       ".results.summary.fields_mismatch",
       ".results.summary.observations_match",
-      ".results.summary.observations_mismatch"
+      ".results.summary.observations_mismatch",
+      ".results.summary.observations_only_disa"
     ]
   },
   {
@@ -1177,7 +1178,8 @@
       ".results.summary.fields_match",
       ".results.summary.fields_mismatch",
       ".results.summary.observations_match",
-      ".results.summary.observations_mismatch"
+      ".results.summary.observations_mismatch",
+      ".results.summary.observations_only_disa"
     ]
   }
 ]

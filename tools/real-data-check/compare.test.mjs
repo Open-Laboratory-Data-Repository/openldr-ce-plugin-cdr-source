@@ -3431,8 +3431,21 @@ test('frame-11-clinical-info: the plugin\'s own check reads its own request stag
   const ok = run(check(row('icd10', null), row('clinical_info', 'Fever and cough', fallback)));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, frameNotHeld(0));
-  // The first candidate, the request's notes, with no fallback.
-  assert.equal(run(check(row('icd10', null), row('clinical_info', 'ZZNOT'))).status, 0);
+  // The first candidate, the request's notes, with no fallback: no substring of v1's text either
+  // way, so the check's loose rule gives a mismatch.
+  const differs = { status: 'mismatch', reason: 'string differs (no substring overlap)' };
+  assert.equal(run(check(row('icd10', null), { ...row('clinical_info', 'ZZNOT'), ...differs })).status, 0);
+  // A status the loose rule does not give on the row's own two values fails: a match on two texts
+  // that differ, a mismatch on two that are equal, or one side only on two filled values.
+  for (const wrong of [
+    row('clinical_info', 'ZZNOT'),
+    { ...row('clinical_info', 'Fever and cough', fallback), ...differs },
+    { ...row('clinical_info', 'Fever and cough', fallback), status: 'only_disa' },
+  ]) {
+    const r = run(check(row('icd10', null), wrong));
+    assert.equal(r.status, 1, JSON.stringify(wrong));
+    assert.match(r.stdout, frameNotHeld(1));
+  }
   // The old code as the icd10 source, a source that is not the candidate named, or a row missing.
   const old = run(check(row('icd10', 'Fever and cough'), row('clinical_info', 'Fever and cough', fallback)));
   assert.equal(old.status, 1, old.stdout);
@@ -3862,7 +3875,7 @@ test('explain: a request where the number rule fails names the rule and holds no
 // the plugin pairs v1's N rows with the last N runs and reports each earlier run alone with its own
 // reason. Every row below is worked out by hand from `diff_results` in `src/check_results.rs`.
 
-const PAIRS_EARLIER = 'earlier run; v1 holds only the latest runs';
+const PAIRS_EARLIER = 'earlier row of this test; v1 holds fewer rows';
 const PAIRS_NUM = 'numeric match within tolerance';
 const PAIRS_DIFFERS = 'string differs (no substring overlap)';
 const PAIRS_ALLOWED = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault === 'pairs-latest-runs');
@@ -4090,6 +4103,14 @@ test('pairs-latest-runs: passed in the tool and failed in the plugin only for th
     assert.match(stageOnly(bad.stdout, 'check'), /of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\n/);
     assert.match(bad.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
   }
+  // A request field that is not a match under a request summary that counts none: the request
+  // level is read from the fields too, so it is not forgiven.
+  const hidden = pairsCheck(EARLIER.v1, EARLIER.plugin(), false);
+  hidden.request.summary = { total: 1, match: 1, mismatch: 0, only_disa: 0, only_v1: 0 };
+  const undercounted = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER, rs: hidden }]), ownAllowed);
+  assert.equal(undercounted.status, 1, undercounted.stdout);
+  assert.match(stageOnly(undercounted.stdout, 'check'), /of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\n/);
+  assert.match(undercounted.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
   // Without the fault allowed, the request fails layer 3 as before.
   const plain = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER }]), null);
   assert.equal(plain.status, 1, plain.stdout);
@@ -4419,6 +4440,154 @@ test('format-marks: beside runs-per-order on one request, the runs rule asks thi
   }
 });
 
+// One request in both gates: FXP01 run 1 holds FXPLT at 250 (its bytes spell the comment code
+// `zC`, so the tool read 4.747e27 and raised the unrealistic-number finding) and a text line FXT01
+// in frame 3. The plugin drops the tool's finding and adds the marks finding, which lands at the
+// index the dropped one held. Each rule's rebuild alone touches only its own finding; the marks
+// rule starts from the number rule's rebuild, so a path only the marks finding has is touched.
+const bothSlots = (raw, text) => {
+  const body = Buffer.alloc(25);
+  body.write('FXPLT', 0, 'latin1');
+  body[5] = 1;
+  body[6] = 1;
+  raw.forEach((v, i) => (body[7 + i] = v));
+  body.write('FXT01', 12, 'latin1');
+  body[17] = 5;
+  body[18] = 1;
+  return {
+    tests: [{ TESTCODE: 'FXP01', TESTINDEX: 1, DATESTAMP: RUN_DAYS[0].slice(0, -1), TESTDATA_STATUS: Buffer.concat([Buffer.alloc(80), body]).toString('base64') }],
+    texts: [marksText(3, text)], line: lineItem(1, 'FXT01', text),
+  };
+};
+/** One side of `rows`: the number side of `value`, the text line beside it, `findings`, worst `worst`. */
+const bothSide = (rows, value, text, findings, worst, rawValue) => {
+  const s = numberSide(value, text, { findings });
+  if (rawValue) {
+    for (const l of ['all', 'kept']) s.observations[l][0].rawValue = rawValue;
+    s.request.TestResults[0].ORDER.ORDERS[0].RawValue = rawValue;
+    s.payload.lab_results[0].raw_result.raw_value = rawValue;
+  }
+  s.observations.all.push(rows.line);
+  s.observations.kept.push(rows.line);
+  s.audit.max_severity = worst;
+  s.audit.scanned_observations = 2;
+  if (s.payload.data_quality) s.payload.data_quality.max_severity = worst;
+  return s;
+};
+function bothRun(rows, tool, plugin, edit = () => {}) {
+  const p = structuredClone(plugin);
+  edit(p);
+  const also = Object.fromEntries(NUMBER_STAGES.slice(1).map((s) => [s, { ts: tool[s], rs: p[s] }]));
+  const d = runOf([{ key: 'ZZFIX00001', ts: tool.request, rs: p.request, reg: regRecord([]), tests: rows.tests, texts: rows.texts, also }], { stage: 'request' });
+  writeDict(d, [{ code: 'FXPLT', context: 2, description: 'Made up platelets', units: 'zz/L' }, { code: 'FXT01', context: 0 }], [[2, 'zC', 'Clumped']]);
+  return compareWith(d, ownAllowed);
+}
+const ZC = [0x00, 0x00, 0x7a, 0x43, 0x00];
+const ONE_LINE = marksFinding(1, ['^B', '^S']);
+
+test('format-marks: beside number-not-comment on one request, each rule sees the other\'s rebuild', () => {
+  // Each alone passes: the number with a plain line, the marks beside a number the tool read right
+  // (50, bytes 00 00 48 42, spelling `HB`, a code the dictionary has no comment for).
+  const plain = bothSlots(ZC, LINE_3);
+  numberPasses(bothRun(plain, bothSide(plain, PLT_OLD, PLT_OLD_TEXT, [TOOL_UNSET], 'warn'), bothSide(plain, PLT_NEW, '250', [], null)));
+  const fifty = bothSlots([0x00, 0x00, 0x48, 0x42, 0x00], LINE_1);
+  const alone = bothRun(fifty, bothSide(fifty, 50, '50', [], null, 'HB'), bothSide(fifty, 50, '50', [ONE_LINE], 'info', 'HB'));
+  assert.equal(alone.status, 0, alone.stdout + alone.stderr);
+  // Both: the tool's finding goes and the marks finding comes, at the same index.
+  const both = bothSlots(ZC, LINE_1);
+  const tool = bothSide(both, PLT_OLD, PLT_OLD_TEXT, [TOOL_UNSET], 'warn');
+  const plugin = bothSide(both, PLT_NEW, '250', [ONE_LINE], 'info');
+  const r = bothRun(both, tool, plugin);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) {
+    const block = stageBlock(r.stdout, stage);
+    assert.match(block, /allowed number-not-comment: requests 1,/, stage);
+    assert.match(block, marksAllowed(1), stage);
+    assert.match(block, numberNotHeld(0), stage);
+    assert.match(block, marksNotHeld(0), stage);
+  }
+  numberPasses(r);
+  // Beside a finding both sides keep, before them.
+  const kept = bothRun(both, bothSide(both, PLT_OLD, PLT_OLD_TEXT, [OTHER_FINDING, TOOL_UNSET], 'error'), bothSide(both, PLT_NEW, '250', [OTHER_FINDING, ONE_LINE], 'error'));
+  assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+  // A wrong count of lines, wrong marks, or the tool's finding kept: the run fails in that stage.
+  const at = (change) => (p) => {
+    for (const list of [p.audit.anomalies, p.payload.data_quality.anomalies]) change(list);
+  };
+  for (const [what, edit] of [
+    ['lines', at((l) => (l[0].details.lines = 2))],
+    ['marks', at((l) => (l[0].details.marks = ['^B']))],
+    ['kept unrealistic', at((l) => l.unshift(structuredClone(TOOL_UNSET)))],
+  ]) {
+    for (const stage of ['audit', 'payload']) {
+      const only = (p) => {
+        const keep = structuredClone(plugin);
+        edit(p);
+        p[stage === 'audit' ? 'payload' : 'audit'] = keep[stage === 'audit' ? 'payload' : 'audit'];
+      };
+      const bad = bothRun(both, tool, plugin, only);
+      assert.equal(bad.status, 1, `${what} ${stage} ${bad.stdout}`);
+      assert.match(stageBlock(bad.stdout, stage), /not held: 1 requests/, `${what} ${stage}`);
+    }
+  }
+  // The number not moved where the marks are: the number rule's probe fails.
+  const still = bothRun(both, tool, bothSide(both, PLT_OLD, PLT_OLD_TEXT, [TOOL_UNSET, ONE_LINE], 'warn'));
+  assert.equal(still.status, 1, still.stdout);
+  for (const stage of ['audit', 'payload']) assert.match(stageBlock(still.stdout, stage), numberNotHeld(1), stage);
+});
+
+test('format-marks: on a request in the runs gate and the number gate too, the runs rule asks both about its rebuild', () => {
+  // TWICE with FXPLT at 250 in each run (`numberRunsRun`), and FXP02 run 1, not ordered, whose text
+  // line FXT01 holds two marks. The tool's list is the dropped-run finding and the unrealistic
+  // number of run 2; the plugin's is the marks finding alone. The runs rule rebuilds the list and
+  // asks the other rules about each leaf that differs: a leaf only the marks finding has is
+  // touched by the marks rebuild only once it starts from the number rule's.
+  const line = { ...lineItem(0, 'FXT01', LINE_1), panelCode: 'FXP02' };
+  const withLine = (side, findings) => {
+    const out = structuredClone(side);
+    out.observations.all.push(line);
+    out.observations.kept.push(line);
+    out.audit.scanned_observations = out.observations.kept.length;
+    if (findings) Object.assign(out, withFindings({ ...out, audit: { ...out.audit, anomalies: [] } }, findings));
+    return out;
+  };
+  const c = TWICE;
+  const withResult = c.tool.observations.all.map((o) => o.panelIndex);
+  const toolSide = withLine({ ...numbered(c.tool, true), request: numberRunsRequest(withResult, PLT_OLD) });
+  const run = (edit) => {
+    const plugin = withLine({ ...numbered(c.plugin, false), request: numberRunsRequest(withResult, PLT_NEW) }, [ONE_LINE]);
+    edit(plugin);
+    const also = Object.fromEntries(['request', ...RUNS_STAGES.slice(1)].map((s) => [s, { ts: toolSide[s], rs: plugin[s] }]));
+    const header = Buffer.from(runHeader(), 'base64');
+    const tests = [...[1, 2].map((index) => (withResult.includes(index) ? numberTest({ index, header }) : testRows([index])[0])), { ...marksTest([['FXT01', 5]]), TESTCODE: 'FXP02' }];
+    const texts = [{ ...marksText(2, LINE_1), TESTCODE: 'FXP02' }];
+    const d = runOf([{ key: 'ZZFIX00001', ts: toolSide.observations, rs: plugin.observations, reg: ordersReg(2), tests, texts, also }], { stage: 'observations' });
+    writeDict(d, [{ code: 'FXPLT', context: 2, description: 'Made up platelets', units: 'zz/L' }, { code: 'FXT01', context: 0 }], [[2, 'zC', 'Clumped']]);
+    return compareWith(d, ownAllowed);
+  };
+  const r = run(() => {});
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) {
+    const block = stageBlock(r.stdout, stage);
+    assert.match(block, runsNotHeld(0), stage);
+    assert.match(block, numberNotHeld(0), stage);
+    assert.match(block, marksNotHeld(0), stage);
+    assert.match(block, /allowed runs-per-order: requests 1,/, stage);
+  }
+  // A wrong count of lines or wrong marks: the runs rule asks the marks rule, which refuses. The
+  // tool's finding of the number kept: the number rule's probe fails.
+  for (const [stage, edit, probe] of [
+    ['audit', (p) => (p.audit.anomalies[0].details.lines = 2), marksNotHeld],
+    ['payload', (p) => (p.payload.data_quality.anomalies[0].details.marks = ['^B']), marksNotHeld],
+    ['audit', (p) => Object.assign(p, withFindings({ ...p, audit: { ...p.audit, anomalies: [] } }, [{ ...TOOL_UNSET, panel_code: 'FXP01' }, ONE_LINE])), numberNotHeld],
+  ]) {
+    const bad = run(edit);
+    assert.equal(bad.status, 1, bad.stdout);
+    assert.match(stageBlock(bad.stdout, stage), runsNotHeld(1), stage);
+    assert.match(stageBlock(bad.stdout, stage), probe(1), stage);
+  }
+});
+
 test('format-marks: an allowed file naming the rule with no dict.json is an error', () => {
   const r = marksRun(MARKS_TOOL, MARKS_PLUGIN, { dict: null, allowed: allowedFile(MARKS_ALLOWED) });
   assert.equal(r.status, 2, r.stdout + r.stderr);
@@ -4669,6 +4838,38 @@ test('format-marks: a request with a paired numeric group and a separate marked 
   }
 });
 
+test('format-marks: a marked line whose v1 row holds a coded value moves from a mismatch to only in the source', () => {
+  // v1's row holds the text and a code, `ZZC1`, so its text_value candidate is null: the line's
+  // text_value is only in the source on both sides. `result` is a mismatch as stored and a match
+  // with the mark set aside, so the row's status goes from mismatch to only_disa, and the summary's
+  // `observations_only_disa` from 0 to 1. Worked out by hand from `diff_results`.
+  const v = { ...textV1(1, 'Smear negative'), codedValue: 'ZZC1' };
+  const row = (status, reason) => ({
+    panel_code: 'FXP01', param_code: 'FXT01', occurrence: 0, status: status === 'match' ? 'only_disa' : 'mismatch',
+    disa: { ...disaOf(S1), type_name: 'Text' }, openldr_v1: { ...openldrOf(v), coded_value: 'ZZC1' },
+    fields: [
+      { field: 'result', status, disa: S1.valueStr, openldr_v1: 'Smear negative', reason },
+      { field: 'observation_desc', status: 'match', disa: 'FXT01', openldr_v1: 'FXT01' },
+      { field: 'text_value', status: 'only_disa', disa: S1.valueStr, openldr_v1: null },
+    ],
+  });
+  const CODED = { kept: [S1], v1: [v], tool: () => [row('mismatch', PAIRS_DIFFERS)], plugin: () => [row('match', MARKS_ASIDE)] };
+  assert.equal(pairsCheck(CODED.v1, CODED.plugin()).results.summary.observations_only_disa, 1);
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: CODED }]), ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), marksNotHeld(0), stage);
+  assert.match(stageOnly(r.stdout, 'check_alone'), marksAllowed(1));
+  // The count left at the tool's, or the plugin still the tool's: both fail.
+  const kept = pairsCheck(CODED.v1, CODED.plugin());
+  kept.results.summary.observations_only_disa = 0;
+  kept.results.summary.observations_mismatch = 1;
+  for (const bad of [kept, pairsCheck(CODED.v1, CODED.tool())]) {
+    const b = compareWith(pairsRun([{ key: 'ZZFIX00001', c: CODED, alone: bad }]), ownAllowed);
+    assert.equal(b.status, 1, b.stdout);
+    assert.match(stageOnly(b.stdout, 'check_alone'), marksNotHeld(1));
+  }
+});
+
 test('format-marks: a line with no mark, or a coded result with one, is outside the check\'s gate and may not move', () => {
   // Each moves the way setting a mark aside would: refused, and nothing is in the gate.
   const near = textKept(0, 'Smear ^Xnegative');
@@ -4697,6 +4898,35 @@ test('format-marks: it may name a check stage, as pairs-latest-runs may, and eve
       assert.match(r.stderr, /check stages cannot be allowed/);
     }
   }
+});
+
+test('explain: a check block where the pairing or the marks probe fails names the rule and holds no value', () => {
+  // ZZFIX00001: two runs, 987654 and 12, v1 holds the latest; the check alone still pairs as the
+  // tool did. ZZFIX00002: a marked line, `Zqxv ^Bline`; the whole plugin's check is still the
+  // tool's. ZZFIX00003: the whole plugin's check differs from the tool's at a request field no rule
+  // lists, which layer 3 reports and does not fail on: it writes no line.
+  const k1 = keptRun(1, 987654);
+  const k2 = keptRun(2, 12);
+  const v = v1Row(1, 12);
+  const RUNS = { kept: [k1, k2], v1: [v], tool: () => [pairedRow(0, k1, v), loneRow(1, k2)], plugin: () => [loneRow(0, k1, PAIRS_EARLIER), pairedRow(1, k2, v)] };
+  const line = textKept(0, 'Zqxv ^Bline');
+  const tv = textV1(1, 'Zqxv line');
+  const MARKED = { kept: [line], v1: [tv], tool: () => [textPaired(0, line, tv, 'mismatch', PAIRS_DIFFERS)], plugin: () => [textPaired(0, line, tv, 'match', MARKS_ASIDE)] };
+  const d = pairsRun([
+    { key: 'ZZFIX00001', c: RUNS, alone: pairsCheck(RUNS.v1, RUNS.tool()) },
+    { key: 'ZZFIX00002', c: MARKED, rs: pairsCheck(MARKED.v1, MARKED.tool()) },
+    { key: 'ZZFIX00003', c: LATEST, rs: pairsCheck(LATEST.v1, LATEST.plugin(), false) },
+  ]);
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  assert.match(stageOnly(out.r.stdout, 'check_alone'), pairsNotHeld(1));
+  assert.match(stageOnly(out.r.stdout, 'check'), marksNotHeld(1));
+  holdsNoSecret(out.text);
+  assert.doesNotMatch(out.text, /\^B/);
+  assert.deepEqual(out.rows.map((l) => `${l.n} ${l.stage} ${l.rule}`), ['1 check_alone pairs-latest-runs', '2 check format-marks']);
+  assert.deepEqual(out.last.summary.lines, { check_alone: { 'pairs-latest-runs': 1 }, check: { 'format-marks': 1 } });
+  assert.deepEqual(out.last.summary.unlisted, {});
 });
 
 test('explain: a request where the format-marks rule fails names the rule and holds no line', () => {

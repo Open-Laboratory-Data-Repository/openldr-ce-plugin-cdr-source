@@ -395,7 +395,8 @@ Requests each rule allows at the payload stage:
 | `taken-date-by-collected` | 1 |
 
 The 12 that pass in the toolchain and fail in the plugin are read as the check's own pairing
-of result rows: catalogue A12, open point "the check against v1". The operator decides it.
+of result rows. That point is now closed by the fault `pairs-latest-runs`: see catalogue A12,
+closed point "the check against v1".
 
 ### The runs rule took three runs to hold
 

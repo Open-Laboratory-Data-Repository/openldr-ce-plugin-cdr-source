@@ -152,6 +152,10 @@ There is one group per key, in the order of `keys`.
   `YYYY-MM-DD`, earliest first, and the stored age in days, or null when none is stored. The
   request takes the earliest date. It never holds the request. Where the collected day less the
   stored days is one of the dates, that date is taken and there is no warning.
+- A request whose text results hold the format marks `^B`, `^S` or `^I` carries one
+  `result_text_format_marks` info finding, after the result findings. It gives `lines`, the count
+  of text results that hold a mark, and `marks`, the marks seen, sorted. It names no value. The
+  stored text keeps its marks. It never holds the request.
 - A held request carries its findings and no `resources`. No FHIR is built for it.
 - A request that is not held carries `resources`.
 - A request that cannot be decoded, or that gives no FHIR, carries `error` and no `resources`.
@@ -175,6 +179,18 @@ With a twin, both levels always run and `check` also holds:
 A row's `status` is `match`, `mismatch`, `only_source` or `only_v1`. At the request level any row
 that is not a match fails the check. At the result level a mismatch or a row only in v1 fails it.
 A row only in the source does not.
+
+Three rules differ from the old check:
+
+- Where the source keeps more rows of one test and parameter than v1 holds, and v1 holds at least
+  one, v1's rows meet the source's last rows. Each earlier source row stands alone, only in the
+  source, with the reason `earlier row of this test; v1 holds fewer rows`.
+- In a text result, `result` and `text_value` are compared on the stored text first. Only where
+  that fails are the source's format marks set aside, and the reason then says so. The pairing of
+  the rows reads the stored text.
+- Where registration frame 11 holds clinical text, `clinical_info` also takes the frame 11 text
+  and the frame 12 text, each as its own candidate, after the old four. A match on one of them is
+  noted as a `registration text` fallback.
 
 A failed check holds the request, so it has no `resources`. The audit still runs, and `findings`
 still holds every finding.
