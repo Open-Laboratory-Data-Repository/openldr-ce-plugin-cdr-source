@@ -935,14 +935,21 @@ const DATES_FAULT: &str = "dates-out-of-order";
 /// An audit or a payload as it was before the dates rule: its last finding taken off when it is
 /// of class `dates_out_of_order`, the worst severity worked out again from the rest, and the
 /// payload's data quality block gone when no finding is left. Any other value is as it is.
-fn without_dates_finding(mut v: Value) -> Value {
+fn without_dates_finding(v: Value) -> Value {
+    without_last_finding(v, "dates_out_of_order")
+}
+
+/// An audit or a payload with its last finding taken off when it is of class `class`, the worst
+/// severity worked out again from the rest, and the payload's data quality block gone when no
+/// finding is left. Any other value is as it is.
+fn without_last_finding(mut v: Value, class: &str) -> Value {
     let order = ["info", "warn", "error"];
     let worst = |list: &Value| {
         list.as_array().unwrap().iter().filter_map(|a| order.iter().position(|s| a["severity"] == *s)).max().map(|i| json!(order[i])).unwrap_or(Value::Null)
     };
     let take = |holder: &mut Value| -> bool {
         let list = holder["anomalies"].as_array_mut().unwrap();
-        if list.last().is_some_and(|a| a["class"] == "dates_out_of_order") {
+        if list.last().is_some_and(|a| a["class"] == class) {
             list.pop();
             let w = worst(&holder["anomalies"]);
             holder["max_severity"] = w;
@@ -977,13 +984,15 @@ fn the_dates_finding_moves_the_paths_the_real_data_check_allows() {
         }
         moved_fixtures += 1;
         // Every other fault's operations, in file order. A later fault's operations come after
-        // this fault's in the file; they touch no finding list, so they apply without them.
-        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != DATES_FAULT).collect();
+        // this fault's in the file; they touch no finding list, so they apply without them. The
+        // birth-date-by-age operations replace the whole list with its finding added after this
+        // one, so they are left out, and that finding taken off the build.
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != DATES_FAULT && op["fault"] != BIRTHS_FAULT).collect();
         let others = &others[..];
         for (stage, build) in BUILDS {
             let mut e = f["expected"][stage].clone();
             apply_overrides(&mut e, others, stage).unwrap();
-            let built = build(&f["input"]).unwrap();
+            let built = without_last_finding(build(&f["input"]).unwrap(), BIRTHS_CLASS);
             // Without the dates finding the build is the expected value: the rule moves nothing else.
             assert!(diff(&name, &e, &without_dates_finding(built.clone())).is_none(), "{name} {stage}");
             if stage == "payload" && e.get("data_quality").is_none() {
@@ -1000,6 +1009,58 @@ fn the_dates_finding_moves_the_paths_the_real_data_check_allows() {
     let listed: BTreeSet<(String, String)> = allowed_paths(DATES_FAULT).difference(&real).cloned().collect();
     assert_eq!(listed, shown);
     assert!(real.is_subset(&allowed_paths(DATES_FAULT)));
+}
+
+const BIRTHS_FAULT: &str = "birth-date-by-age";
+const BIRTHS_CLASS: &str = "birth_dates_disagree";
+
+/// The paths of the `birth_dates_disagree` finding itself, in the audit and in the payload's
+/// block: its four keys, its dates and the list's length. The other paths `birth-date-by-age`
+/// lists are for the real data: no fixture's birth dates are settled by the age (the one fixture
+/// with two, `birth-row`, stores no days), so its date of birth, the values from it and the
+/// findings that read it do not move.
+fn births_finding_path(stage: &str, path: &str) -> bool {
+    let base = match stage {
+        "audit" => ".anomalies",
+        "payload" => ".data_quality.anomalies",
+        _ => return false,
+    };
+    path == format!("{base}[#len]")
+        || ["class", "severity", "message", "details.dates[#len]", "details.dates[]", "details.age_days"].iter().any(|k| path == format!("{base}[].{k}"))
+}
+
+#[test]
+fn two_birth_dates_move_the_paths_the_real_data_check_allows() {
+    // Each fixture with a birth-date-by-age operation, against its expected value with every
+    // other fault's operations applied (they come first in the file): every path that differs.
+    let mut shown = BTreeSet::new();
+    let mut moved_fixtures = BTreeSet::new();
+    for (name, f) in fixtures() {
+        let ops = overrides_for(&name).unwrap();
+        if !ops.iter().any(|op| op["fault"] == BIRTHS_FAULT) {
+            continue;
+        }
+        moved_fixtures.insert(name.clone());
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != BIRTHS_FAULT).collect();
+        for (stage, build) in BUILDS {
+            let mut e = f["expected"][stage].clone();
+            apply_overrides(&mut e, &others, stage).unwrap();
+            let built = build(&f["input"]).unwrap();
+            // Without the new finding the build is the expected value: the rule moves nothing else.
+            assert!(diff(&name, &e, &without_last_finding(built.clone(), BIRTHS_CLASS)).is_none(), "{name} {stage}");
+            for p in moved(&e, &built) {
+                shown.insert((stage.to_string(), generic(&p)));
+            }
+        }
+    }
+    assert_eq!(moved_fixtures, BTreeSet::from(["birth-row".to_string()]), "fixtures the birth dates fix moves");
+    let allowed = allowed_paths(BIRTHS_FAULT);
+    let listed: BTreeSet<(String, String)> = allowed.iter().filter(|(s, p)| births_finding_path(s, p)).cloned().collect();
+    assert_eq!(listed, shown);
+    // The rest is for the real data: the date of birth, the values from it and the findings that
+    // read it, the same paths age-in-days lists for the date of birth it moves.
+    let want: BTreeSet<(String, String)> = allowed_paths(AGE_FAULT).union(&shown).cloned().collect();
+    assert_eq!(allowed, want);
 }
 
 const AGE_FAULT: &str = "age-in-days";

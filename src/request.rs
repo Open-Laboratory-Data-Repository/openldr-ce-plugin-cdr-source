@@ -4,9 +4,11 @@
 //! `OrderItem.Parse` inside it, and the ward lookup of `WardDictResolver`. Where the toolchain
 //! runs a query per lookup, this reads the page's rows and the dictionaries in memory.
 
-use crate::dates::{ddmmyyyy, long_date};
+use crate::dates::{ddmmyyyy, long_date, Civil};
 use crate::dict::Dictionaries;
-use crate::records::{audit, registration, slots, test_header, text_value, AuditRow, Registration, Slot};
+use crate::records::{
+    audit, born_by_age_days, collected_day, registration, slots, stored_age_days, test_header, text_value, AuditRow, Registration, Slot,
+};
 use crate::sqlcmp::sql_key;
 use crate::text::{base64_decode, is_empty, js_trim, Chars};
 use serde_json::{json, Map, Value};
@@ -144,10 +146,22 @@ pub struct Request {
     /// True when `dob_age` was worked out from the registration's stored age, false when it came
     /// from a birth row or is empty. Not printed: the request stage keeps the old tool's keys.
     pub dob_from_age: bool,
+    /// Set when the birth rows give two or more dates and the stored age confirms none of them.
+    /// Not printed. The audit reads it.
+    pub birth_dates_disagree: Option<BirthDatesDisagree>,
     pub test_orders: Vec<String>,
     pub test_runs: Vec<TestRun>,
     /// `WardDictResolver.resolve` for this facility and ward.
     pub ward_resolved: Option<String>,
+}
+
+/// The birth dates of a request whose stored age confirms none of them: each distinct date as
+/// `YYYY-MM-DD`, earliest first, and the stored age in days (`stored_age_days`), none when 0 or
+/// when the record is too short to hold it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BirthDatesDisagree {
+    pub dates: Vec<String>,
+    pub age_days: Option<u32>,
 }
 
 // ---- columns ----
@@ -196,25 +210,46 @@ fn as_utc(s: &str) -> String {
     format!("{s}Z")
 }
 
-/// A birth row's `DOBDATE`, `YYYY-MM-DDTHH:MM:SS.mmm`, as `MM/DD/YYYY`: the form a
-/// registration's own date of birth has. The date is read from the text, so no zone can move
-/// the day. Text that does not start with such a date, month 1 to 12 and day 1 to 31, gives None.
-/// Dropping the time means the audit's one-day test runs from midnight of the birth date.
-fn birth_date(s: &str) -> Option<String> {
+/// The day of a birth row's `DOBDATE`, `YYYY-MM-DDTHH:MM:SS.mmm`, printed by `birth_text` as
+/// `MM/DD/YYYY`: the form a registration's own date of birth has. The date is read from the text,
+/// so no zone can move the day. Text that does not start with such a date, month 1 to 12 and day 1
+/// to 31, gives None. Dropping the time means the audit's one-day test runs from midnight of the
+/// birth date.
+fn birth_day(s: &str) -> Option<Day> {
     let b = s.as_bytes();
-    let digits = |from: usize, to: usize| -> Option<u32> {
+    let digits = |from: usize, to: usize| -> Option<i64> {
         let part = b.get(from..to)?;
-        part.iter().all(u8::is_ascii_digit).then(|| part.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')))
+        part.iter().all(u8::is_ascii_digit).then(|| part.iter().fold(0, |n, d| n * 10 + i64::from(d - b'0')))
     };
     let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
     if b[4] != b'-' || b[7] != b'-' || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    Some(format!("{month:02}/{day:02}/{year:04}"))
+    Some((year, month, day))
+}
+
+/// A calendar day as year, month and day, compared as numbers.
+type Day = (i64, i64, i64);
+
+/// A birth day as a registration's own date of birth reads: `MM/DD/YYYY`.
+fn birth_text((year, month, day): Day) -> String {
+    format!("{month:02}/{day:02}/{year:04}")
 }
 
 /// `Core.DateOnlyIso`: `YYYY-MM-DD` with the year not padded. Text that is not a date gives None.
+#[cfg(test)]
 fn date_only(s: &str) -> Option<String> {
+    taken_day(s).map(taken_text)
+}
+
+/// A taken day as `Core.DateOnlyIso` writes it. Its month and day were two digits each in the
+/// text, so they print back as they were.
+fn taken_text((year, month, day): Day) -> String {
+    format!("{year}-{month:02}-{day:02}")
+}
+
+/// The day `Core.DateOnlyIso` reads, or None.
+fn taken_day(s: &str) -> Option<Day> {
     let mut parts = s.splitn(3, '-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month = parts.next()?;
@@ -222,7 +257,44 @@ fn date_only(s: &str) -> Option<String> {
     if month.len() != 2 || !month.bytes().chain(day.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some(format!("{year}-{month}-{day}"))
+    Some((year, month.parse().ok()?, day.parse().ok()?))
+}
+
+/// The distinct days `read` gives for `column` of `rows`, earliest first. A row it reads no day
+/// from is skipped.
+fn distinct_days(rows: &[&Map<String, Value>], column: &str, read: fn(&str) -> Option<Day>) -> Vec<Day> {
+    let mut days: Vec<Day> = rows.iter().filter_map(|r| datetime(r, column)).filter_map(|s| read(&s)).collect();
+    days.sort_unstable();
+    days.dedup();
+    days
+}
+
+fn is_day(c: &Civil, (year, month, day): Day) -> bool {
+    (c.year, c.month0 + 1, c.day) == (year, month, day)
+}
+
+/// The birth day of a request and, when its stored age confirms none of two or more, what the
+/// audit notes. One distinct day is taken as it is. Of two or more, the first whose day is the
+/// collected day less the stored days (`born_by_age_days`), else the earliest. No day: none.
+fn choose_birth_day(days: &[Day], raw: &[char]) -> (Option<Day>, Option<BirthDatesDisagree>) {
+    match days {
+        [] => (None, None),
+        [one] => (Some(*one), None),
+        many => {
+            let by_age = born_by_age_days(raw);
+            if let Some(d) = many.iter().find(|&&d| by_age.as_ref().is_some_and(|c| is_day(c, d))) {
+                return (Some(*d), None);
+            }
+            let dates = many.iter().map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}")).collect();
+            (Some(many[0]), Some(BirthDatesDisagree { dates, age_days: stored_age_days(raw) }))
+        }
+    }
+}
+
+/// The taken day the index gives: the first on the collected day, else the earliest.
+fn choose_taken_day(days: &[Day], raw: &[char]) -> Option<Day> {
+    let collected = collected_day(raw);
+    days.iter().find(|&&d| collected.as_ref().is_some_and(|c| is_day(c, d))).or(days.first()).copied()
 }
 
 // ---- text rows ----
@@ -470,9 +542,11 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
     let middle_name = non_empty_opt(audit_middle).or_else(|| non_empty(reg.middle_name.clone()));
     let first_name = non_empty_opt(audit_first).or_else(|| non_empty(reg.first_name.clone()));
 
-    let birth_row = rows.of("births", key).first().and_then(|r| datetime(r, "DOBDATE")).and_then(|s| birth_date(&s));
+    // Two birth dates and two taken dates: see `docs/fault-catalogue.md`, A10 and A11. The rows
+    // arrive ordered by date, but the choice does not depend on their order.
+    let (birth_row, birth_dates_disagree) = choose_birth_day(&distinct_days(rows.of("births", key), "DOBDATE", birth_day), &reg.raw);
     let (dob_age, dob_from_age) = match birth_row {
-        Some(d) => (Some(d), false),
+        Some(day) => (Some(birth_text(day)), false),
         None => {
             let from_age = non_empty(reg.dob_age.clone());
             let set = from_age.is_some();
@@ -480,8 +554,9 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         }
     };
 
-    let taken = non_empty_opt(reg.taken.clone())
-        .or_else(|| rows.of("taken", key).first().and_then(|r| datetime(r, "TAKENDATE")).and_then(|s| date_only(&s)));
+    let taken = non_empty_opt(reg.taken.clone()).or_else(|| {
+        choose_taken_day(&distinct_days(rows.of("taken", key), "TAKENDATE", taken_day), &reg.raw).map(taken_text)
+    });
 
     let test_runs = rows
         .of("tests", key)
@@ -554,6 +629,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         paid_by: non_empty(reg.paid_by.clone()),
         dob_age,
         dob_from_age,
+        birth_dates_disagree,
         test_orders: reg.ordered_panels.clone(),
         test_runs,
         ward_resolved,
@@ -759,12 +835,192 @@ mod tests {
         let decoded = decoded_with_births(birth(json!("1990-05-06T00:00:00.000")));
         assert_eq!(decoded.dob_age.as_deref(), Some("05/06/1990"));
         assert_eq!(decoded.to_toolchain_json()["DobAge"], json!("05/06/1990"));
-        // The first row is taken, as before.
+        // Two rows are no longer the first row: the fixture stores no days, so nothing confirms
+        // either date and the earliest is taken (the tests on two birth dates below).
         let two = json!([
             { "__key": "ZZFIX00012", "DOBDATE": "1991-01-01T00:00:00.000" },
             { "__key": "ZZFIX00012", "DOBDATE": "1990-05-06T00:00:00.000" },
         ]);
-        assert_eq!(decoded_with_births(two).dob_age.as_deref(), Some("01/01/1991"));
+        assert_eq!(decoded_with_births(two).dob_age.as_deref(), Some("05/06/1990"));
+    }
+
+    // ---- two birth dates and two taken dates ----
+
+    /// Birth rows with these `DOBDATE` values, in this order.
+    fn births(dates: &[Value]) -> Value {
+        Value::Array(dates.iter().map(|d| json!({ "__key": "ZZFIX00012", "DOBDATE": d, "LABNO": "ZZFIX00012" })).collect())
+    }
+
+    fn noted(dates: &[&str], age_days: Option<u32>) -> Option<BirthDatesDisagree> {
+        Some(BirthDatesDisagree { dates: dates.iter().map(|d| d.to_string()).collect(), age_days })
+    }
+
+    #[test]
+    fn the_birth_date_the_stored_age_confirms_is_taken() {
+        // Collected 4 March 2019, 300 days stored: 4 March 2019 less 300 days is 8 May 2018
+        // (day 63 of 2019, 63 - 300 = -237, day 365 - 237 = 128 of 2018).
+        let r = decoded_with_age(births(&[json!("2018-05-08T00:00:00.000"), json!("2017-01-01T00:00:00.000")]), 0, 300);
+        assert_eq!(r.dob_age.as_deref(), Some("05/08/2018"));
+        assert_eq!(r.birth_dates_disagree, None);
+        assert!(!r.dob_from_age);
+    }
+
+    #[test]
+    fn birth_rows_in_any_order_give_the_same_date() {
+        let a = decoded_with_age(births(&[json!("2018-05-08T00:00:00.000"), json!("2017-01-01T00:00:00.000")]), 0, 300);
+        let b = decoded_with_age(births(&[json!("2017-01-01T00:00:00.000"), json!("2018-05-08T00:00:00.000")]), 0, 300);
+        assert_eq!(a, b);
+        assert_eq!(b.dob_age.as_deref(), Some("05/08/2018"));
+        // Unconfirmed, the earliest, in either order.
+        let c = decoded_with_age(births(&[json!("2018-06-01T00:00:00.000"), json!("2017-01-01T00:00:00.000")]), 0, 300);
+        let d = decoded_with_age(births(&[json!("2017-01-01T00:00:00.000"), json!("2018-06-01T00:00:00.000")]), 0, 300);
+        assert_eq!(c, d);
+    }
+
+    #[test]
+    fn with_no_birth_date_confirmed_the_earliest_is_taken() {
+        let r = decoded_with_age(births(&[json!("2018-06-01T00:00:00.000"), json!("2017-01-01T00:00:00.000")]), 0, 300);
+        assert_eq!(r.dob_age.as_deref(), Some("01/01/2017"));
+        assert_eq!(r.birth_dates_disagree, noted(&["2017-01-01", "2018-06-01"], Some(300)));
+        assert!(!r.dob_from_age);
+        // Earliest by year, month and day: as MM/DD/YYYY text 01/01/2018 would come first.
+        let r = decoded_with_age(births(&[json!("2018-01-01T00:00:00.000"), json!("2017-12-01T00:00:00.000")]), 0, 300);
+        assert_eq!(r.dob_age.as_deref(), Some("12/01/2017"));
+        assert_eq!(r.birth_dates_disagree, noted(&["2017-12-01", "2018-01-01"], Some(300)));
+    }
+
+    #[test]
+    fn with_nothing_to_confirm_with_the_earliest_is_taken_and_it_is_noted() {
+        // No days stored (0 at 417 and 418); the years at 414 do not confirm a date.
+        for years in [0, 30] {
+            let r = decoded_with_age(births(&[json!("1991-01-01T00:00:00.000"), json!("1990-05-06T00:00:00.000")]), years, 0);
+            assert_eq!(r.dob_age.as_deref(), Some("05/06/1990"), "{years}");
+            assert_eq!(r.birth_dates_disagree, noted(&["1990-05-06", "1991-01-01"], None), "{years}");
+        }
+        // Three dates, all listed, earliest first.
+        let r = decoded_with_age(births(&[json!("1992-02-02T00:00:00.000"), json!("1990-05-06T00:00:00.000"), json!("1991-01-01T00:00:00.000")]), 0, 0);
+        assert_eq!(r.birth_dates_disagree, noted(&["1990-05-06", "1991-01-01", "1992-02-02"], None));
+    }
+
+    #[test]
+    fn two_birth_rows_on_one_day_are_one_date() {
+        let r = decoded_with_age(births(&[json!("1990-05-06T08:00:00.000"), json!("1990-05-06T13:45:00.000")]), 0, 300);
+        assert_eq!(r.dob_age.as_deref(), Some("05/06/1990"));
+        assert_eq!(r.birth_dates_disagree, None);
+    }
+
+    #[test]
+    fn a_damaged_first_birth_row_does_not_hide_a_good_one() {
+        for bad in [json!(null), json!("x"), json!("1990-13-06T00:00:00.000")] {
+            let r = decoded_with_age(births(&[bad.clone(), json!("1990-05-06T00:00:00.000")]), 0, 300);
+            assert_eq!(r.dob_age.as_deref(), Some("05/06/1990"), "{bad}");
+            assert_eq!(r.birth_dates_disagree, None, "{bad}");
+            assert!(!r.dob_from_age, "{bad}");
+        }
+        // A damaged row is no date: one good row and one damaged row are one date, not two.
+        let r = decoded_with_age(births(&[json!("1990-05-06T00:00:00.000"), json!("90-05-06")]), 0, 0);
+        assert_eq!(r.birth_dates_disagree, None);
+    }
+
+    #[test]
+    fn every_birth_row_damaged_falls_back_to_the_age() {
+        let none = decoded_with_age(json!([]), 0, 300);
+        let damaged = decoded_with_age(births(&[json!(null), json!("1990-00-06T00:00:00.000")]), 0, 300);
+        assert_eq!(damaged, none);
+        assert_eq!(damaged.dob_age.as_deref(), Some("05/08/2018"));
+        assert!(damaged.dob_from_age);
+        assert_eq!(damaged.birth_dates_disagree, None);
+    }
+
+    #[test]
+    fn one_birth_date_is_taken_as_before() {
+        // 300 days give 8 May 2018; the one row says otherwise and is taken, with nothing noted.
+        let r = decoded_with_age(births(&[json!("1990-05-06T00:00:00.000")]), 0, 300);
+        assert_eq!(r.dob_age.as_deref(), Some("05/06/1990"));
+        assert_eq!(r.birth_dates_disagree, None);
+    }
+
+    #[test]
+    fn a_collected_date_that_does_not_read_confirms_nothing() {
+        let rows = births(&[json!("2018-05-08T00:00:00.000"), json!("2017-01-01T00:00:00.000")]);
+        // The collected date and time all NUL: no collected date. The stored days are still noted.
+        let r = decoded_with_record(rows, |rec| {
+            rec[417..419].copy_from_slice(&300u16.to_le_bytes());
+            rec[159..165].fill(0);
+        });
+        assert_eq!(r.collected, None);
+        assert_eq!(r.dob_age.as_deref(), Some("01/01/2017"));
+        assert_eq!(r.birth_dates_disagree, noted(&["2017-01-01", "2018-05-08"], Some(300)));
+    }
+
+    /// The `taken-from-index` fixture's request (collected 4 March 2019 07:05, no taken date of
+    /// its own) with its taken rows replaced by rows with these `TAKENDATE` values, in this order,
+    /// and its registration's taken bytes (615 to 618) set to `own` when given.
+    fn decoded_with_taken(dates: &[Value], own: Option<[u8; 4]>) -> Request {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/taken-from-index.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        rows["taken"] = Value::Array(dates.iter().map(|d| json!({ "__key": "ZZFIX00013", "TAKENDATE": d, "INVOICENO": "ZZFIX00013  " })).collect());
+        let mut record = bytes(rows["registration"][0].as_object().unwrap(), "REGDAT4_STATUS");
+        assert_eq!(&record[159..165], &[4, 3, 0xe3, 0x07, 5, 7], "collected 4 March 2019 07:05");
+        assert_eq!(&record[615..619], &[0, 0, 0, 0], "no taken date of its own");
+        if let Some(own) = own {
+            record[615..619].copy_from_slice(&own);
+        }
+        rows["registration"][0]["REGDAT4_STATUS"] = json!(b64(&record));
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap()
+    }
+
+    fn taken_of(dates: &[&str]) -> Option<String> {
+        let rows: Vec<Value> = dates.iter().map(|d| json!(d)).collect();
+        decoded_with_taken(&rows, None).taken
+    }
+
+    #[test]
+    fn the_taken_row_on_the_collected_day_is_taken() {
+        assert_eq!(taken_of(&["2019-03-09T00:00:00.000", "2019-03-04T00:00:00.000"]).as_deref(), Some("2019-03-04"));
+        // On the collected day though not the earliest; a time of day on the row does not count.
+        assert_eq!(taken_of(&["2019-03-01T00:00:00.000", "2019-03-04T23:30:00.000"]).as_deref(), Some("2019-03-04"));
+    }
+
+    #[test]
+    fn with_no_taken_row_on_the_collected_day_the_earliest_is_taken() {
+        assert_eq!(taken_of(&["2019-03-09T00:00:00.000", "2019-03-06T00:00:00.000"]).as_deref(), Some("2019-03-06"));
+    }
+
+    #[test]
+    fn taken_rows_in_any_order_give_the_same_date() {
+        for pair in [["2019-03-09T00:00:00.000", "2019-03-04T00:00:00.000"], ["2019-03-09T00:00:00.000", "2019-03-06T00:00:00.000"]] {
+            assert_eq!(taken_of(&pair), taken_of(&[pair[1], pair[0]]), "{pair:?}");
+        }
+        assert_eq!(taken_of(&["2019-03-06T00:00:00.000", "2019-03-09T00:00:00.000"]).as_deref(), Some("2019-03-06"));
+    }
+
+    #[test]
+    fn the_registrations_own_taken_date_still_wins() {
+        // MS-DOS 6 March 2019 07:00:10: time 0x3805, date ((2019 - 1980) << 9) | (3 << 5) | 6 = 0x4E66.
+        let own = [0x05, 0x38, 0x66, 0x4e];
+        let r = decoded_with_taken(&[json!("2019-03-09T00:00:00.000"), json!("2019-03-04T00:00:00.000")], Some(own));
+        assert_eq!(r.taken.as_deref(), Some("03/06/2019 07:00"));
+    }
+
+    #[test]
+    fn a_damaged_taken_row_is_skipped() {
+        for bad in [json!(null), json!("x"), json!("2019-3-04"), json!(20190304)] {
+            assert_eq!(decoded_with_taken(&[bad.clone(), json!("2019-03-09T00:00:00.000")], None).taken.as_deref(), Some("2019-03-09"), "{bad}");
+        }
+        // Every row damaged: no taken date, as with no row.
+        assert_eq!(decoded_with_taken(&[json!(null), json!("x")], None).taken, None);
+        assert_eq!(decoded_with_taken(&[], None).taken, None);
+    }
+
+    #[test]
+    fn dates_sort_by_number_not_by_text() {
+        // As text, `2019-03-09` comes before `999-03-09`.
+        assert_eq!(taken_of(&["2019-03-09T00:00:00.000", "0999-03-09T00:00:00.000"]).as_deref(), Some("999-03-09"));
+        // Two rows on one day are one date.
+        assert_eq!(taken_of(&["2019-03-09T08:00:00.000", "2019-03-09T09:00:00.000"]).as_deref(), Some("2019-03-09"));
     }
 
     #[test]
@@ -795,14 +1051,22 @@ mod tests {
     /// age set to `years` at byte 414 and `days` at bytes 417 and 418. The record's collected date
     /// is 4 March 2019 07:05.
     fn decoded_with_age(births: Value, years: u8, days: u16) -> Request {
+        decoded_with_record(births, |record| {
+            record[414] = years;
+            record[417..419].copy_from_slice(&days.to_le_bytes());
+        })
+    }
+
+    /// The `birth-row` fixture's request with its birth rows replaced by `births` and its
+    /// registration record changed by `edit`.
+    fn decoded_with_record(births: Value, edit: impl Fn(&mut [u8])) -> Request {
         let f: Value = serde_json::from_str(include_str!("../tests/fixtures/birth-row.json")).unwrap();
         let input = &f["input"];
         let mut rows = input["rows"].clone();
         rows["births"] = births;
         let mut record = bytes(rows["registration"][0].as_object().unwrap(), "REGDAT4_STATUS");
         assert_eq!(&record[159..165], &[4, 3, 0xe3, 0x07, 5, 7], "collected 4 March 2019 07:05");
-        record[414] = years;
-        record[417..419].copy_from_slice(&days.to_le_bytes());
+        edit(&mut record);
         rows["registration"][0]["REGDAT4_STATUS"] = json!(b64(&record));
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap()

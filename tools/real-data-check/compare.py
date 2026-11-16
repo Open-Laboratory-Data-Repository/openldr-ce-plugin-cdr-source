@@ -17,9 +17,10 @@ the rule of that entry's fault, in RULES below, holds for the field's two values
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
 rule reads <dir>/dict.json, and exits with 2 when that file cannot be read. The date-with-no-time,
-no-age-no-birth-date, age-in-days and birth-date-estimated rules read each request's registration
-record and birth rows in <dir>/raw.ndjson. The dates-out-of-order and age-in-days rules read the
-plugin's own request and payload stages of the same request.
+no-age-no-birth-date, age-in-days, birth-date-estimated, birth-date-by-age and
+taken-date-by-collected rules read each request's registration record, birth rows and taken rows in
+<dir>/raw.ndjson. The dates-out-of-order, age-in-days and birth-date-by-age rules read the plugin's
+own request and payload stages of the same request, and taken-date-by-collected its own check.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -238,34 +239,131 @@ def dob_from_age(collected, age):
     return (c[0], c[1] + 1, c[2])
 
 
-def birth_date(rows):
-    """The date the plugin takes from the birth rows, (year, month, day), or None when they give
-    none and the date of birth comes from the stored age. Every rule that asks which date the birth
-    rows give calls this one function. Today it is the first birth row (`request.rs:470-475`, rows
-    in DOBDATE order) when its `DOBDATE` text starts with YYYY-MM-DD, month 1 to 12 and day 1 to
-    31; a first row without such a date leaves the record's own value."""
+BIRTH_DAY = re.compile(r'(\d{4})-(\d{2})-(\d{2})', re.ASCII)
+
+
+def birth_days(rows):
+    """The distinct days the birth rows give, (year, month, day), earliest first by number: each
+    row whose `DOBDATE` text starts with YYYY-MM-DD, month 1 to 12 and day 1 to 31 (`birth_day` in
+    `src/request.rs`). A row without such a date is skipped. The one reading of the birth rows."""
     births = rows.get('births') if isinstance(rows, dict) else None
-    if not isinstance(births, list) or not births or not isinstance(births[0], dict):
-        return None
-    text = births[0].get('DOBDATE')
-    m = re.match(r'(\d{4})-(\d{2})-(\d{2})', text) if isinstance(text, str) else None
-    if m is None or not (1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31):
-        return None
-    return (int(m[1]), int(m[2]), int(m[3]))
+    out = set()
+    for row in births if isinstance(births, list) else []:
+        text = row.get('DOBDATE') if isinstance(row, dict) else None
+        m = BIRTH_DAY.match(text) if isinstance(text, str) else None
+        if m is not None and 1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31:
+            out.add((int(m[1]), int(m[2]), int(m[3])))
+    return sorted(out)
 
 
-def dated_birth(rows):
-    """True when the request's first birth row holds a date (`birth_date`)."""
-    return birth_date(rows) is not None
+def stored_days(record):
+    """`stored_age_days` in `src/records.rs`: the days at 417 and 418, or None when they are 0 or the
+    record is too short to hold them. None when there is no record."""
+    age = age_of(record) if record is not None else None
+    return age[1] if age is not None and age[1] > 0 else None
+
+
+def confirmed_birth(days, record):
+    """The first of `days` that is the collected day less the stored days (`born_by_age_days` in
+    `src/records.rs`, worked out by `dob_from_age`), else None. None when there are no stored days
+    or no collected date the plugin reads, or no record."""
+    n = stored_days(record)
+    collected = record_dates(record)[2].get('collected') if n is not None else None
+    born = dob_from_age(collected[:3], (0, n)) if collected is not None else None
+    return next((d for d in days if d == born), None)
+
+
+def birth_date(rows, record):
+    """The date the plugin takes from the birth rows, (year, month, day), or None when they give
+    none and the date of birth comes from the stored age (`choose_birth_day` in `src/request.rs`).
+    Every rule that asks which date the birth rows give calls this one function. One distinct day
+    is taken. Of two or more, the one the stored age confirms (`confirmed_birth`), else the
+    earliest. With no record, nothing confirms a date."""
+    days = birth_days(rows)
+    if len(days) < 2:
+        return days[0] if days else None
+    return confirmed_birth(days, record) or days[0]
+
+
+def births_noted(rows, record):
+    """(the distinct birth days, the stored days or None) when the birth rows give two or more days
+    and the stored age confirms none of them: what the plugin's `birth_dates_disagree` finding
+    holds. Else None."""
+    days = birth_days(rows)
+    if len(days) < 2 or confirmed_birth(days, record) is not None:
+        return None
+    return (days, stored_days(record))
+
+
+def own_taken(record):
+    """True when the registration holds its own taken date: `short_datetime` in `src/dates.rs`
+    reads one from bytes 615 to 618. Four bytes that trim to nothing, with NUL read as space, or a
+    time half or date half of NUL and space only, are none."""
+    b = record[615:619]
+    if len(b) != 4:
+        return False
+    text = b.decode('latin-1')
+    if not js_trimmed(text) or not js_trimmed(text.replace('\0', ' ')):
+        return False
+    return not (all(x in (0, 0x20) for x in b[:2]) or all(x in (0, 0x20) for x in b[2:]))
+
+
+YEAR_DIGITS = re.compile(r'\+?[0-9]+')
+
+
+def taken_day(text):
+    """`taken_day` in `src/request.rs` (`Core.DateOnlyIso`): (year, month, day, text) of a taken
+    row's `TAKENDATE`, the text being `YYYY-MM-DD` with the year not padded, or None. The year is
+    every character before the first `-`, read as a whole number; the month two digits; the day the
+    first two characters after the second `-`."""
+    parts = text.split('-', 2) if isinstance(text, str) else []
+    if len(parts) != 3 or not YEAR_DIGITS.fullmatch(parts[0]) or int(parts[0]) > 2**63 - 1:
+        return None
+    month, day = parts[1], parts[2][:2]
+    if len(month) != 2 or len(day) != 2 or not all(c in '0123456789' for c in month + day):
+        return None
+    year = int(parts[0])
+    return (year, int(month), int(day), f'{year}-{month}-{day}')
+
+
+def taken_days(rows, record):
+    """The distinct days the taken rows give, (year, month, day) -> the text the request stage
+    holds for it, where the registration has no taken date of its own. Empty where it has one. A
+    row with no such day is skipped. The one reading of the taken rows."""
+    if own_taken(record):
+        return {}
+    taken = rows.get('taken') if isinstance(rows, dict) else None
+    days = {}
+    for row in taken if isinstance(taken, list) else []:
+        d = taken_day(row.get('TAKENDATE')) if isinstance(row, dict) else None
+        if d is not None:
+            days[d[:3]] = d[3]
+    return days
+
+
+def taken_from_index(days, record):
+    """The taken date the plugin takes from the taken rows' `days` (`taken_days`), as the request
+    stage holds it, or None when there is none (`choose_taken_day` in `src/request.rs`): the first
+    day, earliest first by number, that is the collected day, else the earliest."""
+    if not days:
+        return None
+    collected = record_dates(record)[2].get('collected')
+    on_day = next((d for d in sorted(days) if collected is not None and d == collected[:3]), None)
+    return days[on_day if on_day is not None else min(days)]
 
 
 class Facts:
-    """What the request's own registration record and birth rows hold. `zero_time`, `timed` and
-    `datetimes` are as `record_dates` gives them. `age` is as `age_of` gives it. `birth` is the date
-    `birth_date` gives, or None."""
+    """What the request's own registration record, birth rows and taken rows hold. `zero_time`,
+    `timed` and `datetimes` are as `record_dates` gives them. `age` is as `age_of` gives it. `birth`
+    is the date `birth_date` gives, or None. `birth_count` is how many distinct days the birth rows
+    give and `noted` what `births_noted` gives. `taken_count` is how many distinct days the taken
+    rows give (`taken_days`) and `taken` the date `taken_from_index` takes from them."""
 
-    def __init__(self, zero_time=None, age=(1, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None):
+    def __init__(self, zero_time=None, age=(1, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None,
+                 birth_count=0, noted=None, taken_count=0, taken=None):
         self.birth = birth
+        self.birth_count, self.noted = birth_count, noted
+        self.taken_count, self.taken = taken_count, taken
         self.zero_time = zero_time or {}
         self.age, self.dated_birth, self.readable = age, dated, readable
         self.timed = set(timed or ())
@@ -316,6 +414,19 @@ class Facts:
         collected = self.datetimes.get('collected')
         return None if collected is None else dob_from_age(collected[:3], self.age)
 
+    @property
+    def births_dob(self):
+        """The gate of `birth-date-by-age`: the birth rows give two or more distinct days. Then the
+        date of birth the plugin takes from them (`birth_date`), (year, month, day). Else None."""
+        return self.birth if self.readable and self.birth_count >= 2 else None
+
+    @property
+    def index_taken(self):
+        """The gate of `taken-date-by-collected`: the registration has no taken date of its own and
+        the taken rows give two or more distinct days. Then the taken date the plugin takes from
+        them (`taken_from_index`), as the request stage holds it. Else None."""
+        return self.taken if self.readable and self.taken_count >= 2 else None
+
 
 # A request with no readable record: neither gate holds.
 NO_FACTS = Facts()
@@ -336,7 +447,11 @@ def registration_facts(path):
                 rows = obj['rows']
                 record = base64.b64decode(rows['registration'][0]['REGDAT4_STATUS'])
                 zero_time, timed, datetimes = record_dates(record)
-                out[obj['key']] = Facts(zero_time, age_of(record), dated_birth(rows), True, timed, datetimes, birth_date(rows))
+                birth, taken = birth_date(rows, record), taken_days(rows, record)
+                out[obj['key']] = Facts(
+                    zero_time, age_of(record), birth is not None, True, timed, datetimes, birth,
+                    len(birth_days(rows)), births_noted(rows, record), len(taken), taken_from_index(taken, record),
+                )
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
     return out
@@ -874,16 +989,25 @@ def gone_holds(item, f):
     return date is not None and date == f.facts.collected_date
 
 
-def without_own_dates_finding(f, base):
-    """The plugin's finding list at `base`, with a `dates_out_of_order` finding at its end left out
-    when the tool's list has none and it is exactly `own_dates_finding`. None when such a last
-    finding is not the plugin's own."""
-    tool, plugin = findings(f.tool, base), findings(f.plugin, base)
-    if plugin and plugin[-1].get('.class') == DATES_CLASS and not any(x.get('.class') == DATES_CLASS for x in tool):
-        if plugin[-1] != own_dates_finding(f):
+def without_own(f, tool, plugin, cls, own):
+    """`plugin`, a finding list, with a finding of class `cls` at its end left out when the tool's
+    list has none of that class and it is exactly `own(f)`. None when such a last finding is not the
+    plugin's own."""
+    if plugin and plugin[-1].get('.class') == cls and not any(x.get('.class') == cls for x in tool):
+        if plugin[-1] != own(f):
             return None
         plugin = plugin[:-1]
     return plugin
+
+
+def without_own_findings(f, base):
+    """The plugin's finding list at `base`, with the findings the plugin adds at its end left out
+    where each is its own (`without_own`): a last `birth_dates_disagree` finding, exactly
+    `own_births_finding`, then a last `dates_out_of_order` finding, exactly `own_dates_finding`.
+    None when such a last finding is not the plugin's own."""
+    tool = findings(f.tool, base)
+    plugin = without_own(f, tool, findings(f.plugin, base), BIRTHS_CLASS, own_births_finding)
+    return None if plugin is None else without_own(f, tool, plugin, DATES_CLASS, own_dates_finding)
 
 
 def rest_of(items):
@@ -901,12 +1025,15 @@ def finding_lists_hold(f, fault, base):
     differ in which of those there are. The other findings are equal and in order. Per class: a
     finding on both sides passes `same_finding`; one that appears passes `appeared_holds`, and
     only under `date-with-no-time`; one that goes passes `gone_holds`, and only under
-    `no-age-no-birth-date`. A `dates_out_of_order` finding at the end of the plugin's list is left
-    out when it is exactly `own_dates_finding`, and fails the lists when it is not. Under
-    `age-in-days` the lists are checked by `age_finding_lists_hold` instead."""
+    `no-age-no-birth-date`. The findings the plugin adds at the end of its list are left out when
+    each is its own (`without_own_findings`), and fail the lists when one is not. Under
+    `age-in-days` the lists are checked by `age_finding_lists_hold` instead, and under
+    `birth-date-by-age` by `births_finding_lists_hold`."""
     if fault == AGE_FAULT:
         return age_finding_lists_hold(f, base)
-    tool, plugin = findings(f.tool, base), without_own_dates_finding(f, base)
+    if fault == BIRTHS_FAULT:
+        return births_finding_lists_hold(f, base)
+    tool, plugin = findings(f.tool, base), without_own_findings(f, base)
     if plugin is None:
         return False
     if rest_of(tool) != rest_of(plugin) or dob_classes(tool) == dob_classes(plugin):
@@ -1016,31 +1143,32 @@ def no_age_no_birth_date(f):
 AGE_FAULT = 'age-in-days'
 
 
-def age_dob_text_holds(stage, generic_path, value, born):
+def age_dob_text_holds(stage, generic_path, value, born, text=None):
     """The plugin's `value` at a date-of-birth path is the text that path writes for `born`, or
-    absent where the path holds none (`dob_text`)."""
-    want = dob_text(stage, generic_path, born)
+    absent where the path holds none (`text`, `dob_text` when not given)."""
+    want = (text or dob_text)(stage, generic_path, born)
     return absent(value) if want is None else value == want
 
 
-def age_stage_dob_holds(f, born):
+def age_stage_dob_holds(f, born, text=None):
     """Every date-of-birth path of this stage that either side has holds `born` on the plugin's
-    side. In the payload the raw text is checked also where neither side has it, when `born` needs
-    it (a year that is not four digits)."""
+    side, as `text` (`dob_text` when not given) writes it. In the payload the raw text is checked
+    also where neither side has it, when `born` needs it (a year that is not four digits)."""
+    text = text or dob_text
     paths = set(dob_paths_in(f))
-    if f.stage == 'payload' and dob_text('payload', '.patient.patient_data.dob_or_age_raw', born) is not None:
+    if f.stage == 'payload' and text('payload', '.patient.patient_data.dob_or_age_raw', born) is not None:
         paths.add('.patient.patient_data.dob_or_age_raw')
-    return all(age_dob_text_holds(f.stage, generic(p), f.plugin.get(p, MISSING), born) for p in paths)
+    return all(age_dob_text_holds(f.stage, generic(p), f.plugin.get(p, MISSING), born, text) for p in paths)
 
 
 def age_finding_lists_hold(f, base):
     """The plugin's findings that read the date of birth are exactly the ones `own_finding` gives
     for the plugin's own request stage, whose `DobAge` must be the age's date of birth. Every other
-    finding is equal on both sides and in order. A `dates_out_of_order` finding at the end of the
-    plugin's list is left out when it is the plugin's own (`without_own_dates_finding`). What the
-    tool's findings of the date of birth said is not checked: they read the tool's own date."""
+    finding is equal on both sides and in order. The findings the plugin adds at the end of its
+    list are left out when each is its own (`without_own_findings`). What the tool's findings of
+    the date of birth said is not checked: they read the tool's own date."""
     born = f.facts.age_dob
-    plugin = without_own_dates_finding(f, base)
+    plugin = without_own_findings(f, base)
     if born is None or plugin is None or not isinstance(f.request, dict) or f.request.get('DobAge') != mdy(born):
         return False
     if rest_of(findings(f.tool, base)) != rest_of(plugin):
@@ -1190,6 +1318,188 @@ def estimated_mark_wrong(f):
     return False
 
 
+# ---- birth-date-by-age ----
+#
+# The tool took whichever birth row the database returned first. The plugin takes the distinct
+# days of the birth rows, skips a row with no date, and keeps the one the stored age confirms: the
+# collected day less the stored days (`choose_birth_day` in `src/request.rs`). With none
+# confirmed it keeps the earliest and adds one warning, `birth_dates_disagree`, last in the
+# finding list (`src/audit.rs`). The rule is gated on the request's own raw rows
+# (`Facts.births_dob`: two or more distinct birth days), works the date and the finding out again
+# from the birth rows and the record's bytes (`birth_date`, `births_noted`), and holds the
+# plugin's value at each path to them. `births_dob_wrong` runs the same checks on every request in
+# the gate, whether or not a field differs.
+
+BIRTHS_FAULT = 'birth-date-by-age'
+BIRTHS_CLASS = 'birth_dates_disagree'
+BIRTHS_MESSAGE = 'The request has more than one date of birth and its stored age confirms none of them.'
+DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def real_date(y, m, d):
+    """A day that is in its month (`is_real_date` in `src/text.rs`), with a year of 1000 or more."""
+    leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    return y >= 1000 and 1 <= m <= 12 and 1 <= d <= DAYS_IN_MONTH[m - 1] + (m == 2 and leap)
+
+
+def birth_row_text(stage, generic_path, date):
+    """The text each date-of-birth path holds for a date of birth from a birth row, or None where
+    the path holds none. `.DobAge` is `MM/DD/YYYY` with the year padded to four digits
+    (`birth_text` in `src/request.rs`). The payload's `date_of_birth` is `dob_to_iso` of it,
+    `YYYY-MM-DD`; it is ten characters, so there is no raw text. FHIR's `birthDate` is
+    `fhir_datetime` of `date_of_birth`: kept for a real date with a year of 1000 or more."""
+    y, m, d = date
+    name = name_of(generic_path)
+    if stage == 'request':
+        return f'{m:02d}/{d:02d}/{y:04d}'
+    if name == 'dob_or_age_raw':
+        return None
+    if name == 'birthDate':
+        return f'{y:04d}-{m:02d}-{d:02d}' if real_date(y, m, d) else None
+    return f'{y:04d}-{m:02d}-{d:02d}'
+
+
+def own_births_finding(f):
+    """The `birth_dates_disagree` finding the request's own birth rows and record give
+    (`Facts.noted`), as {path: value} in the shape `findings` gives, or None when they give none:
+    the class, `warn`, the fixed message, the distinct dates as `YYYY-MM-DD` earliest first, and the
+    stored days or null."""
+    if not f.facts.readable or f.facts.noted is None:
+        return None
+    dates, days = f.facts.noted
+    out = {'.class': BIRTHS_CLASS, '.severity': 'warn', '.message': BIRTHS_MESSAGE, '.details.dates[#len]': len(dates), '.details.age_days': days}
+    for i, (y, m, d) in enumerate(dates):
+        out[f'.details.dates[{i}]'] = f'{y:04d}-{m:02d}-{d:02d}'
+    return out
+
+
+def births_findings_hold(f, plugin):
+    """The plugin's whole finding list `plugin` ends with `own_births_finding` when the raw rows
+    give one, and holds no other finding of that class. Its findings that read the date of birth
+    are the ones `own_finding` gives (`age_dob_findings_hold`)."""
+    want = own_births_finding(f)
+    births = [x for x in plugin if x.get('.class') == BIRTHS_CLASS]
+    if births != ([want] if want is not None else []) or (want is not None and plugin[-1] != want):
+        return False
+    return age_dob_findings_hold(f, plugin)
+
+
+def births_finding_lists_hold(f, base):
+    """The plugin's own request stage holds the date the birth rows give. The plugin's list ends
+    with `own_births_finding` exactly when the rows give one; with the findings it adds left out
+    (`without_own_findings`), its findings that do not read the date of birth are the tool's, in
+    order, and those that read it are the ones `own_finding` gives."""
+    born = f.facts.births_dob
+    if born is None or not isinstance(f.request, dict) or f.request.get('DobAge') != birth_row_text('request', '.DobAge', born):
+        return False
+    plugin = without_own_findings(f, base)
+    if plugin is None or rest_of(findings(f.tool, base)) != rest_of(plugin):
+        return False
+    return births_findings_hold(f, findings(f.plugin, base))
+
+
+def birth_date_by_age(f):
+    """The birth rows give two or more distinct days. A date-of-birth path holds the date they
+    give (`birth_date`), as that path writes it. An age holds what the plugin's own date of birth
+    and reference date give, and the stage's date of birth must be the rows'. A finding list may
+    gain `birth_dates_disagree`, and a finding that reads the date of birth may change, appear or
+    go, as `births_finding_lists_hold` checks, with the worst severity and the payload's block."""
+    born = f.facts.births_dob
+    if born is None:
+        return False
+    key = (f.stage, f.generic)
+    if key in DOB_PATHS:
+        return age_dob_text_holds(f.stage, f.generic, f.b, born, birth_row_text)
+    if key in AGE_PATHS:
+        return age_holds(f) and age_stage_dob_holds(f, born, birth_row_text)
+    return block_moves(f, BIRTHS_FAULT) or findings_appear_or_go(f, BIRTHS_FAULT)
+
+
+def births_dob_wrong(f):
+    """True when a request in the `birth-date-by-age` gate does not hold the date its birth rows
+    give in this stage, at a date-of-birth path or an age either side has, or does not hold the
+    findings `births_findings_hold` checks, or a worst severity that is the worst of its own list.
+    `f` is a probe of the request; a rule runs only for a field that differs."""
+    born = f.facts.births_dob
+    if born is None:
+        return False
+    if f.stage == 'request':
+        held = ('.DobAge' in f.plugin or '.DobAge' in f.tool)
+        return held and f.plugin.get('.DobAge', MISSING) != birth_row_text('request', '.DobAge', born)
+    if not age_stage_dob_holds(f, born, birth_row_text):
+        return True
+    for p in set(f.tool) | set(f.plugin):
+        if (f.stage, generic(p)) in AGE_PATHS and not age_holds(f.at(p)):
+            return True
+    base = FINDING_LISTS.get(f.stage)
+    if base is None:
+        return False
+    plugin = findings(f.plugin, base)
+    shown = f.plugin.get(SEVERITY_PATHS[f.stage], MISSING)
+    return (None if absent(shown) else shown) != worst(plugin) or not births_findings_hold(f, plugin)
+
+
+# ---- taken-date-by-collected ----
+#
+# Where the registration has no taken date of its own, the tool took whichever taken row the
+# database returned first. The plugin takes the distinct days of the taken rows, skips a row with
+# no date, and keeps the first on the collected day, else the earliest (`choose_taken_day` in
+# `src/request.rs`). No finding. The rule is gated on the request's own raw rows
+# (`Facts.index_taken`: no taken date on the registration, two or more distinct taken days),
+# works the date out again from the taken rows and the record's bytes (`taken_from_index`), and
+# holds the plugin's value at the request's `TakenDateTime` and each lab request's
+# `taken_datetime`. `taken_wrong` checks both, and the source value of the plugin's own check
+# against v1, on every request in the gate.
+
+TAKEN_FAULT = 'taken-date-by-collected'
+TAKEN_PATHS = {('request', '.TakenDateTime'), ('payload', '.lab_requests[].taken_datetime')}
+
+
+def taken_date_by_collected(f):
+    """The taken rows give two or more distinct days and the registration none of its own. The
+    request's taken date, and each lab request's (`disa_to_iso` passes a `YYYY-MM-DD` text as it
+    is), is the date `taken_from_index` gives."""
+    taken = f.facts.index_taken
+    return taken is not None and (f.stage, f.generic) in TAKEN_PATHS and f.b == taken
+
+
+def check_source_wrong(check, taken, request):
+    """True when the plugin's own check of the request does not read `taken` as the source of its
+    `taken_at` row (`check_request.rs`: the taken date, else the collected date). Where the row
+    notes that a source fallback matched, its source is the request's collected date. No check
+    stage (a run that is not a twin run): nothing to check."""
+    if not isinstance(check, dict):
+        return False
+    req = check.get('request') if isinstance(check.get('request'), dict) else {}
+    rows = req.get('fields') if isinstance(req.get('fields'), list) else []
+    row = next((r for r in rows if isinstance(r, dict) and r.get('field') == 'taken_at'), None)
+    if row is None:
+        return True
+    note = row.get('note')
+    if isinstance(note, str) and 'DISA' in note:
+        return not isinstance(request, dict) or row.get('disa') != request.get('CollectedDateTime')
+    return row.get('disa') != taken
+
+
+def taken_wrong(f):
+    """True when a request in the `taken-date-by-collected` gate does not hold the date its taken
+    rows give: the request's `TakenDateTime`, with the source of the plugin's own check, or a lab
+    request's `taken_datetime`. `f` is a probe of the request; a rule runs only for a field that
+    differs."""
+    taken = f.facts.index_taken
+    if taken is None:
+        return False
+    if f.stage == 'request':
+        held = '.TakenDateTime' in f.plugin or '.TakenDateTime' in f.tool
+        return (held and f.plugin.get('.TakenDateTime', MISSING) != taken) or check_source_wrong(f.check, taken, f.request)
+    if f.stage == 'payload':
+        n = f.plugin.get('.lab_requests[#len]', 0)
+        if kind(n) != 'number':
+            return True
+        return any(f.plugin.get(f'.lab_requests[{i}].taken_datetime', MISSING) != taken for i in range(n))
+    return False
+
+
 # ---- dates-out-of-order ----
 #
 # The plugin's audit adds one finding the tool has no rule for: `dates_out_of_order`
@@ -1288,11 +1598,14 @@ def dates_out_of_order(f):
     `audited_at` when the data quality block comes with this finding and holds the run's `now`.
     The plugin's worst severity must be the worst of its list even where it did not change. Any
     other change to the list, a finding of the date of birth that appears or goes for one, is left
-    to the rule of its own fault, which takes this finding out when it is the plugin's own."""
+    to the rule of its own fault, which takes this finding out when it is the plugin's own. A
+    `birth_dates_disagree` finding after it, the plugin's own, is left out first: its paths are
+    the rule of `birth-date-by-age`, and the list's length counts it."""
     base = FINDING_LISTS.get(f.stage)
     if base is None:
         return False
-    tool, plugin = findings(f.tool, base), findings(f.plugin, base)
+    tool, full = findings(f.tool, base), findings(f.plugin, base)
+    plugin = without_own(f, tool, full, BIRTHS_CLASS, own_births_finding)
     if not plugin or any(x.get('.class') == DATES_CLASS for x in tool + plugin[:-1]):
         return False
     if plugin[-1].get('.class') != DATES_CLASS or plugin[-1] != own_dates_finding(f):
@@ -1300,7 +1613,7 @@ def dates_out_of_order(f):
     # The plugin's worst severity is the worst of its own list, also where it equals the tool's
     # and so is no differing field.
     shown = f.plugin.get(SEVERITY_PATHS[f.stage], MISSING)
-    if (None if absent(shown) else shown) != worst(plugin):
+    if (None if absent(shown) else shown) != worst(full):
         return False
     if f.path.startswith(f'{base}[{len(plugin) - 1}].'):
         holds = f.a is MISSING
@@ -1308,7 +1621,7 @@ def dates_out_of_order(f):
         holds = len(plugin) == len(tool) + 1
     elif f.generic == SEVERITY_PATHS[f.stage]:
         a, b = (None if absent(v) else v for v in (f.a, f.b))
-        holds = a == worst(tool) and b == worst(plugin)
+        holds = a == worst(tool) and b == worst(full)
     elif f.stage == 'payload' and f.generic == '.data_quality.audited_at':
         holds = not has_block(f.tool) and absent(f.a) and isinstance(f.b, str) and f.b == f.now
     else:
@@ -1404,10 +1717,12 @@ RULES = {
     'dates-out-of-order': dates_out_of_order,
     AGE_FAULT: age_in_days,
     MARK_FAULT: birth_date_estimated,
+    BIRTHS_FAULT: birth_date_by_age,
+    TAKEN_FAULT: taken_date_by_collected,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
-FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT}
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT}
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}
@@ -1433,7 +1748,7 @@ def context_codes(path):
 class Field:
     """One differing field, as a rule sees it."""
 
-    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None, payload=None):
+    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None, payload=None, check=None):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
@@ -1443,6 +1758,8 @@ class Field:
         self.request = request
         # The plugin's own payload stage for this request, as it is (None when it has none).
         self.payload = payload
+        # The plugin's own check against v1 for this request, in a twin run (else None).
+        self.check = check
         # The clock and the site's zone from run.json: what the plugin stamps and the offset FHIR
         # puts after a local time. None when run.json does not give them.
         self.now = self.run.get('now')
@@ -1451,7 +1768,7 @@ class Field:
 
     def at(self, path):
         """The same request's field at another path of the same stage."""
-        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload)
+        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload, self.check)
 
 
 def load_allowed(path):
@@ -1650,7 +1967,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_zero_time = stage == 'request' and any(e['fault'] == 'date-with-no-time' for e in here)
     check_age = any(e['fault'] == AGE_FAULT for e in here)
     check_mark = any(e['fault'] == MARK_FAULT for e in here)
-    dates_missing = zero_time_missing = age_missing = mark_missing = 0
+    check_births = any(e['fault'] == BIRTHS_FAULT for e in here)
+    check_taken = any(e['fault'] == TAKEN_FAULT for e in here)
+    dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -1688,6 +2007,15 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
             probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run)
             if estimated_mark_wrong(probe):
                 mark_missing += 1
+                missing = True
+        if check_births or check_taken:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'))
+            if check_births and births_dob_wrong(probe):
+                births_missing += 1
+                missing = True
+            if check_taken and taken_wrong(probe):
+                taken_missing += 1
                 missing = True
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
@@ -1762,6 +2090,10 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'date of birth from the age days not held: {age_missing} requests')
     if check_mark:
         print(f'mark of a date of birth from the age not held: {mark_missing} requests')
+    if check_births:
+        print(f'date of birth from two or more birth dates not held: {births_missing} requests')
+    if check_taken:
+        print(f'taken date from two or more taken dates not held: {taken_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -1778,6 +2110,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not zero_time_missing
         and not age_missing
         and not mark_missing
+        and not births_missing
+        and not taken_missing
     )
 
 

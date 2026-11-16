@@ -327,6 +327,60 @@ mod tests {
         assert!(g.as_object().unwrap().get("error").is_none());
     }
 
+    /// Standard base64 of `bytes`, with padding.
+    fn b64(bytes: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                out.push(if i <= chunk.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn two_birth_dates_the_age_does_not_confirm_are_a_warning_that_does_not_hold_the_request() {
+        // Every fixture is registered at 08:15, before it is received at 09:20, so each carries a
+        // dates warning. Registered at 09:30 instead (bytes 132 and 133, minute then hour), the
+        // first fixture with resources whose findings are then none above info.
+        let in_order = |name: &str| {
+            let mut input = page(&[name]);
+            let reg = &mut input["rows"]["registration"][0];
+            let mut record = crate::text::base64_decode(reg["REGDAT4_STATUS"].as_str().unwrap_or_default());
+            if record.len() < 134 {
+                return None;
+            }
+            record[132..134].copy_from_slice(&[30, 9]);
+            reg["REGDAT4_STATUS"] = json!(b64(&record));
+            Some(input)
+        };
+        let (name, mut input) = fixtures()
+            .into_iter()
+            .filter_map(|(n, _)| in_order(&n).map(|i| (n, i)))
+            .find(|(_, input)| {
+                let out = source_decode(input).unwrap();
+                let g = &groups(&out)[0];
+                g["resources"].is_array() && g["findings"].as_array().unwrap().iter().all(|a| a["severity"] == "info")
+            })
+            .expect("a fixture with no finding above info");
+        let key = input["keys"][0].clone();
+        input["rows"]["births"] = json!([
+            { "__key": key, "DOBDATE": "1991-01-01T00:00:00.000" },
+            { "__key": key, "DOBDATE": "1990-05-06T00:00:00.000" },
+        ]);
+        let out = source_decode(&input).unwrap();
+        let g = &groups(&out)[0];
+        let findings = g["findings"].as_array().unwrap();
+        let last = findings.last().unwrap();
+        assert_eq!(last["class"], json!("birth_dates_disagree"), "{name}");
+        assert_eq!(last["severity"], json!("warn"));
+        assert!(findings[..findings.len() - 1].iter().all(|a| a["severity"] == "info"), "{name}: {findings:?}");
+        assert_eq!(g["held"], json!(false), "{name}");
+        assert!(g["resources"].as_array().is_some_and(|r| !r.is_empty()), "{name}");
+    }
+
     #[test]
     fn one_bad_request_does_not_fail_its_page() {
         let clean: Vec<String> = fixtures()

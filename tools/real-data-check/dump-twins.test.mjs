@@ -9,12 +9,15 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import {
+  LABS_PAGE,
   candidatesSql,
   commitRun,
   countSql,
   dumpRequests,
   groupTwins,
+  labsSql,
   parseArgs,
+  parseLabs,
   prefixedLines,
   prefixedSql,
   v1RequestsSql,
@@ -98,7 +101,7 @@ test('the v1 statements are the ones the plan gives', () => {
 
 test('the arguments: a v1 database name that is not a plain name, a bad prefix or a bad format is refused', () => {
   const ok = parseArgs(['/tmp/x', '20', '--v1-db', 'V1Db', '--prefix', 'TZDISA']);
-  assert.deepEqual(ok, { dir: '/tmp/x', sampleSize: 20, v1Db: 'V1Db', prefix: 'TZDISA', pocFormat: 'facility_ward', concurrency: 6 });
+  assert.deepEqual(ok, { dir: '/tmp/x', sampleSize: 20, labsFile: null, v1Db: 'V1Db', prefix: 'TZDISA', pocFormat: 'facility_ward', concurrency: 6 });
   const full = parseArgs(['/tmp/x', '5', '--v1-db', 'V1Db', '--prefix', '', '--poc-format', 'district_facility_ward', '--concurrency', '2']);
   assert.equal(full.pocFormat, 'district_facility_ward');
   assert.equal(full.prefix, '');
@@ -233,4 +236,54 @@ test('a new dump removes the older Rust output and its .partial files', async ()
   await outputs.commit();
   for (const name of ['dict.json', 'raw.ndjson', 'ts.ndjson']) assert.equal(existsSync(join(d, name)), true, name);
   for (const name of older) assert.equal(existsSync(join(d, name)), false, name);
+});
+
+// ---- --labs-file: chosen requests in place of the sample ----
+
+test('--labs-file: the parsed arguments hold the path, and no sample size is taken with it', () => {
+  const ok = parseArgs(['/tmp/x', '--labs-file', '/tmp/made-up-labs.txt', '--v1-db', 'V1Db', '--prefix', 'TZDISA']);
+  assert.deepEqual(ok, { dir: '/tmp/x', sampleSize: null, labsFile: '/tmp/made-up-labs.txt', v1Db: 'V1Db', prefix: 'TZDISA', pocFormat: 'facility_ward', concurrency: 6 });
+  for (const bad of [
+    ['/tmp/x', '20', '--labs-file', '/tmp/made-up-labs.txt', '--v1-db', 'V1Db', '--prefix', 'TZDISA'],
+    ['/tmp/x', '--labs-file', '--v1-db', 'V1Db', '--prefix', 'TZDISA'],
+    ['/tmp/x', '--v1-db', 'V1Db', '--prefix', 'TZDISA', '--labs-file'],
+    ['/tmp/x', '--labs-file', '', '--v1-db', 'V1Db', '--prefix', 'TZDISA'],
+    ['--labs-file', '/tmp/made-up-labs.txt', '--v1-db', 'V1Db', '--prefix', 'TZDISA'],
+    ['/tmp/x', '--labs-file', '/tmp/made-up-labs.txt', '--prefix', 'TZDISA'],
+  ]) {
+    assert.ok(typeof parseArgs(bad).problem === 'string', JSON.stringify(bad));
+  }
+});
+
+test('--labs-file: one lab number per line, trimmed, blank lines and repeats dropped', () => {
+  assert.deepEqual(parseLabs('ZZ1\r\n  ZZ2  \n\nZZ1\nZZ 3\n'), { labs: ['ZZ1', 'ZZ2', 'ZZ 3'] });
+  assert.deepEqual(parseLabs("ZZ'4"), { labs: ["ZZ'4"] });
+  for (const bad of ['', '\n \n', 'ZZ12345678901', 'ZZé', 'ZZ\t5']) {
+    const r = parseLabs(bad);
+    assert.ok(typeof r.problem === 'string', JSON.stringify(bad));
+    // The problem names the line, never what it holds.
+    assert.ok(!/ZZ/.test(r.problem), r.problem);
+  }
+  assert.match(parseLabs('ZZ1\nZZ12345678901').problem, /line 2/);
+});
+
+test('--labs-file: the statement filters on the listed numbers through parameters, never in its text', () => {
+  const labs = ['ZZ1', "ZZ'2", 'ZZ3; DROP'];
+  const { sql, params } = labsSql({ v1Db: 'V1Db', prefix: "TZ'DISA", labs });
+  assert.deepEqual(params, [{ name: 'lab0', value: 'ZZ1' }, { name: 'lab1', value: "ZZ'2" }, { name: 'lab2', value: 'ZZ3; DROP' }]);
+  assert.equal(
+    sql,
+    "SELECT [s].[LabNo] FROM [DisalabData].[dbo].[REGDAT4] AS [s] WHERE [s].[LabNo] IN (@lab0, @lab1, @lab2) AND EXISTS (SELECT 1 FROM [V1Db].[dbo].[Requests] AS [q] WHERE [q].[RequestID] = 'TZ''DISA' + LTRIM(RTRIM([s].[LabNo]))) ORDER BY [s].[LabNo]",
+  );
+  for (const lab of labs) assert.ok(!sql.includes(lab), lab);
+  assert.ok(!sql.includes('ZZ'));
+  // One SELECT, no bare word CE refuses, no statement break.
+  assert.match(sql, /^SELECT /);
+  assert.ok(!bareText(sql).includes(';'), sql);
+  for (const w of bareWords(sql)) assert.ok(!BANNED.includes(w.toLowerCase()), `${w} in ${sql}`);
+  // A page stays well under SQL Server's 2,100 parameters.
+  const many = labsSql({ v1Db: 'V1Db', prefix: 'TZDISA', labs: Array.from({ length: LABS_PAGE }, (_, i) => `ZZ${i}`) });
+  assert.equal(many.params.length, LABS_PAGE);
+  assert.ok(LABS_PAGE <= 2000);
+  assert.match(many.sql, new RegExp(`@lab${LABS_PAGE - 1}\\)`));
 });

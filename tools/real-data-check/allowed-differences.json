@@ -362,5 +362,76 @@
       ".resources[].extension[].extension[].valueCoding.system",
       ".resources[].extension[].url"
     ]
+  },
+  {
+    "fault": "birth-date-by-age",
+    "stage": "request",
+    "paths": [
+      ".DobAge"
+    ]
+  },
+  {
+    "fault": "birth-date-by-age",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[#len]",
+      ".anomalies[].class",
+      ".anomalies[].details.age_days",
+      ".anomalies[].details.collected_at_raw",
+      ".anomalies[].details.dates[#len]",
+      ".anomalies[].details.dates[]",
+      ".anomalies[].details.dob_raw",
+      ".anomalies[].details.received_at_raw",
+      ".anomalies[].details.sex_raw",
+      ".anomalies[].details.taken_at_raw",
+      ".anomalies[].message",
+      ".anomalies[].severity",
+      ".max_severity"
+    ]
+  },
+  {
+    "fault": "birth-date-by-age",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[#len]",
+      ".data_quality.anomalies[].class",
+      ".data_quality.anomalies[].details.age_days",
+      ".data_quality.anomalies[].details.collected_at_raw",
+      ".data_quality.anomalies[].details.dates[#len]",
+      ".data_quality.anomalies[].details.dates[]",
+      ".data_quality.anomalies[].details.dob_raw",
+      ".data_quality.anomalies[].details.received_at_raw",
+      ".data_quality.anomalies[].details.sex_raw",
+      ".data_quality.anomalies[].details.taken_at_raw",
+      ".data_quality.anomalies[].message",
+      ".data_quality.anomalies[].severity",
+      ".data_quality.audited_at",
+      ".data_quality.max_severity",
+      ".isolates[].patient_age_days",
+      ".patient.date_of_birth",
+      ".patient.patient_data.age_years_at_received",
+      ".patient.patient_data.dob_or_age_raw"
+    ]
+  },
+  {
+    "fault": "birth-date-by-age",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].birthDate"
+    ]
+  },
+  {
+    "fault": "taken-date-by-collected",
+    "stage": "request",
+    "paths": [
+      ".TakenDateTime"
+    ]
+  },
+  {
+    "fault": "taken-date-by-collected",
+    "stage": "payload",
+    "paths": [
+      ".lab_requests[].taken_datetime"
+    ]
   }
 ]

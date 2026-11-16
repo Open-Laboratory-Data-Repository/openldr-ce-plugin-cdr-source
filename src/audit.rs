@@ -14,7 +14,7 @@ use crate::codebook::Codebook;
 use crate::dates::{date_parse, fixed_digits, time_value, DAY_MS};
 use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
 use crate::payload::{order_row_times, payload_time, OrderRowTimes};
-use crate::request::{js_number, Request};
+use crate::request::{js_number, BirthDatesDisagree, Request};
 use crate::site::SiteProfile;
 use crate::text::js_trim;
 use serde_json::{Map, Value};
@@ -77,6 +77,8 @@ struct Inputs<'a> {
     doc_panels: &'a [&'a str],
     /// The site's collection information panels. Only the dates rule reads them.
     info_panels: &'a [&'a str],
+    /// The request's birth dates when its stored age confirms none of them.
+    birth_dates_disagree: Option<BirthDatesDisagree>,
     now_ms: i64,
 }
 
@@ -495,7 +497,21 @@ fn detect(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
     out.extend(result_formats(input, cb));
     out.extend(patient(input));
     out.extend(dates_out_of_order(input));
+    out.extend(birth_dates_disagree(input));
     out
+}
+
+/// Not in the toolchain. The birth rows give two or more dates and the stored age confirms none
+/// of them (`birth_dates_disagree` in `src/request.rs`): one warning, the last finding. Its details
+/// hold the dates, `YYYY-MM-DD`, earliest first, and the stored age in days, or null.
+fn birth_dates_disagree(input: &Inputs) -> Vec<Anomaly> {
+    let Some(d) = &input.birth_dates_disagree else { return Vec::new() };
+    vec![anomaly(
+        "birth_dates_disagree",
+        Severity::Warn,
+        "The request has more than one date of birth and its stored age confirms none of them.".to_string(),
+        details(vec![("dates", strings(&d.dates)), ("age_days", d.age_days.map_or(Value::Null, Value::from))]),
+    )]
 }
 
 /// One step of a request's dates: its name, its value as the request or the payload holds it,
@@ -690,6 +706,7 @@ pub fn audit(req: &Request, prefix: &str, cb: &Codebook, site: &SiteProfile, now
         rejection_reason: rejection.reason,
         doc_panels: site.doc_panels,
         info_panels: site.info_panels,
+        birth_dates_disagree: req.birth_dates_disagree.clone(),
         now_ms,
     };
     let anomalies = detect(&input, cb);
@@ -861,6 +878,7 @@ mod tests {
             rejection_reason: None,
             doc_panels: NO_DOCS,
             info_panels: NO_DOCS,
+            birth_dates_disagree: None,
             now_ms: NOW,
         }
     }
@@ -1357,6 +1375,33 @@ mod tests {
         i.received_at_raw = Some("06/16/219 08:00".into());
         // The received year 219 is before the collected date, so the dates rule fires too.
         assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date", "dates_out_of_order"]);
+    }
+
+    #[test]
+    fn birth_dates_disagree_is_a_warning_and_comes_last() {
+        let mut i = clean();
+        i.birth_dates_disagree = Some(BirthDatesDisagree { dates: vec!["2017-01-01".into(), "2018-06-01".into()], age_days: Some(300) });
+        let a = only(&i, "birth_dates_disagree", Severity::Warn, NONE, &["dates", "age_days"]);
+        assert_eq!(a.message, "The request has more than one date of birth and its stored age confirms none of them.");
+        assert_eq!(a.details["dates"], json!(["2017-01-01", "2018-06-01"]));
+        assert_eq!(a.details["age_days"], json!(300));
+        assert_eq!(a.to_json(), json!({
+            "class": "birth_dates_disagree", "severity": "warn",
+            "message": "The request has more than one date of birth and its stored age confirms none of them.",
+            "details": { "dates": ["2017-01-01", "2018-06-01"], "age_days": 300 },
+        }));
+        // No days stored: null.
+        i.birth_dates_disagree = Some(BirthDatesDisagree { dates: vec!["1990-05-06".into(), "1991-01-01".into()], age_days: None });
+        let a = only(&i, "birth_dates_disagree", Severity::Warn, NONE, &["dates", "age_days"]);
+        assert_eq!(a.details["age_days"], Value::Null);
+        // After every other finding, the dates finding too, and the date-of-birth findings.
+        i.dob_raw = Some("01/01/2030".into());
+        i.received_at_raw = Some("03/05/2019 09:20".into());
+        i.registered_at_raw = Some("03/05/2019 08:15".into());
+        assert_eq!(classes(&run(&i)), vec!["dob_future_dated", "dob_after_specimen_date", "dates_out_of_order", "birth_dates_disagree"]);
+        // None noted, no finding.
+        i.birth_dates_disagree = None;
+        assert_eq!(classes(&run(&i)), vec!["dob_future_dated", "dob_after_specimen_date", "dates_out_of_order"]);
     }
 
     #[test]

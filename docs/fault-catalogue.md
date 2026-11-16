@@ -122,24 +122,28 @@ then fixed it as its own change.
 - **State:** fixed.
 - **Open point, closed:** nothing marked a date of birth worked out from the age, so a consumer could tell it only by the missing birth row, which CE does not keep. Now the request carries one attribute (fault `birth-date-estimated`, commit "feat: a date of birth worked out from the age is marked on the request"): code `birth-date-estimated` in `urn:openldr:cs:request-attribute`, value true, the last of the request attributes and sent only when set, as `newborn` is. It is set whenever the date of birth comes from the stored age and not from a birth row, whether the age looks typed or exact, days or years alone. The request stage does not print it, so that stage still equals the old tool's.
 - **Count of the mark:** not measured directly. The nearest count is the 850,585 twins with no birth row above; the real-data run reports how many requests the rule allows.
-- **Check of the mark:** for a request whose first birth row gives no date (`DOBDATE` does not start with YYYY-MM-DD, month 1 to 12, day 1 to 31, or there is no row), whose record is long enough to hold byte 418, holds byte 414 > 0 or byte 417 + 256 x byte 418 > 0, and has a collected date at bytes 159 to 164 that reads: every `lab_requests[].source_payload.request_facts.attributes` ends with `{ code: "birth-date-estimated", valueBoolean: true }`, every ServiceRequest's `extension`, before the `v1-check` mark is added after it, ends with the request-attribute extension of that code with `valueBoolean` true, and neither holds it anywhere else. Any other request carries it nowhere. The rule `birth-date-estimated` in `tools/real-data-check/compare.py` runs this on every request.
+- **Check of the mark:** for a request whose birth rows give no date (no row's `DOBDATE` starts with YYYY-MM-DD, month 1 to 12, day 1 to 31, or there is no row; before A10's fix only the first row was read), whose record is long enough to hold byte 418, holds byte 414 > 0 or byte 417 + 256 x byte 418 > 0, and has a collected date at bytes 159 to 164 that reads: every `lab_requests[].source_payload.request_facts.attributes` ends with `{ code: "birth-date-estimated", valueBoolean: true }`, every ServiceRequest's `extension`, before the `v1-check` mark is added after it, ends with the request-attribute extension of that code with `valueBoolean` true, and neither holds it anywhere else. Any other request carries it nowhere. The rule `birth-date-estimated` in `tools/real-data-check/compare.py` runs this on every request.
 - **Not done here:** CE's code list (`packages/terminology/codesystems/openldr-request-attribute.json` in the CE repository) still needs the code, display "Date of birth worked out from the stored age". This change does not touch CE.
 
 ### A10. Two birth rows, and the old tool takes whichever comes first
-- **Wrong:** the old tool reads the birth rows in no fixed order, so its answer changes from run to run.
-- **Signal:** a request with two or more birth rows holding different dates.
-- **Found by:** port: two runs of the old tool disagreed on 2 of 20,053 requests.
-- **Check:** count(birth rows with distinct dates) >= 2.
-- **Fix:** the plugin always takes the earliest. Which date is right is open.
-- **Count:** 378 requests of the whole table.
-- **State:** open.
+- **Wrong:** the old tool reads the birth rows in no fixed order, so its answer changes from run to run. The plugin then took the first row as the database returned it, the earliest. Neither is right: the row that agrees with the stored age is. A damaged first row also hid a good second one, and the date of birth fell back to the age.
+- **Signal:** a request with two or more birth rows (`RDOBIDX4.DOBDATE`) holding different days.
+- **Found by:** port: two runs of the old tool disagreed on 2 of 20,053 requests. Then count.
+- **Check:** count(distinct days of the birth rows whose `DOBDATE` starts with YYYY-MM-DD, month 1 to 12, day 1 to 31) >= 2.
+- **Fix:** fault `birth-date-by-age`, commit "fix: two birth dates are settled by the stored age, two taken dates by the collected day". `choose_birth_day` in `src/request.rs` skips a row with no date, takes the distinct days, and sorts them by year, month and day as numbers. One day is taken as it is. Of two or more, the first that is the collected day (bytes 159 to 164) less the stored days (bytes 417 to 418, little-endian), in calendar days, is taken. A date is confirmed only when the record has a collected date that reads and days above 0, and the match is exact. With none confirmed the earliest is taken and the request carries one warning, class `birth_dates_disagree`, last in the finding list. Its details hold the distinct dates as `YYYY-MM-DD`, earliest first, and the stored days, or null when they are 0 or the record is too short. It never holds the request. Every row damaged: the date of birth comes from the age, as with no row.
+- **Count:** 328 requests of the whole table hold two or more different birth dates (an earlier count gave 378). Of the 284 with a twin and an age, the earliest date gives v1's days on 139, the latest on 127, and no row on 18. The real-data run reports how many the rule allows and how many carry the warning.
+- **Check after the fix:** for a request whose birth rows give two or more distinct days: request `DobAge` == `MM/DD/YYYY` (year padded to four digits) of the first day that equals the collected day less byte 417 + 256 x byte 418 days, else of the earliest; payload `patient.date_of_birth` is that day as `YYYY-MM-DD`, and FHIR `Patient.birthDate` the same for a real date with a year of 1000 or more. The finding list ends with `birth_dates_disagree` exactly when no day was confirmed. The rule `birth-date-by-age` in `tools/real-data-check/compare.py` runs this on every such request.
+- **State:** fixed.
 
 ### A11. Two taken-date rows, the same unordered read
-- **Signal:** the registration's own taken date is empty and the taken index holds two rows with different dates.
-- **Found by:** review. Never seen to differ.
-- **Check:** registration taken date empty AND count(taken rows with distinct dates) >= 2.
-- **Count:** at most 84 requests of the whole table.
-- **State:** open.
+- **Wrong:** where the registration has no taken date of its own, the old tool took whichever taken row the database returned first. The plugin took the first row as returned, the earliest, and a damaged first row gave no taken date at all.
+- **Signal:** the registration's own taken date (bytes 615 to 618, MS-DOS time then date) is empty and the taken index (`RTKNIDX5.TAKENDATE`) holds two rows with different days.
+- **Found by:** review. Then count.
+- **Check:** registration taken date empty AND count(distinct days of the taken rows whose `TAKENDATE` reads as YYYY-MM-DD) >= 2.
+- **Fix:** fault `taken-date-by-collected`, same commit as A10. `choose_taken_day` in `src/request.rs` skips a row with no date, takes the distinct days sorted by number, and keeps the first on the collected day, else the earliest. No warning: v1 keeps the collected date, so nothing downstream shows a wrong choice.
+- **Count:** 84 requests of the whole table hold two or more taken dates. The index is read on 70 of them; the other 14 have a taken date on the registration itself. All 70 have a collected date, and it equals one of the taken dates on 69. v1's specimen day is the collected date on 61 of 61 twins.
+- **Check after the fix:** for such a request, request `TakenDateTime` and every payload `lab_requests[].taken_datetime` == the first taken day equal to the collected day's calendar day, else the earliest, as `YYYY-MM-DD` with the year not padded. The source value of the check against v1 for `taken_at` is that text, unless the check notes it matched on the collected date instead. The rule `taken-date-by-collected` in `tools/real-data-check/compare.py` runs this on every such request.
+- **State:** fixed.
 
 ### A12. One run per test code hides an order
 - **Wrong:** only the latest run of a test code is kept, across all orders of that code. An earlier order then looks unresulted, and a run with no order slot loses its result.
@@ -373,7 +377,7 @@ of 20,000 requests.
 
 ### F1. Two dates of one request in an impossible order
 - **Wrong:** a later step is dated before an earlier one. Any turnaround time worked out from the pair is negative.
-- **Signal:** request fields `CollectedDateTime` (date bytes 159 to 162, time 163 to 164), `TakenDateTime` (bytes 615 to 618, else the first taken row's date), `ReceivedInLabDateTime` (666 to 669, time 154 to 155), `RegisteredDateTime` (126 to 129, time 132 to 133). Per order row, from the test record's header: the analysis time at bytes 15 to 20 of the row's first run (lowest run index), and the authorisation time at bytes 21 to 26 of its latest run, read only when the reviewer initials at 77 to 79 are set, the row has a result and is not rejected. A header time of 00:00, or a year outside 2000 to 2100, is no value. A date is day, month, year low byte, year high byte. A time is minute, hour.
+- **Signal:** request fields `CollectedDateTime` (date bytes 159 to 162, time 163 to 164), `TakenDateTime` (bytes 615 to 618, else the taken row on the collected day, else the earliest: A11), `ReceivedInLabDateTime` (666 to 669, time 154 to 155), `RegisteredDateTime` (126 to 129, time 132 to 133). Per order row, from the test record's header: the analysis time at bytes 15 to 20 of the row's first run (lowest run index), and the authorisation time at bytes 21 to 26 of its latest run, read only when the reviewer initials at 77 to 79 are set, the row has a result and is not rejected. A header time of 00:00, or a year outside 2000 to 2100, is no value. A date is day, month, year low byte, year high byte. A time is minute, hour.
 - **Check:** steps in order: `specimen` (CollectedDateTime if it reads as a date, else TakenDateTime), `received`, `registered`, then per order row `analysed`, `authorised`. For every two request steps that are set, and for each order row every request step against `analysed` and against `authorised`, then `analysed` against `authorised`. The unit is one minute when both texts hold a `:`, else one day. With the unit of one minute: out of order when floor(earlier / unit) - floor(later / unit) > 10, so a gap of exactly 10 minutes is in order. With the unit of one day: out of order when floor(later / unit) < floor(earlier / unit). Equal is in order. A step that is empty or not a date is skipped. `received` is `ReceivedInLabDateTime` only, never the registered date in its place. An order row whose panel code is ARTID, EIDID, VLID, TBCOL or COL gives no pair, matched exactly; the pairs between the request's own steps do not change.
 - **Count:** on the plugin's output at 5286cc0, 20,000 requests with 40,114 order rows: 12 requests carry the warning, with 19 pairs.
 
@@ -432,3 +436,11 @@ of 20,000 requests.
 ### F8. A date field whose bytes hold a date while the decoded value is empty
 - **Check:** see A1. It needs the raw record, which a migration has and a live feed may not.
 - **State:** fixed at the source of the fault.
+
+### F9. One birth row that disagrees with the stored age
+- **Wrong:** a request has one birth date, and the stored age does not fit it. One of the two is wrong, and the plugin takes the birth row with no warning.
+- **Signal:** exactly one distinct day among the birth rows (`RDOBIDX4.DOBDATE`), bytes 417 + 256 x byte 418 > 0, a collected date at bytes 159 to 164 that reads, and the collected day less that many calendar days is not the birth day.
+- **Found by:** count. On 882,043 requests with one birth row and a v1 age, the stored days equal the specimen date minus the birth date on 860,793; with the received or registered date in its place where there is no specimen date, all but 54 are explained.
+- **Check:** the signal above. Where there is no collected date, the received in lab date (666 to 669) and then the registered date (126 to 129) in its place, as v1 counted.
+- **Count:** 54 of 882,043.
+- **State:** open. Nothing is built. Two birth dates are A10.

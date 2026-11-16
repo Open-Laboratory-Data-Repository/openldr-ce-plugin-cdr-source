@@ -1,6 +1,6 @@
 //! One parser per record kind. Each takes the record's bytes and never fails.
 
-use crate::dates::{js_set, long_datetime, mmddyyyy, mmddyyyy_hhmm, short_datetime};
+use crate::dates::{js_set, long_datetime, mmddyyyy, mmddyyyy_hhmm, short_datetime, Civil};
 use crate::text::{fix_bytes, fix_text, is_empty, js_trim, latin1, substring, Chars};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,20 +139,27 @@ fn dob_or_age(raw: &[char]) -> String {
         return String::new();
     }
     let years = raw[AGE_YEARS_AT] as i64 & 0xff;
-    let days = stored_age_days(raw);
-    if years == 0 && days.is_none() {
-        return String::new();
-    }
+    let born = match stored_age_days(raw) {
+        Some(_) => born_by_age_days(raw),
+        None if years > 0 => collected_day(raw).map(|c| js_set(c.year.saturating_sub(years), c.month0, c.day, 0, 0, 0)),
+        None => None,
+    };
+    born.map(|b| mmddyyyy(&b)).unwrap_or_default()
+}
+
+/// The collected date, bytes 159 to 164, as `long_datetime` reads it. Callers use its day only.
+pub fn collected_day(raw: &[char]) -> Option<Civil> {
     let mut v = substring(raw, 159, 163).to_vec();
     v.extend_from_slice(substring(raw, 163, 165));
-    let Some((c, _timed)) = long_datetime(&v) else {
-        return String::new();
-    };
-    let born = match days {
-        Some(days) => js_set(c.year, c.month0, c.day - days as i64, 0, 0, 0),
-        None => js_set(c.year.saturating_sub(years), c.month0, c.day, 0, 0, 0),
-    };
-    mmddyyyy(&born)
+    long_datetime(&v).map(|(c, _timed)| c)
+}
+
+/// The collected day less the stored days (`stored_age_days`), in calendar days, at midnight: the
+/// date of birth the stored days give. None when there are no stored days or no collected date.
+pub fn born_by_age_days(raw: &[char]) -> Option<Civil> {
+    let days = stored_age_days(raw)?;
+    let c = collected_day(raw)?;
+    Some(js_set(c.year, c.month0, c.day - days as i64, 0, 0, 0))
 }
 
 /// `TXT1DATA`: nothing before character 16 is kept, and a record of 15 characters or fewer

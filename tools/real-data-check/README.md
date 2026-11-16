@@ -156,6 +156,20 @@ size of them, spread evenly across the table in key order, or all of them when t
 `district_facility_ward`. It follows the folder rule below and prints counts only, as `dump.mjs`
 does.
 
+To run chosen requests instead of a sample, give `--labs-file <path>` in place of the sample size:
+
+```sh
+TZ=UTC node --import tsx $CHECK/dump-twins.mjs $CHECK/data/twins --labs-file <path> --v1-db <v1 database> --prefix <prefix>
+```
+
+The file holds one lab number per line. A line is trimmed, a blank line is skipped, a repeat is
+dropped, and a lab number is 1 to 10 printable ASCII characters; any other line stops the run
+before a connection, naming its line number only. The run takes the listed requests that have a
+twin, by the same twin test, and prints `lab numbers listed: N` and `listed requests with a twin:
+M`. The numbers reach the database only as parameters of the statement (`@lab0`, `@lab1`, and so
+on, at most 1,000 to a statement), never in its text. Keep the file outside git, as the dump
+folder: lab numbers are patient data.
+
 One kind of request is outside the sample. The tool keeps a lab number that already starts with
 the prefix, in any letter case, as its twin key, without adding the prefix again. The twin test
 above never finds those twins, so those requests are never sampled. Before sampling, the tool
@@ -264,7 +278,9 @@ that run again.
 One known case is counted apart, in the `request` stage only. A request that has two or more
 rows in `births` and differs only in `.DobAge` is "known, two birth rows". The toolchain reads
 those rows in no fixed order, so its own answer changes between runs. Any other difference in
-such a request still counts.
+such a request still counts. Where the rows give two or more distinct days, the
+`birth-date-by-age` rule checks `.DobAge` first, and its check of every request in its gate fails
+the run on a wrong date whether or not the known case would count it.
 
 ## After a fault is fixed
 
@@ -298,6 +314,8 @@ all its differing fields are listed under `fields different`.
 | `dates-out-of-order` | The plugin's finding list ends with one `dates_out_of_order` finding and the tool's has none. That finding equals, in every key and value, the one the tool works out again from the plugin's own request stage (the four request dates) and payload stage (each `lab_requests[]` row's `analysis_at`, `authorised_at` and panel code). Two timed steps are out of order only when more than 10 minutes apart. A row on panel ARTID, EIDID, VLID, TBCOL or COL gives no pair. The worst severity is the worst of each side's own list. In the payload the `data_quality` block may come with the finding, its `audited_at` the `now` of `run.json` |
 | `age-in-days` | The record holds days above 0 at bytes 417 and 418, and a collected date the plugin reads (with or without a time), and the birth rows give no date. The date of birth is the collected day less the days. A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and FHIR, the raw text only for a year that is not four digits), whatever `a` is. An age: `b` is the age the plugin's own date of birth and reference date give, and the stage's date of birth passed. A finding: see below |
 | `birth-date-estimated` | The birth rows give no date, and the stored age gives a date of birth from a collected date the plugin reads: days above 0, or days 0 and years above 0, with or without a time. The field is in a lab request's `source_payload.request_facts` (payload) or a ServiceRequest's `extension` (FHIR). That object or list on the plugin's side is the tool's with exactly one item added last to the list: `{ code: "birth-date-estimated", valueBoolean: true }` in `attributes`, or the `urn:openldr:ext:request-attribute` extension with the code `birth-date-estimated` in `urn:openldr:cs:request-attribute` and `valueBoolean` true. A request facts object the tool has empty may gain `attributes` with that one item. Nothing else in it may change |
+| `birth-date-by-age` | The birth rows give two or more distinct days. The date of birth is the first of them, earliest first, that is the collected day less the stored days, else the earliest (`birth_date`). A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` with the year padded to four digits in the request, `YYYY-MM-DD` in the payload, and in FHIR for a real date with a year of 1000 or more, no raw text), whatever `a` is. An age: as under `age-in-days`, against this date. A finding list may end with `birth_dates_disagree` exactly when no day was confirmed: see below |
+| `taken-date-by-collected` | The registration has no taken date of its own (bytes 615 to 618) and the taken rows give two or more distinct days. The taken date is the first of them, earliest first, on the collected day, else the earliest, as `YYYY-MM-DD` with the year not padded. `.TakenDateTime` and each `lab_requests[].taken_datetime`: `b` is that text, whatever `a` is |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -305,15 +323,21 @@ the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, wh
 writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
 exit code 2.
 
-The `date-with-no-time`, `no-age-no-birth-date`, `age-in-days` and `birth-date-estimated` rules read the request's own
-rows in `<dir>/raw.ndjson`, which the dump writes: the first registration row and the birth rows. A long
+The `date-with-no-time`, `no-age-no-birth-date`, `age-in-days`, `birth-date-estimated`,
+`birth-date-by-age` and `taken-date-by-collected` rules read the request's own rows in
+`<dir>/raw.ndjson`, which the dump writes: the first registration row, the birth rows and the
+taken rows. A long
 date is day, month, year low byte, year high byte, read with JavaScript's date rollover. It has a
 zero time when its four date bytes are not all NUL or space and its two time bytes are both NUL.
 The stored age is the whole years at byte 414 and the whole days at bytes 417 and 418,
 little-endian. Byte 416 is not part of it. A record too short to hold byte 418 holds no stored
-age, and neither does one with years and days both 0. The birth rows give a date when the first
-one's `DOBDATE` starts with `YYYY-MM-DD`, month 1 to 12 and day 1 to 31, as the decoder reads it;
-one function in `compare.py`, `birth_date`, says so for every rule. The date of birth from the
+age, and neither does one with years and days both 0. A birth row gives a day when its `DOBDATE`
+starts with `YYYY-MM-DD`, month 1 to 12 and day 1 to 31, as the decoder reads it; a row that
+gives none is skipped, and two rows on one day are one day. Of the distinct days, sorted by number,
+one is the date the birth rows give; of two or more, the one the collected day less the stored
+days confirms, else the earliest; none when no row gives a day. One function in `compare.py`,
+`birth_date`, says so for every rule. A taken row gives a day when its `TAKENDATE` reads as
+`Core.DateOnlyIso` reads it: a whole number, `-`, two digits, `-`, two digits. The date of birth from the
 age is, as `dob_or_age` in `src/records.rs` works it out: with days above 0, the collected day
 less that many calendar days; with days 0 and years above 0, the collected date less that many
 calendar years. No time of day is used. A request with no readable record never passes any of
@@ -373,15 +397,24 @@ the ones its own request stage gives, in every key and value (`dob_future_dated`
 received dates). Every other finding is the same on both sides and in order. What the tool's
 findings of the date of birth said is not checked.
 
+Under `birth-date-by-age` the lists are checked the same way, against the date the birth rows give,
+and one more finding is allowed. The plugin's list ends with `birth_dates_disagree` exactly when no
+day was confirmed, and holds it nowhere else. That finding equals, in every key and value, the one
+the tool works out again from the rows and the record: class `birth_dates_disagree`, severity
+`warn`, the fixed message, `details.dates` the distinct days as `YYYY-MM-DD` earliest first, and
+`details.age_days` the stored days, or null when they are 0 or the record is too short. It comes
+after a `dates_out_of_order` finding, and each is checked by its own rule.
+
 The worst severity on each side must be the worst of that side's own list. An absent one counts
 as none. In the payload, when one side has no `data_quality` block at all, its `audited_at` is
 allowed too, when the side that has it holds the `now` of `run.json`. Each such request is counted on the line
 `findings that appear or go: N requests` under the fault's `allowed` line. The plugin's last
-finding may also be `dates_out_of_order`, when it equals the one the tool works out from the
-plugin's own request and payload stages. Any other change in the findings fails.
+findings may also be `dates_out_of_order`, when it equals the one the tool works out from the
+plugin's own request and payload stages, and after it `birth_dates_disagree`, when it equals the
+one worked out from the rows and the record. Any other change in the findings fails.
 
 A rule runs only for a field that differs. So a finding or a fix that stops appearing would be the
-same on both sides, and pass. Four checks run on every request to catch that, and each prints its
+same on both sides, and pass. Six checks run on every request to catch that, and each prints its
 count:
 
 - `dates_out_of_order missing: N requests`, in the audit and payload stages when the allowed file
@@ -399,6 +432,18 @@ count:
   when the allowed file names `birth-date-estimated` for them, on each request in that fault's
   gate. A lab request of the plugin's payload, or a ServiceRequest of its FHIR, whose list is not
   the tool's with the mark added last. A request with no lab request has nothing to check.
+- `date of birth from two or more birth dates not held: N requests`, in every stage the allowed
+  file names `birth-date-by-age` for, on each request in that fault's gate. The plugin's value at a
+  date-of-birth path or an age that either side holds is not the one the rule works out, its worst
+  severity is not the worst of its own list, its findings that read the date of birth are not its
+  own, or its list does not end with exactly the `birth_dates_disagree` finding the rows give (or
+  holds one where they give none).
+- `taken date from two or more taken dates not held: N requests`, in the request and payload
+  stages when the allowed file names `taken-date-by-collected` for them, on each request in that
+  fault's gate. The plugin's `TakenDateTime`, where either side holds it, or a lab request's
+  `taken_datetime` is not the taken date the rule works out. In a twin run the request stage also
+  reads the plugin's own `check`: its `taken_at` row's source (`disa`) must be that taken date, or
+  the request's collected date where the row notes a source fallback matched.
 
 Any count above 0 fails the run.
 
