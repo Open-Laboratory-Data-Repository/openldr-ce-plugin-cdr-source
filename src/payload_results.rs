@@ -778,6 +778,32 @@ mod tests {
         assert_eq!(test_method("mm mg"), "DISK");
     }
 
+    #[test]
+    fn a_birth_row_date_reaches_an_isolates_age() {
+        use crate::dict::Dictionaries;
+        use crate::options::parse_decode_options;
+        use crate::request::{decode_request, PageRows};
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/organism-two-antibiotics.json")).unwrap();
+        let input = &f["input"];
+        let opts = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+        let c = PayloadCtx { opts: &opts, cb: &cb, audit: None, now_iso: input["now"].as_str().unwrap() };
+        let key = input["key"].as_str().unwrap();
+        let age = |births: Value| {
+            let mut rows = input["rows"].clone();
+            rows["births"] = births;
+            let payload = to_payload(&decode_request(key, &PageRows::new(&rows), &dict).unwrap(), &c);
+            assert_eq!(payload["isolates"].as_array().map(Vec::len), Some(1));
+            payload["isolates"][0]["patient_age_days"].clone()
+        };
+        // No birth row: the registration's date, 2019-03-04, to received 2019-03-05 is 1 day.
+        assert_eq!(age(json!([])), json!(1));
+        // Born 2019-01-01, received 2019-03-05: 31 days to 02-01, 28 more to 03-01, 4 more to
+        // 03-05. 31 + 28 + 4 = 63.
+        assert_eq!(age(json!([{ "__key": key, "DOBDATE": "2019-01-01T00:00:00.000", "LABNO": key }])), json!(63));
+    }
+
     // ---- age fallback and data quality ----
 
     #[test]
