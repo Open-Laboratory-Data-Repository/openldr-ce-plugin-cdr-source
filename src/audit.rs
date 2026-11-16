@@ -75,6 +75,8 @@ struct Inputs<'a> {
     rejected: bool,
     rejection_reason: Option<String>,
     doc_panels: &'a [&'a str],
+    /// The site's collection information panels. Only the dates rule reads them.
+    info_panels: &'a [&'a str],
     now_ms: i64,
 }
 
@@ -521,18 +523,25 @@ fn time_step(name: &'static str, at: Option<&crate::dates::Civil>) -> Option<Dat
     Some(DateStep { name, value: payload_time(c), ms, timed: true })
 }
 
-/// The later step is before the earlier: to the minute when both have a time, by calendar day
-/// when either has none. Equal is in order.
+/// Two timed steps may be this many minutes out before the pair counts. Decided on 2026-11-16.
+const ALLOWED_MINUTES: i64 = 10;
+
+/// The later step is before the earlier. When both have a time, compared to the minute, and out
+/// of order only when the later is more than `ALLOWED_MINUTES` before the earlier. When either has
+/// none, by calendar day. Equal is in order.
 fn out_of_order(earlier: &DateStep, later: &DateStep) -> bool {
-    let unit = if earlier.timed && later.timed { 60_000 } else { DAY_MS };
-    later.ms.div_euclid(unit) < earlier.ms.div_euclid(unit)
+    if earlier.timed && later.timed {
+        return earlier.ms.div_euclid(60_000) - later.ms.div_euclid(60_000) > ALLOWED_MINUTES;
+    }
+    later.ms.div_euclid(DAY_MS) < earlier.ms.div_euclid(DAY_MS)
 }
 
 /// The dates rule. Not in the toolchain. The steps, in order: the specimen (the collected date,
 /// else the taken date), received in lab, registered, then per order row its analysis time and
 /// its authorisation time. Every pair of steps that are both set is compared, the earlier step
-/// against the later, request pairs first, then each order row's in row order. One finding per
-/// request lists each pair that is out of order.
+/// against the later, request pairs first, then each order row's in row order. An order row on a
+/// form panel (`doc_panels`) or a collection information panel (`info_panels`) gives no pair. One
+/// finding per request lists each pair that is out of order.
 fn dates_out_of_order(input: &Inputs) -> Vec<Anomaly> {
     let specimen =
         text_step("specimen", input.collected_at_raw.as_deref()).or_else(|| text_step("specimen", input.taken_at_raw.as_deref()));
@@ -565,7 +574,8 @@ fn dates_out_of_order(input: &Inputs) -> Vec<Anomaly> {
             compare(earlier, later, None);
         }
     }
-    for row in &input.order_rows {
+    let skipped = |code: &str| input.doc_panels.contains(&code) || input.info_panels.contains(&code);
+    for row in input.order_rows.iter().filter(|r| !skipped(&r.test_code)) {
         let steps: Vec<DateStep> =
             [time_step("analysed", row.analysed.as_ref()), time_step("authorised", row.authorised.as_ref())].into_iter().flatten().collect();
         let code = Some(row.test_code.as_str());
@@ -679,6 +689,7 @@ pub fn audit(req: &Request, prefix: &str, cb: &Codebook, site: &SiteProfile, now
         rejected: rejection.rejected,
         rejection_reason: rejection.reason,
         doc_panels: site.doc_panels,
+        info_panels: site.info_panels,
         now_ms,
     };
     let anomalies = detect(&input, cb);
@@ -849,6 +860,7 @@ mod tests {
             rejected: false,
             rejection_reason: None,
             doc_panels: NO_DOCS,
+            info_panels: NO_DOCS,
             now_ms: NOW,
         }
     }
@@ -1602,14 +1614,166 @@ mod tests {
     }
 
     #[test]
-    fn two_timed_dates_one_minute_apart() {
+    fn two_timed_request_dates_are_allowed_ten_minutes() {
+        // One minute before, or ten, is in order. Eleven is out of order.
         let i = dated(None, None, Some("03/04/2019 10:00"), Some("03/04/2019 09:59"));
-        assert_eq!(pairs(&i), Some(json!([pair("received", "registered", "03/04/2019 10:00", "03/04/2019 09:59")])));
+        assert_eq!(pairs(&i), None);
+        let i = dated(None, None, Some("03/04/2019 10:00"), Some("03/04/2019 09:50"));
+        assert_eq!(pairs(&i), None);
+        let i = dated(None, None, Some("03/04/2019 10:00"), Some("03/04/2019 09:49"));
+        assert_eq!(pairs(&i), Some(json!([pair("received", "registered", "03/04/2019 10:00", "03/04/2019 09:49")])));
         let i = dated(None, None, Some("03/04/2019 10:00"), Some("03/04/2019 10:00"));
         assert_eq!(pairs(&i), None);
-        // Seconds inside one minute do not count: compared to the minute.
-        let i = dated(None, None, Some("03/04/2019 10:00:30"), Some("03/04/2019 10:00"));
+        // Seconds inside one minute do not count: compared to the minute. 10:10:30 is minute 610,
+        // 10:00 is minute 600: ten apart, in order.
+        let i = dated(None, None, Some("03/04/2019 10:10:30"), Some("03/04/2019 10:00"));
         assert_eq!(pairs(&i), None);
+    }
+
+    #[test]
+    fn two_timed_steps_ten_minutes_apart_are_in_order() {
+        let mut i = dated(None, None, None, Some("03/04/2019 08:10"));
+        i.order_rows = vec![row("FXP01", at(3, 4, 8, 0), None)];
+        assert_eq!(pairs(&i), None);
+        // Inside one order row: authorised ten minutes before analysed.
+        let mut i = dated(None, None, None, None);
+        i.order_rows = vec![row("FXP01", at(3, 4, 8, 10), at(3, 4, 8, 0))];
+        assert_eq!(pairs(&i), None);
+    }
+
+    #[test]
+    fn two_timed_steps_eleven_minutes_apart_are_out_of_order() {
+        let mut i = dated(None, None, None, Some("03/04/2019 08:11"));
+        i.order_rows = vec![row("FXP01", at(3, 4, 8, 0), None)];
+        assert_eq!(pairs(&i), Some(json!([row_pair("registered", "analysed", "03/04/2019 08:11", "2019-03-04T08:00:00", "FXP01")])));
+        let mut i = dated(None, None, None, None);
+        i.order_rows = vec![row("FXP01", at(3, 4, 8, 11), at(3, 4, 8, 0))];
+        assert_eq!(pairs(&i), Some(json!([row_pair("analysed", "authorised", "2019-03-04T08:11:00", "2019-03-04T08:00:00", "FXP01")])));
+    }
+
+    #[test]
+    fn a_step_with_no_time_is_still_compared_by_day() {
+        // Received the day after a timed analysis: a pair, though midnight is one minute after it.
+        let mut i = dated(None, None, Some("03/05/2019"), None);
+        i.order_rows = vec![row("FXP01", at(3, 4, 23, 59), None)];
+        assert_eq!(pairs(&i), Some(json!([row_pair("received", "analysed", "03/05/2019", "2019-03-04T23:59:00", "FXP01")])));
+        // The same day: no pair, however early the analysis.
+        let mut i = dated(None, None, Some("03/04/2019"), None);
+        i.order_rows = vec![row("FXP01", at(3, 4, 0, 1), None)];
+        assert_eq!(pairs(&i), None);
+    }
+
+    #[test]
+    fn an_order_row_on_a_form_panel_gives_no_pair() {
+        let mut i = dated(None, None, None, Some("03/05/2019 08:00"));
+        i.doc_panels = &["DOC"];
+        // Analysed two days before registration, and authorised before analysed.
+        i.order_rows = vec![row("DOC", at(3, 3, 8, 0), at(3, 3, 7, 0))];
+        assert_eq!(pairs(&i), None);
+        // The code is matched as the audit matches its form panels: exactly.
+        i.order_rows = vec![row("doc", at(3, 3, 8, 0), None)];
+        assert_eq!(pairs(&i), Some(json!([row_pair("registered", "analysed", "03/05/2019 08:00", "2019-03-03T08:00:00", "doc")])));
+    }
+
+    #[test]
+    fn an_order_row_on_a_collection_information_panel_gives_no_pair() {
+        let mut i = dated(None, None, None, Some("03/05/2019 08:00"));
+        i.info_panels = &["INF"];
+        i.order_rows = vec![row("INF", at(3, 3, 8, 0), at(3, 3, 7, 0))];
+        assert_eq!(pairs(&i), None);
+        // A collection information panel is still an ordered panel to every other rule.
+        let mut i = clean();
+        i.info_panels = &["PNO"];
+        assert!(run(&i).is_empty(), "{:#?}", run(&i));
+        i.ordered_panels.push("PBL".into());
+        assert_eq!(classes(&run(&i)), vec!["orphan_ordered_panel"]);
+    }
+
+    #[test]
+    fn a_skipped_panel_does_not_hide_another_rows_pair() {
+        let mut i = dated(None, None, Some("03/05/2019 09:20"), Some("03/05/2019 08:15"));
+        i.doc_panels = &["DOC"];
+        i.info_panels = &["INF"];
+        i.order_rows = vec![row("DOC", at(3, 3, 8, 0), None), row("FXP01", at(3, 3, 8, 0), None), row("INF", at(3, 3, 8, 0), None)];
+        assert_eq!(
+            pairs(&i),
+            Some(json!([
+                // The request's own pair does not change.
+                pair("received", "registered", "03/05/2019 09:20", "03/05/2019 08:15"),
+                row_pair("received", "analysed", "03/05/2019 09:20", "2019-03-03T08:00:00", "FXP01"),
+                row_pair("registered", "analysed", "03/05/2019 08:15", "2019-03-03T08:00:00", "FXP01"),
+            ]))
+        );
+    }
+
+    /// The fixture `reviewed-run-header`, decoded, with its specimen set to `FXSBL`, a code its
+    /// dictionary describes, so that no error holds it. Its first order row, FXP01, has analysis
+    /// 2019-03-06T10:05:00 and authorisation 2019-03-06T14:30:00 in its test record's header.
+    /// Neither of its panels, FXP01 and FXPVL, is a form or collection information panel.
+    fn header_fixture() -> Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("reviewed-run-header.json");
+        serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap()["input"].clone()
+    }
+
+    /// The two pairs a registration at 03/07/2019 08:00 gives against FXP01's header times.
+    fn header_pairs() -> Value {
+        json!([
+            row_pair("registered", "analysed", "03/07/2019 08:00", "2019-03-06T10:05:00", "FXP01"),
+            row_pair("registered", "authorised", "03/07/2019 08:00", "2019-03-06T14:30:00", "FXP01"),
+        ])
+    }
+
+    #[test]
+    fn an_order_row_pair_goes_from_the_header_bytes_through_the_audit() {
+        use crate::dict::Dictionaries;
+        use crate::options::parse_decode_options;
+        use crate::request::{decode_request, PageRows};
+        let input = header_fixture();
+        let opts = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+        let mut req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        req.specimen = Some("FXSBL".into());
+        req.registered = Some("03/07/2019 08:00".into());
+        let report = audit(&req, &opts.prefix, &cb, opts.site, NOW);
+        assert_eq!(classes(&report.anomalies), vec!["dates_out_of_order"], "{:#?}", report.anomalies);
+        let a = &report.anomalies[0];
+        assert_eq!(a.severity, Severity::Warn);
+        assert_eq!(a.message, "2 pair(s) of dates are out of order.");
+        assert_eq!(a.details["pairs"], header_pairs());
+        assert_eq!(report.max_severity, Some(Severity::Warn));
+    }
+
+    #[test]
+    fn an_order_row_pair_from_the_header_bytes_reaches_the_decode_and_does_not_hold() {
+        // The same request through `source_decode`, with the registration record's bytes set:
+        // the specimen code at 148 to 152, the registered date at 126 (day, month, year low
+        // byte, year high byte) and its time at 132 (minute, then hour).
+        let mut input = header_fixture();
+        let field = &mut input["rows"]["registration"][0]["REGDAT4_STATUS"];
+        let mut bytes = crate::text::base64_decode(field.as_str().unwrap());
+        for (offset, piece) in [(148, &b"FXSBL"[..]), (126, &[7u8, 3, 0xe3, 0x07][..]), (132, &[0, 8][..])] {
+            bytes[offset..offset + piece.len()].copy_from_slice(piece);
+        }
+        *field = json!(b64(&bytes));
+        let call = json!({
+            "options": input["options"], "now": input["now"], "dictionaries": input["dictionaries"],
+            "keys": [input["key"]], "rows": input["rows"], "twins": { "requests": [], "results": [] },
+        });
+        let out = crate::decode::source_decode(&call).unwrap();
+        let g = &out["groups"][0];
+        assert_eq!(g["held"], json!(false), "{g}");
+        assert!(g.get("error").is_none(), "{g}");
+        assert!(g["resources"].as_array().is_some_and(|r| !r.is_empty()), "{g}");
+        assert_eq!(
+            g["findings"],
+            json!([{
+                "class": "dates_out_of_order",
+                "severity": "warn",
+                "message": "2 pair(s) of dates are out of order.",
+                "details": { "pairs": header_pairs() },
+            }])
+        );
     }
 
     #[test]

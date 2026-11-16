@@ -78,13 +78,18 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
  * payload stage and request stage values for that request, `births` the number of birth rows (or
  * the rows themselves) and
  * `reg` the registration record, a Buffer, or undefined for no registration row. `req` and `pay`,
- * when given, are the request and payload stages of both sides, under the compared stage.
+ * when given, are the request and payload stages of both sides, under the compared stage. `also`,
+ * when given, is { stage: { ts, rs } }, one more stage per side, under the compared stage.
  */
 function runOf(requests, { stage = 'payload' } = {}) {
   const d = temp();
   const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
+  // `also`, when given, is { stage: { ts, rs } }: another stage that differs between the sides.
+  const others = (r, side) => Object.fromEntries(Object.entries(r.also ?? {}).map(([name, sides]) => [name, sides[side]]));
   const lines = (side) =>
-    requests.map((r) => JSON.stringify({ key: r.key, stages: { ...base, ...(r.req ? { request: r.req } : {}), ...(r.pay ? { payload: r.pay } : {}), [stage]: r[side] } }) + '\n').join('');
+    requests
+      .map((r) => JSON.stringify({ key: r.key, stages: { ...base, ...(r.req ? { request: r.req } : {}), ...(r.pay ? { payload: r.pay } : {}), ...others(r, side), [stage]: r[side] } }) + '\n')
+      .join('');
   writeFileSync(join(d, 'ts.ndjson'), lines('ts'));
   writeFileSync(join(d, 'rs.ndjson'), lines('rs'));
   writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
@@ -1036,8 +1041,20 @@ const OUT_PAIRS = [
   pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-03T10:05:00', 'FXP01'),
 ];
 const auditOf = (list, worst) => ({ anomalies: list, max_severity: worst });
+/** The payload's data quality block for an audit stage: none when its list is empty. */
+const blockOf = (audit) => (audit.anomalies.length ? { data_quality: { max_severity: audit.max_severity, audited_at: NOW, anomalies: audit.anomalies } } : {});
+/** The audit stage a payload's data quality block gives. */
+const auditFrom = (payload) => auditOf(payload.data_quality?.anomalies ?? [], payload.data_quality?.max_severity ?? null);
+/**
+ * Both finding stages hold the same findings, as the plugin writes them: the compared one is `ts`
+ * and `rs`, and the other is worked out from it. The compare checks a missing finding on both.
+ */
+const bothFindingStages = (stage, ts, rs, pay) =>
+  stage === 'audit'
+    ? { payload: { ts: { ...pay, ...blockOf(ts) }, rs: { ...pay, ...blockOf(rs) } } }
+    : { audit: { ts: auditFrom(ts), rs: auditFrom(rs) } };
 const datesRun = (ts, rs, { stage = 'audit', req = OUT_REQ, pay = OUT_PAY } = {}) =>
-  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, req, pay }], { stage }), ownAllowed);
+  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, req, pay, also: bothFindingStages(stage, ts, rs, pay) }], { stage }), ownAllowed);
 
 test('dates-out-of-order: the finding the plugin\'s own dates give may appear, with the worst severity', () => {
   const ok = datesRun(auditOf([], null), auditOf([datesFinding(OUT_PAIRS)], 'warn'));
@@ -1107,7 +1124,8 @@ test('dates-out-of-order: the payload\'s data quality block may come with the fi
 
 test('dates-out-of-order: the finding may appear where a date-of-birth finding goes, and must still be its own', () => {
   const gone = afterSpecimen('03/04/2019', '03/04/2019 07:05');
-  const run = (ts, rs, stage = 'audit') => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg: NO_AGE, req: OUT_REQ, pay: OUT_PAY }], { stage }), ownAllowed);
+  const run = (ts, rs, stage = 'audit') =>
+    compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg: NO_AGE, req: OUT_REQ, pay: OUT_PAY, also: bothFindingStages(stage, ts, rs, OUT_PAY) }], { stage }), ownAllowed);
   const ok = run(auditOf([OTHER_INFO, gone], 'error'), auditOf([OTHER_INFO, datesFinding(OUT_PAIRS)], 'warn'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.equal(run(auditOf([OTHER_INFO, gone], 'error'), auditOf([OTHER_INFO, datesFinding(OUT_PAIRS.slice(1))], 'warn')).status, 1, 'a pair missing');
@@ -1118,4 +1136,119 @@ test('dates-out-of-order: the finding may appear where a date-of-birth finding g
   assert.equal(pay.status, 0, pay.stdout + pay.stderr);
   const wrong = OUT_PAIRS.map((p, i) => (i === 0 ? { ...p, earlier_value: '03/05/2019 09:21' } : p));
   assert.equal(run(block([OTHER_INFO, gone], 'error'), block([OTHER_INFO, datesFinding(wrong)], 'warn'), 'payload').status, 1, 'a wrong value');
+});
+
+// ---- dates-out-of-order: ten minutes allowed, five panels skipped ----
+
+/** Registered at 08:15 on 03/05/2019, nothing else on the request. */
+const REG_ONLY = datesReq(null, null, null, '03/05/2019 08:15');
+/** The five panel codes the dates rule gives no pair (`doc_panels` and `info_panels` in `src/site.rs`). */
+const SKIPPED = ['ARTID', 'EIDID', 'VLID', 'TBCOL', 'COL'];
+
+test('dates-out-of-order: two timed steps more than 10 minutes apart give a pair, 10 or fewer give none', () => {
+  // Analysed 11 minutes before registration: the one pair.
+  const eleven = rows(['FXP01', '2019-03-05T08:04:00', null]);
+  const elevenPairs = [pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-05T08:04:00', 'FXP01')];
+  const ok = datesRun(auditOf([], null), auditOf([datesFinding(elevenPairs)], 'warn'), { req: REG_ONLY, pay: eleven });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // The same finding missing its pair 11 minutes apart: the finding of the remaining pairs fails.
+  const elevenAndDay = rows(['FXP01', '2019-03-05T08:04:00', null], ['FXP02', '2019-03-04T08:15:00', null]);
+  const both = [...elevenPairs, pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-04T08:15:00', 'FXP02')];
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(both)], 'warn'), { req: REG_ONLY, pay: elevenAndDay }).status, 0);
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(both.slice(1))], 'warn'), { req: REG_ONLY, pay: elevenAndDay }).status, 1, 'the 11-minute pair missing');
+  // Analysed 5 or 10 minutes before registration: in order, so a finding that holds the pair fails.
+  for (const at of ['2019-03-05T08:10:00', '2019-03-05T08:05:00']) {
+    const pay = rows(['FXP01', at, null]);
+    const r = datesRun(auditOf([], null), auditOf([datesFinding([pairOf('registered', 'analysed', '03/05/2019 08:15', at, 'FXP01')])], 'warn'), { req: REG_ONLY, pay });
+    assert.equal(r.status, 1, at + r.stdout);
+    // And no finding there passes.
+    const none = datesRun(auditOf([], null), auditOf([], null), { req: REG_ONLY, pay });
+    assert.equal(none.status, 0, at + none.stdout + none.stderr);
+  }
+  // A step with no time is still compared by day: received 03/05/2019 against an analysis at
+  // 23:59 the day before is a pair, though 00:00 is only one minute after it.
+  const byDay = datesReq(null, null, '03/05/2019', null);
+  const lateNight = rows(['FXP01', '2019-03-04T23:59:00', null]);
+  const dayPair = [pairOf('received', 'analysed', '03/05/2019', '2019-03-04T23:59:00', 'FXP01')];
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(dayPair)], 'warn'), { req: byDay, pay: lateNight }).status, 0);
+  assert.equal(datesRun(auditOf([], null), auditOf([], null), { req: byDay, pay: lateNight }).status, 1, 'the by-day pair missing');
+});
+
+test('dates-out-of-order: an order row on a form or collection information panel gives no pair', () => {
+  for (const code of SKIPPED) {
+    // Analysed two days before registration, and authorised before analysed.
+    const pay = rows([code, '2019-03-03T08:15:00', '2019-03-03T07:00:00']);
+    const held = [
+      pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-03T08:15:00', code),
+      pairOf('registered', 'authorised', '03/05/2019 08:15', '2019-03-03T07:00:00', code),
+      pairOf('analysed', 'authorised', '2019-03-03T08:15:00', '2019-03-03T07:00:00', code),
+    ];
+    const r = datesRun(auditOf([], null), auditOf([datesFinding(held)], 'warn'), { req: REG_ONLY, pay });
+    assert.equal(r.status, 1, code + r.stdout);
+    // Its only pairs are on that panel: no finding is expected, and none passes.
+    const none = datesRun(auditOf([], null), auditOf([], null), { req: REG_ONLY, pay });
+    assert.equal(none.status, 0, code + none.stdout + none.stderr);
+    assert.match(none.stdout, /dates_out_of_order missing: 0 requests/);
+  }
+  // The code is matched exactly, as the plugin matches it.
+  const lower = rows(['col', '2019-03-03T08:15:00', null]);
+  const lowerPair = [pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-03T08:15:00', 'col')];
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(lowerPair)], 'warn'), { req: REG_ONLY, pay: lower }).status, 0);
+});
+
+test('dates-out-of-order: a skipped panel does not hide another row\'s pair', () => {
+  const pay = rows(['TBCOL', '2019-03-03T08:15:00', null], ['FXP01', '2019-03-03T08:15:00', null], ['VLID', '2019-03-03T08:15:00', null]);
+  const real = [pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-03T08:15:00', 'FXP01')];
+  const ok = datesRun(auditOf([], null), auditOf([datesFinding(real)], 'warn'), { req: REG_ONLY, pay });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // With a skipped row's pair added, or with the real row's pair taken out, it fails.
+  const extra = [pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-03T08:15:00', 'TBCOL'), ...real];
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(extra)], 'warn'), { req: REG_ONLY, pay }).status, 1);
+  assert.equal(datesRun(auditOf([], null), auditOf([], null), { req: REG_ONLY, pay }).status, 1);
+});
+
+// ---- I1: a finding or a fix that stops appearing fails the run ----
+
+test('I1: a request whose own dates are out of order and that has no finding fails the run', () => {
+  // The review's `miss` folder: received 03/05/2019 09:20, registered 08:15, one row analysed
+  // 2019-03-03, and no finding on either side.
+  const r = datesRun(auditOf([], null), auditOf([], null));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /== stage audit ==[\s\S]*dates_out_of_order missing: 1 requests/);
+  assert.match(r.stdout, /== stage payload ==[\s\S]*dates_out_of_order missing: 1 requests/);
+  assert.match(r.stdout, /result: FAIL/);
+  // Missing from the payload's block only.
+  const payOnly = compareWith(
+    runWithDict([{ key: 'ZZFIX00001', ts: auditOf([], null), rs: auditOf([datesFinding(OUT_PAIRS)], 'warn'), req: OUT_REQ, pay: OUT_PAY }], { stage: 'audit' }),
+    ownAllowed,
+  );
+  assert.equal(payOnly.status, 1, payOnly.stdout);
+  assert.match(payOnly.stdout, /== stage payload ==[\s\S]*dates_out_of_order missing: 1 requests/);
+  // Dates in order and no finding still passes.
+  const inOrder = datesReq('03/04/2019 07:00', '03/04/2019 07:05', '03/05/2019 09:20', '03/05/2019 09:30');
+  const ok = datesRun(auditOf([], null), auditOf([], null), { req: inOrder, pay: rows(['FXP01', '2019-03-06T10:05:00', null]) });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /dates_out_of_order missing: 0 requests/);
+});
+
+test('I1: a zero-time date the plugin no longer writes as a date fails the run', () => {
+  // The review's `drop` folder: a collected date of 4 March 2019 with a zero time, and a null
+  // CollectedDateTime on both sides.
+  const nulls = { TakenDateTime: null, CollectedDateTime: null, ReceivedInLabDateTime: null, RegisteredDateTime: null, DobAge: null };
+  const r = one(nulls, nulls, regRecord([[159, MARCH_4]]), 'request');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /zero-time date missing: 1 requests/);
+  for (const [field, dateAt] of LONG_DATES) {
+    const reg = regRecord([[dateAt, MARCH_4]]);
+    // The date with its 00:00 on both sides, as the plugin wrote it before the fix, fails.
+    const midnight = { ...nulls, [field]: '03/04/2019 00:00' };
+    assert.equal(one(midnight, midnight, reg, 'request').status, 1, field);
+    // The date only, against the tool's null, passes.
+    const ok = one(nulls, { ...nulls, [field]: '03/04/2019' }, reg, 'request');
+    assert.equal(ok.status, 0, field + ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /zero-time date missing: 0 requests/);
+  }
+  // A timed date is not checked: its value is the tool's own.
+  const timed = { ...nulls, CollectedDateTime: '03/04/2019 07:05' };
+  assert.equal(one(timed, timed, regRecord([[159, MARCH_4], [163, TIMED]]), 'request').status, 0);
 });

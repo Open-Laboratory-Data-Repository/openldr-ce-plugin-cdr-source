@@ -295,6 +295,7 @@ all its differing fields are listed under `fields different`.
 | `context-9-to-13` | The result's parameter has a record in `<dir>/dict.json` whose byte 121 is 9 to 13 or 160 |
 | `date-with-no-time` | The record holds a long date with a zero time. A date field: the first record field of the path's chain (table below, in order) that holds a date has a zero time, `b` is that date with no time in the stage's own text, and `a` is null or absent, or another text where the field replaces a fallback. A chain whose first date has a time allows nothing. A date of birth: `a` is null or absent, the collected date has a zero time, no birth row holds a date, the age is not all 0, and `b` is the whole text of the collected date minus the age, as that path writes a date. An age: `b` is the age the plugin's own date of birth and reference date give (below), and on the same request a date of birth gained as above or a date field that moved as above. `patient_data{#len}`: `a` 0, `b` absent, and a date of birth gained. A finding: see below |
 | `no-age-no-birth-date` | No birth row holds a date and the record holds 0 at bytes 414, 416 and 418. A date of birth (`.DobAge`, `date_of_birth`, `dob_or_age_raw`, `birthDate`): `a` is the same calendar date as the tool's own collected date in that stage, and `b` is null or absent. An age: `b` null or absent, and the date of birth on the same request passed. `patient_data{#len}`: `a` absent, `b` 0, and the date of birth passed. A finding: see below |
+| `dates-out-of-order` | The plugin's finding list ends with one `dates_out_of_order` finding and the tool's has none. That finding equals, in every key and value, the one the tool works out again from the plugin's own request stage (the four request dates) and payload stage (each `lab_requests[]` row's `analysis_at`, `authorised_at` and panel code). Two timed steps are out of order only when more than 10 minutes apart. A row on panel ARTID, EIDID, VLID, TBCOL or COL gives no pair. The worst severity is the worst of each side's own list. In the payload the `data_quality` block may come with the finding, its `audited_at` the `now` of `run.json` |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -363,8 +364,23 @@ taken out, and the two sides hold a different list of those. Then, per class of 
 The worst severity on each side must be the worst of that side's own list. An absent one counts
 as none. In the payload, when one side has no `data_quality` block at all, its `audited_at` is
 allowed too, when the side that has it holds the `now` of `run.json`. Each such request is counted on the line
-`findings that appear or go: N requests` under the fault's `allowed` line. Any other change in the
-findings fails.
+`findings that appear or go: N requests` under the fault's `allowed` line. The plugin's last
+finding may also be `dates_out_of_order`, when it equals the one the tool works out from the
+plugin's own request and payload stages. Any other change in the findings fails.
+
+A rule runs only for a field that differs. So a finding or a fix that stops appearing would be the
+same on both sides, and pass. Two checks run on every request to catch that, and each prints its
+count:
+
+- `dates_out_of_order missing: N requests`, in the audit and payload stages when the allowed file
+  names `dates-out-of-order`. The plugin's own dates give the finding, and the plugin's list holds
+  none.
+- `zero-time date missing: N requests`, in the request stage when the allowed file names
+  `date-with-no-time`. `CollectedDateTime`, `ReceivedInLabDateTime` or `RegisteredDateTime` has a
+  zero time in the record, and the plugin's value is not that date as `MM/DD/YYYY`. A field that
+  neither side holds is not checked.
+
+Either count above 0 fails the run.
 
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an

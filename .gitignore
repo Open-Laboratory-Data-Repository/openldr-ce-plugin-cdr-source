@@ -3,3 +3,4 @@ dist/
 node_modules/
 .superpowers/
 tools/real-data-check/data/
+__pycache__/

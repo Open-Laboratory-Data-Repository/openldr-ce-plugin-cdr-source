@@ -961,6 +961,12 @@ def no_age_no_birth_date(f):
 # values, and the other rules already vouch for those values against the tool's.
 
 DATES_CLASS = 'dates_out_of_order'
+# Two timed steps may be this many minutes out before the pair counts (`ALLOWED_MINUTES` in
+# `src/audit.rs`).
+ALLOWED_MINUTES = 10
+# The panel codes whose order rows give the rule no pair, matched exactly: the site's form panels
+# (`doc_panels`) and its collection information panels (`info_panels`) in `src/site.rs`.
+SKIPPED_PANELS = {'ARTID', 'EIDID', 'VLID', 'TBCOL', 'COL'}
 REQUEST_DATES = [('specimen', ('CollectedDateTime', 'TakenDateTime')), ('received', ('ReceivedInLabDateTime',)), ('registered', ('RegisteredDateTime',))]
 ROW_TIMES = [('analysed', 'analysis_at'), ('authorised', 'authorised_at')]
 
@@ -974,14 +980,17 @@ def date_step(name, raw):
 
 
 def dates_out_of_order_pair(earlier, later):
-    """The later step is before the earlier: to the minute when both have a time, else by day."""
-    unit = 60_000 if earlier[3] and later[3] else DAY_MS
-    return later[2] // unit < earlier[2] // unit
+    """The later step is before the earlier. When both have a time, compared to the minute, and
+    only when the later is more than ALLOWED_MINUTES before the earlier. Else by day."""
+    if earlier[3] and later[3]:
+        return earlier[2] // 60_000 - later[2] // 60_000 > ALLOWED_MINUTES
+    return later[2] // DAY_MS < earlier[2] // DAY_MS
 
 
 def own_dates_finding(f):
     """The `dates_out_of_order` finding the plugin's own dates give, as {path: value} in the shape
-    `findings` gives, or None when they give none or are not there to work it out."""
+    `findings` gives, or None when they give none or are not there to work it out. An order row
+    whose panel code is in SKIPPED_PANELS gives no pair."""
     req, pay = f.request, f.payload
     if not isinstance(req, dict) or not isinstance(pay, dict) or not isinstance(pay.get('lab_requests'), list):
         return None
@@ -995,6 +1004,8 @@ def own_dates_finding(f):
         code = lr.get('panel_code', {}).get('concept_code') if isinstance(lr, dict) and isinstance(lr.get('panel_code'), dict) else None
         if not isinstance(code, str):
             return None
+        if code in SKIPPED_PANELS:
+            continue
         times = []
         for name, key in ROW_TIMES:
             v = lr.get(key)
@@ -1335,6 +1346,32 @@ def print_verdicts(pairs, differing_names, failures, fixed):
     return not one_sided and not newly_failed
 
 
+# The request stage's three long dates and the record field each is read from.
+ZERO_TIME_FIELDS = [('.CollectedDateTime', 'collected'), ('.ReceivedInLabDateTime', 'received'), ('.RegisteredDateTime', 'registered')]
+
+
+def dates_finding_missing(field, plugin):
+    """The plugin's own dates give a `dates_out_of_order` finding (`own_dates_finding`), and the
+    plugin's list at FINDING_LISTS of the field's stage holds no item of that class. A rule runs
+    only for a field that differs, so a finding missing on both sides would pass without this."""
+    if own_dates_finding(field) is None:
+        return False
+    return not any(x.get('.class') == DATES_CLASS for x in findings(plugin, FINDING_LISTS[field.stage]))
+
+
+def zero_time_date_missing(plugin, tool, facts, tz):
+    """A request-stage date whose record field has a zero time, and whose plugin value is not that
+    date with no time (`stage_text`). Checked where either side has the field. A rule runs only for
+    a field that differs, so a date dropped on both sides would pass without this."""
+    for path, name in ZERO_TIME_FIELDS:
+        date = facts.zero_time.get(name)
+        if date is None or (path not in plugin and path not in tool):
+            continue
+        if not same(plugin.get(path, MISSING), stage_text('request', path, date, tz)):
+            return True
+    return False
+
+
 def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False, regs=None, run=None):
     """Prints one stage's block. Returns True when the stage is clean.
 
@@ -1365,6 +1402,10 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     differing_names = collections.Counter()
     fixed = collections.Counter()
     failures = ToolFailures()
+    # A finding or a fix that stops appearing is the same on both sides, so no rule sees it.
+    check_dates = stage in FINDING_LISTS and any(e['fault'] == 'dates-out-of-order' for e in here)
+    check_zero_time = stage == 'request' and any(e['fault'] == 'date-with-no-time' for e in here)
+    dates_missing = zero_time_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -1384,6 +1425,15 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         a = flatten(stages_of(line)[stage], '', {})
         b = flatten(stages_of(other)[rs_stage], '', {})
         differing = [p for p in set(a) | set(b) if not (p in a and p in b and same(a[p], b[p]))]
+        missing = False
+        if check_dates:
+            probe = Field(stage, FINDING_LISTS[stage], a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'))
+            if dates_finding_missing(probe, b):
+                dates_missing += 1
+                missing = True
+        if check_zero_time and zero_time_date_missing(b, a, regs.get(key, NO_FACTS), (run or {}).get('tz')):
+            zero_time_missing += 1
+            missing = True
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -1407,7 +1457,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                     break
         rest = [p for p in differing if p not in fault_of]
         is_known = stage == KNOWN_STAGE and rest == [KNOWN_PATH] and births.get(key, 0) >= 2
-        if differing and (not rest or is_known):
+        if differing and (not rest or is_known) and not missing:
             if is_known:
                 known += 1
                 known_fields += 1
@@ -1426,7 +1476,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 kinds[g][(kind(a[path]) if path in a else 'missing') + ' vs ' + (kind(b[path]) if path in b else 'missing')] += 1
             else:
                 identical_fields[g] += 1
-        if not differing:
+        if not differing and not missing:
             identical += 1
 
     missing_in_ts += sum(1 for k, line in rs.items() if k not in ts and rs_stage in stages_of(line))
@@ -1449,6 +1499,10 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'allowed {fault}: requests {fault_requests[fault]}, fields {fault_fields[fault]}')
         if fault in FINDING_FAULTS:
             print(f'  findings that appear or go: {finding_requests[fault]} requests')
+    if check_dates:
+        print(f'dates_out_of_order missing: {dates_missing} requests')
+    if check_zero_time:
+        print(f'zero-time date missing: {zero_time_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -1461,6 +1515,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not missing_in_rust
         and not not_in_rust_line
         and not missing_in_ts
+        and not dates_missing
+        and not zero_time_missing
     )
 
 

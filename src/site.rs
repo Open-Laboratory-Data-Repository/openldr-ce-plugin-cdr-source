@@ -22,6 +22,11 @@ pub enum HeaderDate {
 pub struct SiteProfile {
     pub name: &'static str,
     pub doc_panels: &'static [&'static str],
+    /// Collection information panels. These panels hold information typed in, not a laboratory
+    /// step, and the document can be written before the laboratory registers the sample. Only the
+    /// dates rule reads this list: an order row on one of these panels gives it no pair. The panels
+    /// still leave as lab results.
+    pub info_panels: &'static [&'static str],
     pub doc_params: &'static [&'static str],
     /// Panel code to questionnaire form code, in the settings file's order.
     pub forms: &'static [(&'static str, &'static str)],
@@ -46,6 +51,7 @@ pub struct SiteProfile {
 pub const BLANK: SiteProfile = SiteProfile {
     name: "blank",
     doc_panels: &[],
+    info_panels: &[],
     doc_params: &[],
     forms: &[],
     reviewer_initials: None,
@@ -85,6 +91,9 @@ static TANZANIA: SiteProfile = SiteProfile {
     name: "tanzania",
     // Non-test panels: these results are documentation, not lab results.
     doc_panels: &["ARTID", "EIDID", "VLID"],
+    // Decided on 2026-11-16: TB Collection Info and Specimen Collection hold information typed
+    // in, so the dates rule gives them no pair.
+    info_panels: &["TBCOL", "COL"],
     doc_params: &[],
     forms: &[("ARTID", "hiv_art_documentation"), ("EIDID", "eid_documentation"), ("VLID", "hiv_vl_documentation")],
     // TESTDATA_STATUS blob header, bytes 0 to 79; `end` is exclusive. Measured 2026-08-02 on 176,287
@@ -156,6 +165,11 @@ mod tests {
     #[test]
     fn doc_panels() {
         assert_eq!(tz().doc_panels, &["ARTID", "EIDID", "VLID"]);
+    }
+    #[test]
+    fn info_panels() {
+        assert_eq!(tz().info_panels, &["TBCOL", "COL"]);
+        assert!(BLANK.info_panels.is_empty());
     }
     #[test]
     fn doc_params() {
