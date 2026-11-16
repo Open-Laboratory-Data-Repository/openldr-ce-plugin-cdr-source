@@ -668,23 +668,26 @@
      "OBRSetID": 1,
      "OBXSetID": 1,
      "OBXSubID": 1,
-     "LIMSPanelCode": "FXP01",
-     "LIMSPanelDesc": "Fake panel one",
+     "LOINCCode": null,
+     "HL7ResultTypeCode": "V",
+     "SIValue": 12.5,
+     "SIUnits": "zzunits",
+     "SILoRange": 0,
+     "SIHiRange": 1,
+     "HL7AbnormalFlagCodes": "H",
+     "DateTimeValue": null,
+     "CodedValue": null,
+     "ResultSemiquantitive": null,
+     "Note": null,
      "LIMSObservationCode": "FXN01",
      "LIMSObservationDesc": "Made up count",
      "LIMSRptResult": "12.5",
-     "LIMSCodedValue": null,
-     "HL7ResultTypeCode": "NM",
-     "HL7AbnormalFlagCodes": "H",
-     "LIMSRptRange": "0 - 1 made up",
-     "SIValue": 12.5,
-     "SIUnits": "zzunits",
-     "LIMSRptFlag": "H",
      "LIMSRptUnits": "zzunits",
-     "SILoRange": 0,
-     "SIHiRange": 1,
-     "CodedValue": null,
-     "ResultSemiquantitive": null,
+     "LIMSRptFlag": "H",
+     "LIMSRptRange": "0 - 1 made up",
+     "LIMSCodedValue": null,
+     "WorkUnits": null,
+     "CostUnits": null,
      "__key": "TZDISAZZFIX00047"
     },
     {
@@ -692,23 +695,26 @@
      "OBRSetID": 1,
      "OBXSetID": 2,
      "OBXSubID": 1,
-     "LIMSPanelCode": "FXP01",
-     "LIMSPanelDesc": "Fake panel one",
+     "LOINCCode": null,
+     "HL7ResultTypeCode": "C",
+     "SIValue": null,
+     "SIUnits": null,
+     "SILoRange": 0,
+     "SIHiRange": 0,
+     "HL7AbnormalFlagCodes": null,
+     "DateTimeValue": null,
+     "CodedValue": "FXECO",
+     "ResultSemiquantitive": -1,
+     "Note": null,
      "LIMSObservationCode": "FXC01",
      "LIMSObservationDesc": "Made up coded",
      "LIMSRptResult": "Made up rod bacterium",
-     "LIMSCodedValue": "FXECO",
-     "HL7ResultTypeCode": "CE",
-     "HL7AbnormalFlagCodes": null,
-     "LIMSRptRange": null,
-     "SIValue": null,
-     "SIUnits": null,
-     "LIMSRptFlag": null,
      "LIMSRptUnits": null,
-     "SILoRange": 0,
-     "SIHiRange": 0,
-     "CodedValue": "FXECO",
-     "ResultSemiquantitive": -1,
+     "LIMSRptFlag": null,
+     "LIMSRptRange": null,
+     "LIMSCodedValue": "FXECO",
+     "WorkUnits": null,
+     "CostUnits": null,
      "__key": "TZDISAZZFIX00047"
     },
     {
@@ -716,23 +722,26 @@
      "OBRSetID": 1,
      "OBXSetID": 3,
      "OBXSubID": 1,
-     "LIMSPanelCode": "FXP01",
-     "LIMSPanelDesc": "Fake panel one",
+     "LOINCCode": null,
+     "HL7ResultTypeCode": "R",
+     "SIValue": null,
+     "SIUnits": null,
+     "SILoRange": 0,
+     "SIHiRange": 0,
+     "HL7AbnormalFlagCodes": null,
+     "DateTimeValue": null,
+     "CodedValue": null,
+     "ResultSemiquantitive": null,
+     "Note": null,
      "LIMSObservationCode": "FXT01",
      "LIMSObservationDesc": "Made up text",
      "LIMSRptResult": "ab'cd",
-     "LIMSCodedValue": null,
-     "HL7ResultTypeCode": "TX",
-     "HL7AbnormalFlagCodes": null,
-     "LIMSRptRange": null,
-     "SIValue": null,
-     "SIUnits": null,
-     "LIMSRptFlag": null,
      "LIMSRptUnits": null,
-     "SILoRange": 0,
-     "SIHiRange": 0,
-     "CodedValue": null,
-     "ResultSemiquantitive": null,
+     "LIMSRptFlag": null,
+     "LIMSRptRange": null,
+     "LIMSCodedValue": null,
+     "WorkUnits": null,
+     "CostUnits": null,
      "__key": "TZDISAZZFIX00047"
     }
    ]
@@ -747,7 +756,7 @@
    "ward": "Fake ward two direct",
    "observations": [
     {
-     "panelCode": "FXP01",
+     "panelCode": "",
      "obrSetId": 1,
      "obxSetId": 1,
      "obxSubId": 1,
@@ -755,14 +764,14 @@
      "paramDesc": "Made up count",
      "rptResult": "12.5",
      "codedValue": null,
-     "resultType": "NM",
+     "resultType": "V",
      "abnormalFlag": "H",
      "rptRange": "0 - 1 made up",
      "siValue": 12.5,
      "siUnits": "zzunits"
     },
     {
-     "panelCode": "FXP01",
+     "panelCode": "",
      "obrSetId": 1,
      "obxSetId": 2,
      "obxSubId": 1,
@@ -770,14 +779,14 @@
      "paramDesc": "Made up coded",
      "rptResult": "Made up rod bacterium",
      "codedValue": "FXECO",
-     "resultType": "CE",
+     "resultType": "C",
      "abnormalFlag": null,
      "rptRange": null,
      "siValue": null,
      "siUnits": null
     },
     {
-     "panelCode": "FXP01",
+     "panelCode": "",
      "obrSetId": 1,
      "obxSetId": 3,
      "obxSubId": 1,
@@ -785,7 +794,7 @@
      "paramDesc": "Made up text",
      "rptResult": "ab'cd",
      "codedValue": null,
-     "resultType": "TX",
+     "resultType": "R",
      "abnormalFlag": null,
      "rptRange": null,
      "siValue": null,
@@ -886,10 +895,136 @@
   "results": {
    "observations": [
     {
+     "panel_code": "",
+     "param_code": "FXC01",
+     "occurrence": 0,
+     "status": "only_v1",
+     "disa": null,
+     "openldr_v1": {
+      "panel_code": "",
+      "obr_set_id": 1,
+      "obx_set_id": 2,
+      "obx_sub_id": 1,
+      "param_code": "FXC01",
+      "param_desc": "Made up coded",
+      "rpt_result": "Made up rod bacterium",
+      "coded_value": "FXECO",
+      "result_type": "C",
+      "abnormal_flag": null,
+      "rpt_range": null,
+      "si_value": null,
+      "si_units": null
+     },
+     "fields": [
+      {
+       "field": "result",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "Made up rod bacterium"
+      },
+      {
+       "field": "observation_desc",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "Made up coded"
+      },
+      {
+       "field": "coded_value",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "Made up rod bacterium"
+      }
+     ]
+    },
+    {
+     "panel_code": "",
+     "param_code": "FXN01",
+     "occurrence": 0,
+     "status": "only_v1",
+     "disa": null,
+     "openldr_v1": {
+      "panel_code": "",
+      "obr_set_id": 1,
+      "obx_set_id": 1,
+      "obx_sub_id": 1,
+      "param_code": "FXN01",
+      "param_desc": "Made up count",
+      "rpt_result": "12.5",
+      "coded_value": null,
+      "result_type": "V",
+      "abnormal_flag": "H",
+      "rpt_range": "0 - 1 made up",
+      "si_value": 12.5,
+      "si_units": "zzunits"
+     },
+     "fields": [
+      {
+       "field": "result",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "12.5"
+      },
+      {
+       "field": "observation_desc",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "Made up count"
+      },
+      {
+       "field": "numeric_value",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": 12.5
+      }
+     ]
+    },
+    {
+     "panel_code": "",
+     "param_code": "FXT01",
+     "occurrence": 0,
+     "status": "only_v1",
+     "disa": null,
+     "openldr_v1": {
+      "panel_code": "",
+      "obr_set_id": 1,
+      "obx_set_id": 3,
+      "obx_sub_id": 1,
+      "param_code": "FXT01",
+      "param_desc": "Made up text",
+      "rpt_result": "ab'cd",
+      "coded_value": null,
+      "result_type": "R",
+      "abnormal_flag": null,
+      "rpt_range": null,
+      "si_value": null,
+      "si_units": null
+     },
+     "fields": [
+      {
+       "field": "result",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "ab'cd"
+      },
+      {
+       "field": "observation_desc",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "Made up text"
+      },
+      {
+       "field": "text_value",
+       "status": "only_v1",
+       "disa": null,
+       "openldr_v1": "ab'cd"
+      }
+     ]
+    },
+    {
      "panel_code": "FXP01",
      "param_code": "FXC01",
      "occurrence": 0,
-     "status": "match",
+     "status": "only_disa",
      "disa": {
       "panel_code": "FXP01",
       "panel_index": 1,
@@ -901,39 +1036,25 @@
       "type_name": "Coded Comment",
       "is_resulted": true
      },
-     "openldr_v1": {
-      "panel_code": "FXP01",
-      "obr_set_id": 1,
-      "obx_set_id": 2,
-      "obx_sub_id": 1,
-      "param_code": "FXC01",
-      "param_desc": "Made up coded",
-      "rpt_result": "Made up rod bacterium",
-      "coded_value": "FXECO",
-      "result_type": "CE",
-      "abnormal_flag": null,
-      "rpt_range": null,
-      "si_value": null,
-      "si_units": null
-     },
+     "openldr_v1": null,
      "fields": [
       {
        "field": "result",
-       "status": "match",
+       "status": "only_disa",
        "disa": "Made up rod bacterium",
-       "openldr_v1": "Made up rod bacterium"
+       "openldr_v1": null
       },
       {
        "field": "observation_desc",
-       "status": "match",
+       "status": "only_disa",
        "disa": "Made up coded",
-       "openldr_v1": "Made up coded"
+       "openldr_v1": null
       },
       {
        "field": "coded_value",
-       "status": "match",
+       "status": "only_disa",
        "disa": "Made up rod bacterium",
-       "openldr_v1": "Made up rod bacterium"
+       "openldr_v1": null
       }
      ]
     },
@@ -941,7 +1062,7 @@
      "panel_code": "FXP01",
      "param_code": "FXN01",
      "occurrence": 0,
-     "status": "match",
+     "status": "only_disa",
      "disa": {
       "panel_code": "FXP01",
       "panel_index": 1,
@@ -953,41 +1074,25 @@
       "type_name": "Real/Integer",
       "is_resulted": true
      },
-     "openldr_v1": {
-      "panel_code": "FXP01",
-      "obr_set_id": 1,
-      "obx_set_id": 1,
-      "obx_sub_id": 1,
-      "param_code": "FXN01",
-      "param_desc": "Made up count",
-      "rpt_result": "12.5",
-      "coded_value": null,
-      "result_type": "NM",
-      "abnormal_flag": "H",
-      "rpt_range": "0 - 1 made up",
-      "si_value": 12.5,
-      "si_units": "zzunits"
-     },
+     "openldr_v1": null,
      "fields": [
       {
        "field": "result",
-       "status": "match",
+       "status": "only_disa",
        "disa": "12.5",
-       "openldr_v1": "12.5",
-       "reason": "numeric match within tolerance"
+       "openldr_v1": null
       },
       {
        "field": "observation_desc",
-       "status": "match",
+       "status": "only_disa",
        "disa": "Made up count",
-       "openldr_v1": "Made up count"
+       "openldr_v1": null
       },
       {
        "field": "numeric_value",
-       "status": "match",
+       "status": "only_disa",
        "disa": 12.5,
-       "openldr_v1": 12.5,
-       "reason": "numeric match within tolerance"
+       "openldr_v1": null
       }
      ]
     },
@@ -995,7 +1100,7 @@
      "panel_code": "FXP01",
      "param_code": "FXT01",
      "occurrence": 0,
-     "status": "match",
+     "status": "only_disa",
      "disa": {
       "panel_code": "FXP01",
       "panel_index": 1,
@@ -1007,54 +1112,40 @@
       "type_name": "Text",
       "is_resulted": true
      },
-     "openldr_v1": {
-      "panel_code": "FXP01",
-      "obr_set_id": 1,
-      "obx_set_id": 3,
-      "obx_sub_id": 1,
-      "param_code": "FXT01",
-      "param_desc": "Made up text",
-      "rpt_result": "ab'cd",
-      "coded_value": null,
-      "result_type": "TX",
-      "abnormal_flag": null,
-      "rpt_range": null,
-      "si_value": null,
-      "si_units": null
-     },
+     "openldr_v1": null,
      "fields": [
       {
        "field": "result",
-       "status": "match",
+       "status": "only_disa",
        "disa": "ab'cd",
-       "openldr_v1": "ab'cd"
+       "openldr_v1": null
       },
       {
        "field": "observation_desc",
-       "status": "match",
+       "status": "only_disa",
        "disa": "Made up text",
-       "openldr_v1": "Made up text"
+       "openldr_v1": null
       },
       {
        "field": "text_value",
-       "status": "match",
+       "status": "only_disa",
        "disa": "ab'cd",
-       "openldr_v1": "ab'cd"
+       "openldr_v1": null
       }
      ]
     }
    ],
    "summary": {
-    "observations_total": 3,
-    "observations_match": 3,
+    "observations_total": 6,
+    "observations_match": 0,
     "observations_mismatch": 0,
-    "observations_only_disa": 0,
-    "observations_only_v1": 0,
-    "fields_total": 9,
-    "fields_match": 9,
+    "observations_only_disa": 3,
+    "observations_only_v1": 3,
+    "fields_total": 18,
+    "fields_match": 0,
     "fields_mismatch": 0,
-    "fields_only_disa": 0,
-    "fields_only_v1": 0
+    "fields_only_disa": 9,
+    "fields_only_v1": 9
    }
   },
   "passed": false

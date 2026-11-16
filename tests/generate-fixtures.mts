@@ -6,7 +6,8 @@
 // toolchain's value for every stage (`expected`), from tests/stages.mts.
 //
 // It also writes one file per case of tests/check-cases.mts to ./check-fixtures: the toolchain's
-// check of a source request against a made-up OpenLDR v1 twin (tests/check-stages.mts).
+// check of a source request against a made-up OpenLDR v1 twin (tests/check-stages.mts). And it
+// writes tests/data/twin-key-golden.json: the toolchain's twin key rule over a list of inputs.
 //
 // It also writes tests/data/classify-golden.json: the toolchain's organism classifier over the
 // toolchain's own list of organism names, plus a few edge cases.
@@ -37,8 +38,8 @@ import { fileURLToPath } from 'node:url';
 import { MARKER_TABLE, mayDrop, refuseConnection } from './fixture-guard.mts';
 import { asPluginRow, fetchRecpt, fill, loadToolchain } from './plugin-rows.mts';
 import { FIXTURE_NOW, TANZANIA, loadStageContext, loadStageFunctions, refuseUnlessUtc, stages } from './stages.mts';
-import { SOURCE_LABS, checkCases } from './check-cases.mts';
-import { checkStages } from './check-stages.mts';
+import { SOURCE_LABS, TWIN_KEY_INPUTS, checkCases } from './check-cases.mts';
+import { checkStages, twinKey } from './check-stages.mts';
 
 const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
 const refused = refuseConnection(CONNECTION);
@@ -781,5 +782,8 @@ const edges = ['', 'No growth', 'NOGROWTH after 48h', 'Normal flora', 'sterile',
 const classified = [...names.map((n) => n.description), ...edges].map((description) => ({ description, category: classify(description) }));
 mkdirSync(dataDir, { recursive: true });
 writeFileSync(join(dataDir, 'classify-golden.json'), JSON.stringify(classified, null, 1) + '\n');
-console.log(`fixtures: ${written.length}, check fixtures: ${checkWritten.length}, classifier cases: ${classified.length}`);
+// The toolchain's twin key rule over inputs the check fixtures do not hold (tests/check-cases.mts).
+const twinKeys = TWIN_KEY_INPUTS.map((k) => twinKey(k.input, k.prefix));
+writeFileSync(join(dataDir, 'twin-key-golden.json'), JSON.stringify(twinKeys, null, 1) + '\n');
+console.log(`fixtures: ${written.length}, check fixtures: ${checkWritten.length}, classifier cases: ${classified.length}, twin keys: ${twinKeys.length}`);
 process.exit(0);
