@@ -362,7 +362,7 @@ mod tests {
     fn a_frame_11_text_reaches_the_payload_the_note_of_each_order_and_the_check() {
         // The `clinical_info-match` check fixture with a made-up clinical text in frame 11, and a
         // twin that holds that text as its clinical information and no ICD-10 code. Its frame 12
-        // text stays, so the diagnosis text is frame 12, `; `, frame 11.
+        // text stays, so the diagnosis text is frame 11, `; `, frame 12.
         let f = check_fixtures().into_iter().find(|(n, _)| n == "clinical_info-match").unwrap().1;
         let mut input = check_input(&f);
         for r in input["rows"]["texts"].as_array_mut().unwrap() {
@@ -375,7 +375,7 @@ mod tests {
         }
         input["twins"]["requests"][0]["ClinicalInfo"] = json!("Fever and cough");
         input["twins"]["requests"][0]["ICD10ClinicalInfoCodes"] = Value::Null;
-        let joined = "Made up diagnosis \u{e9}; Fever and cough";
+        let joined = "Fever and cough; Made up diagnosis \u{e9}";
 
         // The payload and FHIR, built as `decode_one` builds them for a request it does not hold.
         let options = parse_decode_options(&input["options"]).unwrap();

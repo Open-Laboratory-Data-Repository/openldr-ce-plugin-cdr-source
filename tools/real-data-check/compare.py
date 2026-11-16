@@ -3457,7 +3457,7 @@ def context_9_to_13(f):
 # The tool filed the text of registration frame 11 as the ICD-10 code. The plugin reads it as
 # clinical information, and as the code only when it is code-shaped (`clinical_texts` in
 # `src/request.rs`): the request's `ICD10` is then null and its `ClinicalDiagnosisText` is the
-# frame 12 text, `; `, the frame 11 text, or the frame 11 text alone when frame 12 is blank. The
+# frame 11 text, `; `, the frame 12 text, or the frame 11 text alone when frame 12 is blank. The
 # payload's `clinical_info` and `icd10_codes` and each ServiceRequest's `note` follow. The rule is
 # gated on the request's own text rows (`Facts.clinical_frames`) and works each value out again
 # from them, and `frame_11_wrong` checks every request in the gate, whether or not a field
@@ -3475,7 +3475,7 @@ def frame_texts(frames):
     if f11 is not None and (not f11 or is_icd10_shaped(f11)):
         return f11, f12
     if f11:
-        return None, f'{f12}; {f11}' if f12 else f11
+        return None, f'{f11}; {f12}' if f12 else f11
     return None, f12
 
 
@@ -3535,13 +3535,15 @@ def frame_11_clinical_info(f):
     return f.stage == 'fhir' and frame_note_holds(f, f.path, frame_clinical_info(f, text))
 
 
-def frame_check_wrong(check, request):
-    """True when the plugin's own check of the request does not read its own request stage: the
-    source (`disa`) of its `icd10` row is not null, or the source of its `clinical_info` row is not
-    the candidate it names (`check_request.rs`: notes, notes text, clinical diagnosis, diagnosis
-    text; the first, unless the row notes that a later source candidate matched). No check stage,
-    or a check with no twin (`v1.found` not true): nothing to check, as under
-    `taken-date-by-collected`."""
+def frame_check_wrong(check, request, frames):
+    """True when the plugin's own check of the request does not read its own request stage and
+    rows: the source (`disa`) of its `icd10` row is not null, or the source of its `clinical_info`
+    row is not the candidate it names (`clinical_info` in `src/check_request.rs`: notes, notes
+    text, clinical diagnosis, diagnosis text, then the frame 11 text and the frame 12 text when not
+    blank, each worked out from the rows (`frames`); the first, unless the row notes that a later
+    candidate matched, `DISA` for one of the old three, `registration text` for one of the frame
+    texts). No check stage, or a check with no twin (`v1.found` not true): nothing to check, as
+    under `taken-date-by-collected`."""
     if not isinstance(check, dict):
         return False
     v1 = check.get('v1') if isinstance(check.get('v1'), dict) else {}
@@ -3554,8 +3556,14 @@ def frame_check_wrong(check, request):
     if icd10 is None or info is None or not isinstance(request, dict) or not held(icd10.get('disa', MISSING), None):
         return True
     candidates = [request.get(k, MISSING) for k in ('Notes', 'NotesText', 'ClinicalDiagnosis', 'ClinicalDiagnosisText')]
+    own = [t for t in frames if t]
     note = info.get('note')
-    allowed = candidates[1:] if isinstance(note, str) and 'DISA' in note else candidates[:1]
+    if isinstance(note, str) and 'registration text' in note:
+        allowed = own
+    elif isinstance(note, str) and 'DISA' in note:
+        allowed = candidates[1:]
+    else:
+        allowed = candidates[:1]
     return not any(held(info.get('disa', MISSING), c) for c in allowed)
 
 
@@ -3573,7 +3581,7 @@ def frame_11_wrong(f):
     if f.stage == 'request':
         values = [(f.tool, '.ICD10', frames[0]), (f.tool, '.ClinicalDiagnosisText', frames[1]),
                   (f.plugin, '.ICD10', None), (f.plugin, '.ClinicalDiagnosisText', text)]
-        return not all(held(side.get(path, MISSING), want) for side, path, want in values) or frame_check_wrong(f.check, f.request)
+        return not all(held(side.get(path, MISSING), want) for side, path, want in values) or frame_check_wrong(f.check, f.request, frames)
     info = frame_clinical_info(f, text)
     if f.stage == 'payload':
         n = f.plugin.get('.lab_requests[#len]', 0)

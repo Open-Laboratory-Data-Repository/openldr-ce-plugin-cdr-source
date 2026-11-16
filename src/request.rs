@@ -153,6 +153,12 @@ pub struct Request {
     pub test_runs: Vec<TestRun>,
     /// `WardDictResolver.resolve` for this facility and ward.
     pub ward_resolved: Option<String>,
+    /// The frame 11 text, set only when it is clinical information (not blank, not code-shaped).
+    /// Not printed. The check compares it with v1's clinical information on its own.
+    pub frame_11_clinical: Option<String>,
+    /// The frame 12 text, set only beside a clinical frame 11 text and when not blank. Not
+    /// printed. The check compares it with v1's clinical information on its own.
+    pub frame_12_clinical: Option<String>,
 }
 
 /// The birth dates of a request whose stored age confirms none of them: each distinct date as
@@ -381,19 +387,32 @@ fn registration_texts(texts: &[TextRow]) -> RegistrationTexts {
     f
 }
 
-/// (ICD-10 code, diagnosis text) from the trimmed texts of frame 11 and frame 12. Frame 11 is
-/// clinical information, and an ICD-10 code only when it is code-shaped (`is_icd10_shaped`). A
-/// clinical text goes after the frame 12 text, joined by `; `, or alone when frame 12 is blank or
-/// missing. A blank frame 11 gives no code and adds nothing to the frame 12 text: its `ICD10` is
-/// the empty text it printed before. Frame 12 is otherwise as it was.
-fn clinical_texts(frame_11: Option<String>, frame_12: Option<String>) -> (Option<String>, Option<String>) {
+/// The texts of frame 11 and frame 12, each trimmed, as the request holds them.
+struct ClinicalTexts {
+    icd10: Option<String>,
+    diagnosis_text: Option<String>,
+    /// The frame 11 text when it is clinical information, and the frame 12 text beside it when
+    /// not blank. Else none.
+    frame_11_clinical: Option<String>,
+    frame_12_clinical: Option<String>,
+}
+
+/// Frame 11 is clinical information, and an ICD-10 code only when it is code-shaped
+/// (`is_icd10_shaped`). A clinical text comes first, then `; ` and the frame 12 text when that is
+/// not blank, as the source orders its frames. A blank frame 11 gives no code and adds nothing to
+/// the frame 12 text: its `ICD10` is the empty text it printed before. Frame 12 is otherwise as
+/// it was.
+fn clinical_texts(frame_11: Option<String>, frame_12: Option<String>) -> ClinicalTexts {
     match frame_11 {
-        Some(t) if is_empty(&t) || is_icd10_shaped(&t) => (Some(t), frame_12),
-        Some(t) if !is_empty(&t) => match frame_12 {
-            Some(d) if !is_empty(&d) => (None, Some(format!("{d}; {t}"))),
-            _ => (None, Some(t)),
-        },
-        _ => (None, frame_12),
+        Some(t) if !is_empty(&t) && !is_icd10_shaped(&t) => {
+            let beside = frame_12.filter(|d| !is_empty(d));
+            let diagnosis_text = Some(match &beside {
+                Some(d) => format!("{t}; {d}"),
+                None => t.clone(),
+            });
+            ClinicalTexts { icd10: None, diagnosis_text, frame_11_clinical: Some(t), frame_12_clinical: beside }
+        }
+        icd10 => ClinicalTexts { icd10, diagnosis_text: frame_12, frame_11_clinical: None, frame_12_clinical: None },
     }
 }
 
@@ -550,7 +569,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         })
         .collect();
     let t = registration_texts(&texts);
-    let (icd10, clinical_diagnosis_text) = clinical_texts(t.frame_11, t.diagnosis);
+    let clinical = clinical_texts(t.frame_11, t.diagnosis);
 
     let audit_rows = rows
         .of("audit", key)
@@ -620,13 +639,13 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         mobile: t.mobile,
         email: t.email,
         address: address(&t.postal),
-        icd10,
+        icd10: clinical.icd10,
         therapy: non_empty(reg.therapy.clone()),
         therapy_text: t.therapy,
         notes: non_empty(reg.notes.clone()),
         notes_text: t.notes,
         clinical_diagnosis: non_empty(reg.diagnosis.clone()),
-        clinical_diagnosis_text,
+        clinical_diagnosis_text: clinical.diagnosis_text,
         specimen: non_empty(reg.specimen.clone()),
         specimen_info: t.specimen,
         condition: non_empty(reg.condition.clone()),
@@ -654,6 +673,8 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         test_orders: reg.ordered_panels.clone(),
         test_runs,
         ward_resolved,
+        frame_11_clinical: clinical.frame_11_clinical,
+        frame_12_clinical: clinical.frame_12_clinical,
     })
 }
 
@@ -820,6 +841,14 @@ mod tests {
         let j = req.to_toolchain_json();
         assert_eq!(j["ICD10"], json!(req.icd10));
         assert_eq!(j["ClinicalDiagnosisText"], json!(req.clinical_diagnosis_text));
+        // Each frame's own text, kept for the check only where frame 11 is clinical information.
+        let clinical = req.icd10.is_none() && frame_11.is_some_and(|t| !is_empty(&String::from_utf8_lossy(t)));
+        let trimmed = |t: Option<&[u8]>| t.map(|b| js_trim(&String::from_utf8_lossy(b).replace('\0', " ")).to_string()).filter(|t| !t.is_empty());
+        let want = if clinical { (trimmed(frame_11), trimmed(frame_12)) } else { (None, None) };
+        assert_eq!((req.frame_11_clinical.clone(), req.frame_12_clinical.clone()), want);
+        // The request stage prints exactly the keys it printed before.
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&j), keys(&f["expected"]["request"]));
         (j["ICD10"].clone(), j["ClinicalDiagnosisText"].clone())
     }
 
@@ -850,7 +879,7 @@ mod tests {
 
     #[test]
     fn both_frames_keep_both_texts() {
-        assert_eq!(frames(Some(b"Cough"), Some(b"Pneumonia")), (Value::Null, json!("Pneumonia; Cough")));
+        assert_eq!(frames(Some(b"Cough"), Some(b"Pneumonia")), (Value::Null, json!("Cough; Pneumonia")));
     }
 
     #[test]

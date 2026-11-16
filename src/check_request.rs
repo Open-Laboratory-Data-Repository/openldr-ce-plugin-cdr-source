@@ -36,6 +36,11 @@ pub struct SourceFields {
     pub notes_text: Option<String>,
     pub clinical_diagnosis: Option<String>,
     pub clinical_diagnosis_text: Option<String>,
+    /// The frame 11 text, only when it is clinical information, and the frame 12 text beside it
+    /// when not blank (`Request::frame_11_clinical`). Two more candidates of `clinical_info`, after
+    /// the old tool's four. The old tool's request JSON has neither, so they read as none there.
+    pub frame_11_clinical: Option<String>,
+    pub frame_12_clinical: Option<String>,
 }
 
 impl SourceFields {
@@ -60,6 +65,8 @@ impl SourceFields {
             notes_text: r.notes_text.clone(),
             clinical_diagnosis: r.clinical_diagnosis.clone(),
             clinical_diagnosis_text: r.clinical_diagnosis_text.clone(),
+            frame_11_clinical: r.frame_11_clinical.clone(),
+            frame_12_clinical: r.frame_12_clinical.clone(),
         }
     }
 
@@ -88,6 +95,8 @@ impl SourceFields {
             notes_text: text("NotesText"),
             clinical_diagnosis: text("ClinicalDiagnosis"),
             clinical_diagnosis_text: text("ClinicalDiagnosisText"),
+            frame_11_clinical: None,
+            frame_12_clinical: None,
         }
     }
 }
@@ -176,7 +185,13 @@ struct Def {
     v1: Vec<Cell>,
     v1_is_date: bool,
     allow_source_empty: bool,
+    /// The source candidates from this index on are the plugin's own, which the old tool did not
+    /// have. A match on one is noted as a `registration text` fallback.
+    own_from: usize,
 }
+
+/// The label of a source fallback the old tool did not have. It never names the source system.
+const OWN_FALLBACK: &str = "registration text";
 
 fn cell_of(v: &Option<String>) -> Cell {
     v.as_ref().map_or(Cell::Null, |s| Cell::Text(s.clone()))
@@ -197,7 +212,7 @@ fn defs(src: &SourceFields, twin: &Twin, format: PocFormat) -> Vec<Def> {
     let (poc_facility, poc_ward) = split_point_of_care(row.get("LIMSPointOfCareDesc").and_then(Value::as_str), format);
     let one = |c: &Option<String>| vec![cell_of(c)];
     let many = |cs: &[&Option<String>]| cs.iter().map(|c| cell_of(c)).collect::<Vec<_>>();
-    let def = |field, rule, source, v1: Vec<Cell>, v1_is_date, allow_source_empty| Def { field, rule, source, v1, v1_is_date, allow_source_empty };
+    let def = |field, rule, source, v1: Vec<Cell>, v1_is_date, allow_source_empty| Def { field, rule, source, v1, v1_is_date, allow_source_empty, own_from: usize::MAX };
     let col = |c: &str| vec![v1_cell(row, c)];
     // `WardClinicResolved ?? WardClinic` (`mapping.ts:127`).
     let ward_source = src.ward_resolved.clone().or_else(|| src.ward.clone());
@@ -215,15 +230,22 @@ fn defs(src: &SourceFields, twin: &Twin, format: PocFormat) -> Vec<Def> {
         def("sex", Rule::StringCi, one(&src.sex), col("HL7SexCode"), false, false),
         def("icd10", Rule::Icd10, one(&src.icd10), col("ICD10ClinicalInfoCodes"), false, false),
         def("therapy", Rule::StringCi, many(&[&src.therapy, &src.therapy_text]), col("Therapy"), false, false),
-        def(
-            "clinical_info",
-            Rule::Loose,
-            many(&[&src.notes, &src.notes_text, &src.clinical_diagnosis, &src.clinical_diagnosis_text]),
-            col("ClinicalInfo"),
-            false,
-            false,
-        ),
+        clinical_info(src, def("clinical_info", Rule::Loose, many(&[&src.notes, &src.notes_text, &src.clinical_diagnosis, &src.clinical_diagnosis_text]), col("ClinicalInfo"), false, false)),
     ]
+}
+
+/// `clinical_info` with the old tool's four candidates, then, only where frame 11 is clinical
+/// information, the frame 11 text and the frame 12 text beside it (when not blank), each on its
+/// own. v1 may hold both frames' texts joined another way, or one of them alone.
+fn clinical_info(src: &SourceFields, mut def: Def) -> Def {
+    if let Some(f11) = &src.frame_11_clinical {
+        def.own_from = def.source.len();
+        def.source.push(Cell::Text(f11.clone()));
+        if let Some(f12) = &src.frame_12_clinical {
+            def.source.push(Cell::Text(f12.clone()));
+        }
+    }
+    def
 }
 
 /// `diffRecord` (`diff.ts:36-115`). For each field, pair (0,0) is tried first. Then every other
@@ -238,7 +260,7 @@ pub fn diff_record(src: &SourceFields, twin: &Twin, format: PocFormat) -> Reques
         let first = |cs: &Vec<Cell>| cs.first().cloned().unwrap_or(Cell::Null);
         let mut result = def.rule.apply(&first(&def.source), &first(&def.v1));
         let (mut chosen_source, mut chosen_v1) = (first(&def.source), first(&def.v1));
-        let (mut source_fallback, mut v1_fallback) = (false, false);
+        let (mut source_fallback, mut v1_fallback, mut own) = (false, false, false);
         'outer: for (i, s) in def.source.iter().enumerate() {
             for (j, v) in def.v1.iter().enumerate() {
                 if i == 0 && j == 0 {
@@ -251,6 +273,7 @@ pub fn diff_record(src: &SourceFields, twin: &Twin, format: PocFormat) -> Reques
                     chosen_v1 = v.clone();
                     source_fallback = i > 0;
                     v1_fallback = j > 0;
+                    own = i >= def.own_from;
                     break 'outer;
                 }
             }
@@ -270,7 +293,8 @@ pub fn diff_record(src: &SourceFields, twin: &Twin, format: PocFormat) -> Reques
             Status::OnlyV1 => summary.only_v1 += 1,
         }
         let note = (source_fallback || v1_fallback).then(|| {
-            let sides: Vec<&str> = [(source_fallback, "DISA"), (v1_fallback, "v1")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+            let source = if own { OWN_FALLBACK } else { "DISA" };
+            let sides: Vec<&str> = [(source_fallback, source), (v1_fallback, "v1")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
             format!("matched via {} fallback candidate", sides.join(" + "))
         });
         fields.push(FieldRow {
@@ -507,6 +531,72 @@ mod tests {
         let mut row = base_row();
         row["ClinicalInfo"] = json!("znot");
         assert_eq!(field(&run(&s, &["A"], &row), "clinical_info"), json!({"field":"clinical_info","status":"match","disa":"ZZNOT","openldr_v1":"znot","reason":"substring match","note":"matched via DISA fallback candidate"}));
+    }
+
+    /// A source whose frame 11 is the clinical text `Cough` and whose frame 12 is `Pneumonia`, as
+    /// the request holds them: the diagnosis text frame 11 first, and each frame on its own.
+    fn both_frames() -> SourceFields {
+        let s = |v: &str| Some(v.to_string());
+        SourceFields {
+            clinical_diagnosis_text: s("Cough; Pneumonia"),
+            frame_11_clinical: s("Cough"),
+            frame_12_clinical: s("Pneumonia"),
+            ..base_source()
+        }
+    }
+
+    fn clinical_against(src: &SourceFields, v1: &str) -> (Value, Value) {
+        let mut row = base_row();
+        row["ClinicalInfo"] = json!(v1);
+        let d = run(src, &["A"], &row);
+        (field(&d, "clinical_info"), d["summary"].clone())
+    }
+
+    const ALL_MATCH: &str = r#"{"total":13,"match":13,"mismatch":0,"only_disa":0,"only_v1":0}"#;
+
+    #[test]
+    fn both_frames_and_v1_joining_them_with_a_space_pass_on_the_frame_11_text() {
+        // The joined text is not inside `cough pneumonia`, nor it inside the joined text; the
+        // frame 11 text on its own is.
+        let (row, summary) = clinical_against(&both_frames(), "Cough Pneumonia");
+        let note = "matched via registration text fallback candidate";
+        assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"Cough","openldr_v1":"Cough Pneumonia","reason":"substring match","note":note}));
+        assert_eq!(summary, serde_json::from_str::<Value>(ALL_MATCH).unwrap());
+    }
+
+    #[test]
+    fn both_frames_and_v1_holding_one_frame_pass_on_the_joined_text() {
+        let note = "matched via DISA fallback candidate";
+        for v1 in ["Cough", "Pneumonia"] {
+            let (row, summary) = clinical_against(&both_frames(), v1);
+            assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"Cough; Pneumonia","openldr_v1":v1,"reason":"substring match","note":note}));
+            assert_eq!(summary, serde_json::from_str::<Value>(ALL_MATCH).unwrap());
+        }
+    }
+
+    #[test]
+    fn the_frame_12_text_alone_is_a_candidate_too() {
+        // v1 holds the frame 12 text and more, so only the frame 12 text on its own is inside it.
+        let (row, _) = clinical_against(&both_frames(), "Pneumonia, right lobe");
+        let note = "matched via registration text fallback candidate";
+        assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"Pneumonia","openldr_v1":"Pneumonia, right lobe","reason":"substring match","note":note}));
+    }
+
+    #[test]
+    fn without_a_clinical_frame_11_the_candidates_are_the_old_four() {
+        // A frame 12 text with no clinical frame 11 is not a candidate of its own: the old tool's
+        // four give only v1, as before, and the first pair is printed.
+        let s = SourceFields {
+            clinical_diagnosis_text: Some("Pneumonia".to_string()),
+            frame_12_clinical: Some("Cough".to_string()),
+            ..base_source()
+        };
+        let (row, summary) = clinical_against(&s, "Cough");
+        assert_eq!(row, json!({"field":"clinical_info","status":"only_v1","disa":null,"openldr_v1":"Cough"}));
+        assert_eq!(summary, json!({"total":13,"match":12,"mismatch":0,"only_disa":0,"only_v1":1}));
+        // The same with the frame 11 text as clinical information matches on it.
+        let s = SourceFields { frame_11_clinical: Some("Cough".to_string()), ..s };
+        assert_eq!(clinical_against(&s, "Cough").0["status"], json!("match"));
     }
 
     #[test]

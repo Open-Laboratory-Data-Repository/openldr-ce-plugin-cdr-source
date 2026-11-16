@@ -3272,9 +3272,9 @@ test('explain: a number that is not finite is written as its kind, and the file 
 //
 // Made-up requests with registration text rows. A text row is 96 bytes: 16 bytes of key (a
 // made-up prefix, NULs, and the letter R at byte 15), then the text, NUL-padded. The plugin reads
-// a frame 11 text that is not code-shaped as clinical information: the request's `ICD10` is null
-// and its `ClinicalDiagnosisText` is the frame 12 text, `; `, the frame 11 text, or the one that is
-// not blank. The tool filed the frame 11 text as `ICD10`.
+// a frame 11 text that is not blank and not code-shaped as clinical information: the request's
+// `ICD10` is null and its `ClinicalDiagnosisText` is the frame 11 text, `; `, the frame 12 text, or
+// the frame 11 text alone when frame 12 is blank. The tool filed the frame 11 text as `ICD10`.
 
 /** A frameless text row of `frame` holding `text`, NUL-padded to 96 bytes. */
 function textRow(frame, text, code = '.....') {
@@ -3312,11 +3312,11 @@ test('frame-11-clinical-info: a clinical text in frame 11 is the diagnosis text 
   assert.equal(frameRun(clinical('Fever and cough', 'Made up'), PLUGIN_FEVER).status, 1);
 });
 
-test('frame-11-clinical-info: frame 12 comes first, joined by a semicolon, and a blank one is left out', () => {
+test('frame-11-clinical-info: frame 11 comes first, joined by a semicolon, and a blank frame 12 is left out', () => {
   const both = [textRow(11, 'Cough'), textRow(12, 'Pneumonia')];
-  const ok = frameRun(clinical('Cough', 'Pneumonia'), clinical(null, 'Pneumonia; Cough'), { texts: both });
+  const ok = frameRun(clinical('Cough', 'Pneumonia'), clinical(null, 'Cough; Pneumonia'), { texts: both });
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  for (const text of ['Cough; Pneumonia', 'Pneumonia;Cough', 'Pneumonia', 'Cough']) {
+  for (const text of ['Pneumonia; Cough', 'Cough;Pneumonia', 'Cough Pneumonia', 'Pneumonia', 'Cough']) {
     assert.equal(frameRun(clinical('Cough', 'Pneumonia'), clinical(null, text), { texts: both }).status, 1, text);
   }
   // A frame 12 row of spaces and NULs: the tool's diagnosis text is empty, and frame 11 stands alone.
@@ -3409,11 +3409,11 @@ test('frame-11-clinical-info: each order\'s note is the clinical text', () => {
   // A note on another resource is not one this fault gives.
   const other = (n) => ({ resources: [{ resourceType: 'Patient', ...(n ? { note: [{ text: n }] } : {}) }, ...notes('Fever and cough').resources.slice(1)] });
   assert.equal(run(other(null), other('Fever and cough')).status, 1);
-  // A note replaced: the tool's from frame 12 alone, the plugin's from both frames.
+  // A note replaced: the tool's from frame 12 alone, the plugin's from both frames, frame 11 first.
   const both = [textRow(11, 'Cough'), textRow(12, 'Pneumonia')];
-  const req = { request: { ts: clinical('Cough', 'Pneumonia'), rs: clinical(null, 'Pneumonia; Cough') } };
-  const payBoth = { payload: { ts: labs(['Pneumonia', 'Cough']), rs: labs(['Pneumonia; Cough', null]) } };
-  const replaced = frameRun(notes('Pneumonia'), notes('Pneumonia; Cough'), { stage: 'fhir', texts: both, also: { ...req, ...payBoth } });
+  const req = { request: { ts: clinical('Cough', 'Pneumonia'), rs: clinical(null, 'Cough; Pneumonia') } };
+  const payBoth = { payload: { ts: labs(['Pneumonia', 'Cough']), rs: labs(['Cough; Pneumonia', null]) } };
+  const replaced = frameRun(notes('Pneumonia'), notes('Cough; Pneumonia'), { stage: 'fhir', texts: both, also: { ...req, ...payBoth } });
   assert.equal(replaced.status, 0, replaced.stdout + replaced.stderr);
   assert.equal(frameRun(notes('Pneumonia'), notes('Pneumonia'), { stage: 'fhir', texts: both, also: { ...req, ...payBoth } }).status, 1);
 });
@@ -3448,6 +3448,41 @@ test('frame-11-clinical-info: the plugin\'s own check reads its own request stag
   assert.equal(none.status, 0, none.stdout + none.stderr);
   assert.match(none.stdout, frameNotHeld(0));
   assert.equal(alone(check(row('icd10', 'Fever and cough'), row('clinical_info', 'ZZNOT'))).status, 1);
+});
+
+test('frame-11-clinical-info: with both frames filled, the plugin\'s check may match on either frame\'s own text', () => {
+  // v1 holds frame 11's text, a space, then frame 12's: the joined text is not inside it, and the
+  // plugin's check matches on the frame 11 text on its own, a `registration text` fallback.
+  const both = [textRow(11, 'Cough'), textRow(12, 'Pneumonia')];
+  const tool = clinical('Cough', 'Pneumonia');
+  const plugin = clinical(null, 'Cough; Pneumonia');
+  const row = (field, disa, note, v1 = 'Cough Pneumonia') => ({ field, status: 'match', disa, openldr_v1: field === 'icd10' ? null : v1, ...(note ? { note } : {}) });
+  const check = (passed, ...rows) => ({ twin_key: 'TZDISAZZFIX00001', v1: { found: true }, request: { fields: rows, summary: {} }, results: { observations: [], summary: {} }, passed });
+  const failing = check(false, row('icd10', 'Cough'), { ...row('clinical_info', 'ZZNOT'), status: 'mismatch', reason: 'string differs (no substring overlap)' });
+  const run = (plugin_check) => {
+    const d = runWithDict([{ key: 'ZZFIX00001', ts: tool, rs: plugin, reg: regRecord([]), texts: both, also: { check: { ts: failing, rs: plugin_check } } }], { stage: 'request' });
+    writeFileSync(join(d, 'rs-check.ndjson'), JSON.stringify({ key: 'ZZFIX00001', stages: { check_alone: failing } }) + '\n');
+    return compareWith(d, ownAllowed);
+  };
+  const own = 'matched via registration text fallback candidate';
+  const ok = run(check(true, row('icd10', null), row('clinical_info', 'Cough', own)));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, frameNotHeld(0));
+  assert.match(ok.stdout, /verdict failed in the tool, passed in the plugin: 1/);
+  // Frame 12's text on its own, under the same note, is a candidate too.
+  assert.equal(run(check(true, row('icd10', null), row('clinical_info', 'Pneumonia', own))).status, 0);
+  // A wrong plugin check: a frame text the rows do not give, the joined text under the frame
+  // note, a frame text under the old candidates' note, or the old code as the icd10 source.
+  for (const wrong of [
+    check(true, row('icd10', null), row('clinical_info', 'Coughs', own)),
+    check(true, row('icd10', null), row('clinical_info', 'Cough; Pneumonia', own)),
+    check(true, row('icd10', null), row('clinical_info', 'Cough', 'matched via DISA fallback candidate')),
+    check(true, row('icd10', 'Cough'), row('clinical_info', 'Cough', own)),
+  ]) {
+    const r = run(wrong);
+    assert.equal(r.status, 1, JSON.stringify(wrong.request.fields));
+    assert.match(r.stdout, frameNotHeld(1));
+  }
 });
 
 test('explain: a request where the frame 11 rule fails names the rule and holds no text', () => {
