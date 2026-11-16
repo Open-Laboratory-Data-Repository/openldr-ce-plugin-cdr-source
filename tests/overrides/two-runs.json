@@ -172,5 +172,633 @@
         }
       }
     ]
+  },
+  {
+    "fault": "runs-per-order",
+    "stage": "payload",
+    "path": ".lab_requests[0].result_status",
+    "was": "I",
+    "now": "F"
+  },
+  {
+    "fault": "runs-per-order",
+    "stage": "payload",
+    "path": ".lab_results",
+    "was": [],
+    "now": [
+      {
+        "source_test_code": "FXP01",
+        "obr_set_id": 1,
+        "obx_set_id": 1,
+        "obx_sub_id": 0,
+        "observation_code": {
+          "system_id": "DEFAULT_RESULT",
+          "concept_code": "FXT01",
+          "display_name": "Made up text",
+          "concept_class": "test",
+          "datatype": "coded"
+        },
+        "result_value": "Second run made up text",
+        "result_type": "TX",
+        "numeric_value": null,
+        "coded_value": null,
+        "text_value": "Second run made up text",
+        "numeric_units": "zzunits",
+        "abnormal_flag": null,
+        "rpt_units": "zzunits",
+        "rpt_flag": null,
+        "rpt_range": "0 - 1 made up",
+        "result_timestamp": null,
+        "isolate_index": null,
+        "is_resulted": true,
+        "raw_result": {
+          "disa_type_code": 5,
+          "raw_value": "run2"
+        }
+      }
+    ]
+  },
+  {
+    "fault": "runs-per-order",
+    "stage": "fhir",
+    "path": ".resources",
+    "was": [
+      {
+        "resourceType": "Patient",
+        "id": "TZDISAZZFIX00009",
+        "identifier": [
+          {
+            "system": "urn:openldr:folder-no",
+            "value": "FOLD0001"
+          },
+          {
+            "system": "urn:openldr:national-id",
+            "value": "NIDFAKE001",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "NI"
+                }
+              ]
+            }
+          }
+        ],
+        "name": [
+          {
+            "family": "TESTCASE",
+            "given": [
+              "INDIA"
+            ]
+          }
+        ],
+        "gender": "female"
+      },
+      {
+        "resourceType": "Specimen",
+        "id": "TZDISAZZFIX00009-spec",
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "type": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_spec",
+              "code": "FXS01"
+            }
+          ]
+        },
+        "receivedTime": "2019-03-05T09:20:00+03:00",
+        "collection": {
+          "collectedDateTime": "2019-03-04T07:05:00+03:00"
+        }
+      },
+      {
+        "resourceType": "Organization",
+        "id": "lab-TDS",
+        "identifier": [
+          {
+            "system": "urn:openldr:default_lab",
+            "value": "TDS"
+          }
+        ],
+        "name": "TDS"
+      },
+      {
+        "resourceType": "Organization",
+        "id": "facility-FX001",
+        "identifier": [
+          {
+            "system": "urn:openldr:default_fac",
+            "value": "FX001"
+          }
+        ],
+        "name": "Fake clinic one",
+        "address": [
+          {
+            "district": "Box 0",
+            "state": "1 Fake Street"
+          }
+        ]
+      },
+      {
+        "resourceType": "ServiceRequest",
+        "id": "TZDISAZZFIX00009-obr1",
+        "status": "completed",
+        "intent": "order",
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "code": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_test",
+              "code": "FXP01",
+              "display": "Fake panel one"
+            }
+          ],
+          "text": "Fake panel one"
+        },
+        "identifier": [
+          {
+            "system": "urn:openldr:request-id",
+            "value": "TZDISAZZFIX00009"
+          },
+          {
+            "system": "urn:openldr:obr-set-id",
+            "value": "1"
+          }
+        ],
+        "priority": "routine",
+        "authoredOn": "2019-03-05T08:15:00+03:00",
+        "note": [
+          {
+            "text": "ZZDIA"
+          }
+        ],
+        "contained": [
+          {
+            "resourceType": "PractitionerRole",
+            "id": "requester",
+            "practitioner": {
+              "display": "DR TESTCASE"
+            },
+            "organization": {
+              "identifier": {
+                "system": "urn:openldr:default_fac",
+                "value": "FX001"
+              },
+              "display": "Fake clinic one"
+            }
+          }
+        ],
+        "requester": {
+          "reference": "#requester"
+        },
+        "locationCode": [
+          {
+            "text": "Fake ward two direct"
+          }
+        ],
+        "extension": [
+          {
+            "url": "urn:openldr:ext:registered-by",
+            "valueString": "Fake user"
+          },
+          {
+            "url": "urn:openldr:ext:request-type",
+            "valueCode": "D"
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "therapy"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "ZZTH"
+              }
+            ]
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "ordering-notes"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "FOLD0001"
+              }
+            ]
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "reference-numbers"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "ZZREF0001"
+              }
+            ]
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "unique-id"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "ZZU000001"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "resourceType": "DiagnosticReport",
+        "id": "TZDISAZZFIX00009-obr1",
+        "status": "partial",
+        "code": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_test",
+              "code": "FXP01",
+              "display": "Fake panel one"
+            }
+          ],
+          "text": "Fake panel one"
+        },
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "identifier": [
+          {
+            "system": "urn:openldr:request-id",
+            "value": "TZDISAZZFIX00009"
+          },
+          {
+            "system": "urn:openldr:obr-set-id",
+            "value": "1"
+          }
+        ],
+        "resultsInterpreter": [
+          {
+            "display": "ZZT"
+          }
+        ],
+        "specimen": [
+          {
+            "reference": "Specimen/TZDISAZZFIX00009-spec"
+          }
+        ],
+        "effectiveDateTime": "2019-03-04T07:05:00+03:00",
+        "basedOn": [
+          {
+            "reference": "ServiceRequest/TZDISAZZFIX00009-obr1"
+          }
+        ],
+        "performer": [
+          {
+            "identifier": {
+              "system": "urn:openldr:default_lab",
+              "value": "TDS"
+            },
+            "display": "TDS"
+          }
+        ]
+      }
+    ],
+    "now": [
+      {
+        "resourceType": "Patient",
+        "id": "TZDISAZZFIX00009",
+        "identifier": [
+          {
+            "system": "urn:openldr:folder-no",
+            "value": "FOLD0001"
+          },
+          {
+            "system": "urn:openldr:national-id",
+            "value": "NIDFAKE001",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "NI"
+                }
+              ]
+            }
+          }
+        ],
+        "name": [
+          {
+            "family": "TESTCASE",
+            "given": [
+              "INDIA"
+            ]
+          }
+        ],
+        "gender": "female"
+      },
+      {
+        "resourceType": "Specimen",
+        "id": "TZDISAZZFIX00009-spec",
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "type": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_spec",
+              "code": "FXS01"
+            }
+          ]
+        },
+        "receivedTime": "2019-03-05T09:20:00+03:00",
+        "collection": {
+          "collectedDateTime": "2019-03-04T07:05:00+03:00"
+        }
+      },
+      {
+        "resourceType": "Organization",
+        "id": "lab-TDS",
+        "identifier": [
+          {
+            "system": "urn:openldr:default_lab",
+            "value": "TDS"
+          }
+        ],
+        "name": "TDS"
+      },
+      {
+        "resourceType": "Organization",
+        "id": "facility-FX001",
+        "identifier": [
+          {
+            "system": "urn:openldr:default_fac",
+            "value": "FX001"
+          }
+        ],
+        "name": "Fake clinic one",
+        "address": [
+          {
+            "district": "Box 0",
+            "state": "1 Fake Street"
+          }
+        ]
+      },
+      {
+        "resourceType": "ServiceRequest",
+        "id": "TZDISAZZFIX00009-obr1",
+        "status": "completed",
+        "intent": "order",
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "code": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_test",
+              "code": "FXP01",
+              "display": "Fake panel one"
+            }
+          ],
+          "text": "Fake panel one"
+        },
+        "identifier": [
+          {
+            "system": "urn:openldr:request-id",
+            "value": "TZDISAZZFIX00009"
+          },
+          {
+            "system": "urn:openldr:obr-set-id",
+            "value": "1"
+          }
+        ],
+        "priority": "routine",
+        "authoredOn": "2019-03-05T08:15:00+03:00",
+        "note": [
+          {
+            "text": "ZZDIA"
+          }
+        ],
+        "contained": [
+          {
+            "resourceType": "PractitionerRole",
+            "id": "requester",
+            "practitioner": {
+              "display": "DR TESTCASE"
+            },
+            "organization": {
+              "identifier": {
+                "system": "urn:openldr:default_fac",
+                "value": "FX001"
+              },
+              "display": "Fake clinic one"
+            }
+          }
+        ],
+        "requester": {
+          "reference": "#requester"
+        },
+        "locationCode": [
+          {
+            "text": "Fake ward two direct"
+          }
+        ],
+        "extension": [
+          {
+            "url": "urn:openldr:ext:registered-by",
+            "valueString": "Fake user"
+          },
+          {
+            "url": "urn:openldr:ext:request-type",
+            "valueCode": "D"
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "therapy"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "ZZTH"
+              }
+            ]
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "ordering-notes"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "FOLD0001"
+              }
+            ]
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "reference-numbers"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "ZZREF0001"
+              }
+            ]
+          },
+          {
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+              {
+                "url": "code",
+                "valueCoding": {
+                  "system": "urn:openldr:cs:request-attribute",
+                  "code": "unique-id"
+                }
+              },
+              {
+                "url": "value",
+                "valueString": "ZZU000001"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "resourceType": "DiagnosticReport",
+        "id": "TZDISAZZFIX00009-obr1",
+        "status": "final",
+        "code": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_test",
+              "code": "FXP01",
+              "display": "Fake panel one"
+            }
+          ],
+          "text": "Fake panel one"
+        },
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "identifier": [
+          {
+            "system": "urn:openldr:request-id",
+            "value": "TZDISAZZFIX00009"
+          },
+          {
+            "system": "urn:openldr:obr-set-id",
+            "value": "1"
+          }
+        ],
+        "resultsInterpreter": [
+          {
+            "display": "ZZT"
+          }
+        ],
+        "specimen": [
+          {
+            "reference": "Specimen/TZDISAZZFIX00009-spec"
+          }
+        ],
+        "effectiveDateTime": "2019-03-04T07:05:00+03:00",
+        "basedOn": [
+          {
+            "reference": "ServiceRequest/TZDISAZZFIX00009-obr1"
+          }
+        ],
+        "performer": [
+          {
+            "identifier": {
+              "system": "urn:openldr:default_lab",
+              "value": "TDS"
+            },
+            "display": "TDS"
+          }
+        ],
+        "result": [
+          {
+            "reference": "Observation/TZDISAZZFIX00009-obs-1"
+          }
+        ]
+      },
+      {
+        "resourceType": "Observation",
+        "id": "TZDISAZZFIX00009-obs-1",
+        "status": "final",
+        "code": {
+          "coding": [
+            {
+              "system": "urn:openldr:default_result",
+              "code": "FXT01",
+              "display": "Made up text"
+            }
+          ],
+          "text": "Made up text"
+        },
+        "subject": {
+          "reference": "Patient/TZDISAZZFIX00009"
+        },
+        "identifier": [
+          {
+            "system": "urn:openldr:obx-set-id",
+            "value": "1"
+          }
+        ],
+        "basedOn": [
+          {
+            "reference": "ServiceRequest/TZDISAZZFIX00009-obr1"
+          }
+        ],
+        "specimen": {
+          "reference": "Specimen/TZDISAZZFIX00009-spec"
+        },
+        "effectiveDateTime": "2019-03-04T07:05:00+03:00",
+        "valueString": "Second run made up text",
+        "referenceRange": [
+          {
+            "text": "0 - 1 made up"
+          }
+        ]
+      }
+    ]
   }
 ]

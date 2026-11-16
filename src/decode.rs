@@ -10,7 +10,7 @@ use crate::codebook::Codebook;
 use crate::dict::Dictionaries;
 use crate::fhir::resources;
 use crate::options::{parse_decode_options, DecodeOptions};
-use crate::payload::PayloadCtx;
+use crate::payload::{run_keys, PayloadCtx};
 use crate::observations::{flatten, supersede};
 use crate::payload_results::to_payload;
 use crate::request::{decode_request, PageRows};
@@ -159,7 +159,7 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
         Ok(r) => r,
         Err(code) => return json!({ "key": key, "held": false, "findings": [], "error": code }),
     };
-    let (kept, _) = supersede(flatten(&req, false));
+    let (kept, _) = supersede(flatten(&req, false), &req.test_orders, &run_keys(&req));
     let twin = twin_key(key, &options.prefix).and_then(|k| twins.find(&k));
     let verdict: Check = check(&SourceFields::from_request(&req), &kept, twin.as_ref(), options.poc_format);
     let check_json = verdict.to_json();

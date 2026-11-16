@@ -73,7 +73,7 @@ pub fn obr_sets(test_orders: &[String]) -> Vec<ObrSet> {
 }
 
 /// `baseIndex` at `obr-sets.ts:42-44`: a second slot is stored at the index plus 100.
-fn base_index(i: f64) -> f64 {
+pub(crate) fn base_index(i: f64) -> f64 {
     if i > 100.0 {
         i - 100.0
     } else {
@@ -140,8 +140,50 @@ fn sort_bases(v: &mut [f64]) {
     }
 }
 
-/// `linkObsToObr` at `obr-sets.ts:89-123`: per panel code, the i-th distinct base index (ascending)
-/// goes to the i-th order of that code. A surplus base, or an unknown code, links to nothing.
+/// Each test code's distinct order numbers (`base_index` of its runs' indexes), sorted as the order
+/// rows sort them (`sort_bases`), codes in first-seen order. `runs` is every run of the request,
+/// as `run_keys` gives them, also a run with no result.
+pub(crate) fn code_bases(runs: &[(String, f64)]) -> Vec<(&str, Vec<f64>)> {
+    let mut bases: Vec<(&str, Vec<f64>)> = Vec::new();
+    for (code, index) in runs {
+        let b = base_index(*index);
+        let pos = match bases.iter().position(|(c, _)| c == code) {
+            Some(p) => p,
+            None => {
+                bases.push((code.as_str(), Vec::new()));
+                bases.len() - 1
+            }
+        };
+        let list = &mut bases[pos].1;
+        if !list.iter().any(|&x| same_value_zero(x, b)) {
+            list.push(b);
+        }
+    }
+    for (_, list) in &mut bases {
+        sort_bases(list);
+    }
+    bases
+}
+
+/// Which order of its test code a run belongs to (fault `runs-per-order`, catalogue A12): the
+/// position of `base` in the code's sorted order numbers `bases`, among the code's `orders`
+/// orders on the registration. A position past the last order is the last order, so a spare run
+/// joins the last order of its test. None when the code has no order, or `base` is not one of
+/// `bases`. `supersede` and `Linker::new` both decide by this, so they cannot disagree.
+pub fn order_of_base(bases: &[f64], orders: usize, base: f64) -> Option<usize> {
+    let last = orders.checked_sub(1)?;
+    let pos = bases.iter().position(|&b| same_value_zero(b, base))?;
+    Some(pos.min(last))
+}
+
+/// How many orders of `code` the registration holds, counted as `obr_sets` counts them: trimmed,
+/// blanks skipped, repeats kept.
+pub(crate) fn order_count(sets: &[ObrSet], code: &str) -> usize {
+    sets.iter().filter(|s| s.panel_code == code).count()
+}
+
+/// `linkObsToObr` at `obr-sets.ts:89-123`, with fault `runs-per-order` fixed: per panel code, each
+/// distinct base index goes to the order `order_of_base` gives. An unknown code links to nothing.
 pub struct Linker {
     /// (panel code, base index, OBR id). Only looked up, so its order never reaches the output.
     links: Vec<(String, f64, u32)>,
@@ -149,28 +191,13 @@ pub struct Linker {
 
 impl Linker {
     pub fn new(sets: &[ObrSet], runs: &[(String, f64)]) -> Linker {
-        // Each code's distinct bases, codes in first-seen order.
-        let mut bases: Vec<(&str, Vec<f64>)> = Vec::new();
-        for (code, index) in runs {
-            let b = base_index(*index);
-            let pos = match bases.iter().position(|(c, _)| c == code) {
-                Some(p) => p,
-                None => {
-                    bases.push((code.as_str(), Vec::new()));
-                    bases.len() - 1
-                }
-            };
-            let list = &mut bases[pos].1;
-            if !list.iter().any(|&x| same_value_zero(x, b)) {
-                list.push(b);
-            }
-        }
         let mut links = Vec::new();
-        for (code, mut list) in bases {
-            sort_bases(&mut list);
-            let slots = sets.iter().filter(|s| s.panel_code == code).map(|s| s.id);
-            for (b, id) in list.into_iter().zip(slots) {
-                links.push((code.to_string(), b, id));
+        for (code, list) in code_bases(runs) {
+            let ids: Vec<u32> = sets.iter().filter(|s| s.panel_code == code).map(|s| s.id).collect();
+            for &b in &list {
+                if let Some(id) = order_of_base(&list, ids.len(), b).and_then(|pos| ids.get(pos)) {
+                    links.push((code.to_string(), b, *id));
+                }
             }
         }
         Linker { links }
@@ -186,8 +213,13 @@ impl Linker {
 /// The linker `lab_requests` builds, from the same inputs, for the steps after it
 /// (`v2-transform.ts:771-785`).
 pub(crate) fn request_linker(req: &Request) -> Linker {
-    let runs: Vec<(String, f64)> = req.test_runs.iter().map(run_key).collect();
-    Linker::new(&obr_sets(&req.test_orders), &runs)
+    Linker::new(&obr_sets(&req.test_orders), &run_keys(req))
+}
+
+/// Every run of the request as `(test code, index)`, by `run_key`: the list `Linker::new` and
+/// `supersede` take, so both see the same runs, also those with no result.
+pub fn run_keys(req: &Request) -> Vec<(String, f64)> {
+    req.test_runs.iter().map(run_key).collect()
 }
 
 /// A run's panel code and index as `toV2` reads them (`v2-transform.ts:781-784`, `:841-846`):
@@ -565,8 +597,7 @@ struct OrderRows {
 /// OBR needs.
 fn order_rows(req: &Request, kept_all: &[Obs], site: &SiteProfile) -> OrderRows {
     let sets = obr_sets(&req.test_orders);
-    let runs: Vec<(String, f64)> = req.test_runs.iter().map(run_key).collect();
-    let linker = Linker::new(&sets, &runs);
+    let linker = Linker::new(&sets, &run_keys(req));
 
     let mut counts: Vec<(u32, usize)> = sets.iter().map(|s| (s.id, 0)).collect();
     for o in kept_all {
@@ -907,7 +938,7 @@ mod tests {
     }
 
     fn kept(req: &Request) -> Vec<Obs> {
-        supersede(flatten(req, false)).0
+        supersede(flatten(req, false), &req.test_orders, &run_keys(req)).0
     }
 
     #[test]
@@ -982,11 +1013,35 @@ mod tests {
     }
 
     #[test]
-    fn a_run_with_no_order_left_links_to_nothing() {
+    fn a_spare_runs_result_links_to_the_last_order() {
+        let sets = obr_sets(&orders(&["P"]));
+        let l = Linker::new(&sets, &runs(&[("P", 1.0), ("P", 2.0)]));
+        assert_eq!(l.obr("P", 1.0), Some(1));
+        assert_eq!(l.obr("P", 2.0), Some(1));
+        // With two orders, a third order number joins the second order, not the first.
+        let sets = obr_sets(&orders(&["P", "Q", "P"]));
+        let l = Linker::new(&sets, &runs(&[("P", 3.0), ("P", 1.0), ("P", 2.0)]));
+        assert_eq!((l.obr("P", 1.0), l.obr("P", 2.0), l.obr("P", 3.0)), (Some(1), Some(3), Some(3)));
+    }
+
+    #[test]
+    fn order_of_base_puts_a_spare_number_in_the_last_order() {
+        let bases = [1.0, 2.0, 3.0];
+        let got: Vec<Option<usize>> = bases.iter().map(|&b| order_of_base(&bases, 2, b)).collect();
+        assert_eq!(got, vec![Some(0), Some(1), Some(1)]);
+        assert!(bases.iter().all(|&b| order_of_base(&bases, 0, b).is_none()));
+        // A number that is not one of the code's is in no order.
+        assert_eq!(order_of_base(&bases, 2, 4.0), None);
+        // NaN is found as `includes` finds it, and minus zero is zero.
+        assert_eq!(order_of_base(&[f64::NAN, 0.0], 2, f64::NAN), Some(0));
+        assert_eq!(order_of_base(&[f64::NAN, 0.0], 2, -0.0), Some(1));
+    }
+
+    #[test]
+    fn a_code_with_no_order_links_to_nothing() {
         let sets = obr_sets(&orders(&["A"]));
         let l = Linker::new(&sets, &runs(&[("A", 1.0), ("A", 2.0), ("B", 1.0)]));
         assert_eq!(l.obr("A", 1.0), Some(1));
-        assert_eq!(l.obr("A", 2.0), None);
         assert_eq!(l.obr("B", 1.0), None);
         assert_eq!(l.obr("A", 3.0), None);
         // Codes are exact: no trim, no case folding.

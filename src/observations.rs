@@ -3,6 +3,7 @@
 //! `detectDisaRejection` (`apps/cli/src/compare/result-mapping.ts`).
 
 use crate::collate::js_locale_compare;
+use crate::payload::{base_index, code_bases, obr_sets, order_count, order_of_base, run_keys};
 use crate::request::{js_number, ItemValue, Request};
 use crate::text::js_trim;
 use serde_json::{json, Value};
@@ -374,40 +375,57 @@ impl RunKey {
     }
 }
 
-/// `supersedePanelIterations` at `result-mapping.ts:487-552`: per panel code, only the latest run
-/// is kept. The dropped runs are listed in Node's order of panel codes, then by index.
-pub fn supersede(obs: Vec<Obs>) -> (Vec<Obs>, Vec<Superseded>) {
-    let mut winner: HashMap<String, RunKey> = HashMap::new();
-    for o in &obs {
+/// What the runs of a test code compete under: the code, and the position among the code's
+/// orders of the order the run belongs to (`order_of_base`). A code with no order on the
+/// registration has no position, so all its runs compete, as in the toolchain.
+type OrderKey = (String, Option<usize>);
+
+/// `supersedePanelIterations` at `result-mapping.ts:487-552`, with fault `runs-per-order` fixed
+/// (catalogue A12): per test code and order, only the latest run is kept. `orders` is the
+/// registration's test orders (`Request::test_orders`) and `runs` every run of the request
+/// (`run_keys`), also a run with no result, so a run's order is the one `Linker::new` links it
+/// to. The dropped runs are listed in Node's order of panel codes, then by index, and each names
+/// the winner of its own order.
+pub fn supersede(obs: Vec<Obs>, orders: &[String], runs: &[(String, f64)]) -> (Vec<Obs>, Vec<Superseded>) {
+    let sets = obr_sets(orders);
+    let bases = code_bases(runs);
+    let order_key = |o: &Obs| -> OrderKey {
+        let list = bases.iter().find(|(c, _)| *c == o.panel_code).map_or(&[][..], |(_, l)| l.as_slice());
+        (o.panel_code.clone(), order_of_base(list, order_count(&sets, &o.panel_code), base_index(o.panel_index)))
+    };
+    let keys: Vec<OrderKey> = obs.iter().map(order_key).collect();
+
+    let mut winner: HashMap<OrderKey, RunKey> = HashMap::new();
+    for (o, key) in obs.iter().zip(&keys) {
         let k = RunKey::of(o);
-        match winner.get(&o.panel_code) {
+        match winner.get(key) {
             Some(cur) if !k.is_later(cur) => {}
             _ => {
-                winner.insert(o.panel_code.clone(), k);
+                winner.insert(key.clone(), k);
             }
         }
     }
 
     let mut kept = Vec::new();
     // Each dropped run in the order first seen, with its count. The order reaches the output.
-    let mut dropped: Vec<(String, RunKey, usize)> = Vec::new();
-    for o in obs {
+    let mut dropped: Vec<(OrderKey, RunKey, usize)> = Vec::new();
+    for (o, key) in obs.into_iter().zip(keys) {
         let k = RunKey::of(&o);
-        if winner.get(&o.panel_code) == Some(&k) {
+        if winner.get(&key) == Some(&k) {
             kept.push(o);
             continue;
         }
-        match dropped.iter_mut().find(|(code, key, _)| *code == o.panel_code && *key == k) {
+        match dropped.iter_mut().find(|(at, run, _)| *at == key && *run == k) {
             Some(entry) => entry.2 += 1,
-            Option::None => dropped.push((o.panel_code, k, 1)),
+            Option::None => dropped.push((key, k, 1)),
         }
     }
 
     let mut superseded: Vec<Superseded> = dropped
         .into_iter()
-        .map(|(panel_code, k, count)| Superseded {
-            superseded_by: winner.get(&panel_code).map_or(0.0, |w| w.panel_index),
-            panel_code,
+        .map(|(key, k, count)| Superseded {
+            superseded_by: winner.get(&key).map_or(0.0, |w| w.panel_index),
+            panel_code: key.0,
             panel_index: k.panel_index,
             observation_count: count,
         })
@@ -528,10 +546,10 @@ impl Superseded {
     }
 }
 
-/// The `observations` stage: `kept` and `superseded` from `supersede(flatten(req, false))`, and
-/// `all` from `flatten(req, true)`.
+/// The `observations` stage: `kept` and `superseded` from `supersede` of `flatten(req, false)` with
+/// the request's orders and runs, and `all` from `flatten(req, true)`.
 pub fn observations_json(req: &Request) -> Value {
-    let (kept, superseded) = supersede(flatten(req, false));
+    let (kept, superseded) = supersede(flatten(req, false), &req.test_orders, &run_keys(req));
     let list = |o: &[Obs]| Value::Array(o.iter().map(Obs::to_toolchain_json).collect());
     json!({
         "kept": list(&kept),
@@ -735,6 +753,126 @@ mod tests {
     const DAY1: &str = "2019-01-01T08:00:00.000Z";
     const DAY2: &str = "2019-01-02T08:00:00.000Z";
 
+    /// Every run of `obs` as a run key, in order, repeats kept: what `run_keys` gives for a request
+    /// whose runs all hold a result.
+    fn keys_of(obs: &[Obs]) -> Vec<(String, f64)> {
+        obs.iter().map(|o| (o.panel_code.clone(), o.panel_index)).collect()
+    }
+
+    fn texts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `supersede` with the registration's `orders` and a run key for every observation's run.
+    fn supersede_ordered(orders: &[&str], obs: Vec<Obs>) -> (Vec<Obs>, Vec<Superseded>) {
+        let runs = keys_of(&obs);
+        supersede(obs, &texts(orders), &runs)
+    }
+
+    /// The test codes and indexes of a list of observations.
+    fn runs_of(obs: &[Obs]) -> Vec<(&str, f64)> {
+        obs.iter().map(|o| (o.panel_code.as_str(), o.panel_index)).collect()
+    }
+
+    #[test]
+    fn a_code_ordered_twice_keeps_each_orders_latest_run() {
+        let (kept, superseded) = supersede_ordered(&["P", "P"], vec![obs("P", 1.0, Some(DAY1)), obs("P", 2.0, Some(DAY2))]);
+        assert_eq!(runs_of(&kept), vec![("P", 1.0), ("P", 2.0)]);
+        assert_eq!(superseded, vec![]);
+    }
+
+    #[test]
+    fn a_rerun_of_one_order_leaves_one_run() {
+        let (kept, superseded) = supersede_ordered(&["P"], vec![obs("P", 1.0, Some(DAY1)), obs("P", 101.0, Some(DAY2))]);
+        assert_eq!(runs_of(&kept), vec![("P", 101.0)]);
+        assert_eq!(superseded, vec![sup("P", 1.0, 101.0, 1)]);
+    }
+
+    #[test]
+    fn two_orders_each_rerun_keep_one_run_each() {
+        let input = vec![obs("P", 1.0, Some(DAY1)), obs("P", 101.0, Some(DAY2)), obs("P", 2.0, Some(DAY1)), obs("P", 102.0, Some(DAY2))];
+        let (kept, superseded) = supersede_ordered(&["P", "P"], input);
+        assert_eq!(runs_of(&kept), vec![("P", 101.0), ("P", 102.0)]);
+        // Each dropped run names the winner of its own order.
+        assert_eq!(superseded, vec![sup("P", 1.0, 101.0, 1), sup("P", 2.0, 102.0, 1)]);
+    }
+
+    #[test]
+    fn a_spare_run_joins_the_last_order() {
+        let (kept, superseded) = supersede_ordered(&["P"], vec![obs("P", 1.0, Some(DAY1)), obs("P", 2.0, Some(DAY2))]);
+        assert_eq!(runs_of(&kept), vec![("P", 2.0)]);
+        assert_eq!(superseded, vec![sup("P", 1.0, 2.0, 1)]);
+    }
+
+    #[test]
+    fn a_spare_run_competes_only_with_the_last_order() {
+        // Run 1 is the latest of all. It still wins only its own order: runs 2 and 3 share the
+        // last order, where the tie of datestamps goes to the higher index.
+        let input = vec![obs("P", 1.0, Some(DAY2)), obs("P", 2.0, Some(DAY1)), obs("P", 3.0, Some(DAY1))];
+        let (kept, superseded) = supersede_ordered(&["P", "P"], input);
+        assert_eq!(runs_of(&kept), vec![("P", 1.0), ("P", 3.0)]);
+        assert_eq!(superseded, vec![sup("P", 2.0, 3.0, 1)]);
+    }
+
+    #[test]
+    fn a_code_not_on_the_registration_keeps_the_old_rule() {
+        // P has no order, so its key is the code alone: one latest run of the code.
+        let (kept, superseded) = supersede_ordered(&["Q"], vec![obs("P", 1.0, Some(DAY1)), obs("P", 2.0, Some(DAY2))]);
+        assert_eq!(runs_of(&kept), vec![("P", 2.0)]);
+        assert_eq!(superseded, vec![sup("P", 1.0, 2.0, 1)]);
+        // With no order at all, the same.
+        let (kept, superseded) = supersede_ordered(&[], vec![obs("P", 1.0, Some(DAY1)), obs("P", 2.0, Some(DAY2))]);
+        assert_eq!(runs_of(&kept), vec![("P", 2.0)]);
+        assert_eq!(superseded, vec![sup("P", 1.0, 2.0, 1)]);
+    }
+
+    #[test]
+    fn one_codes_spare_run_does_not_change_another_code() {
+        let input = vec![obs("P", 1.0, Some(DAY1)), obs("Q", 1.0, Some(DAY1)), obs("P", 2.0, Some(DAY2)), obs("Q", 2.0, Some(DAY2))];
+        let (kept, superseded) = supersede_ordered(&["P", "P", "Q"], input);
+        assert_eq!(runs_of(&kept), vec![("P", 1.0), ("P", 2.0), ("Q", 2.0)]);
+        assert_eq!(superseded, vec![sup("Q", 1.0, 2.0, 1)]);
+    }
+
+    #[test]
+    fn index_100_and_200_share_an_order_number() {
+        // `base_index` keeps 100 as 100 and takes 200 to 100 (catalogue A14), so both are one
+        // order number, with one order or two. The tie of datestamps goes to the higher index.
+        for orders in [&["P"][..], &["P", "P"][..]] {
+            let (kept, superseded) = supersede_ordered(orders, vec![obs("P", 100.0, Option::None), obs("P", 200.0, Option::None)]);
+            assert_eq!(runs_of(&kept), vec![("P", 200.0)], "{orders:?}");
+            assert_eq!(superseded, vec![sup("P", 100.0, 200.0, 1)], "{orders:?}");
+        }
+    }
+
+    #[test]
+    fn the_dropped_list_is_sorted_by_code_then_index() {
+        let input = vec![obs("P", 1.0, Some(DAY1)), obs("P", 101.0, Some(DAY2)), obs("A", 2.0, Some(DAY1)), obs("A", 102.0, Some(DAY2))];
+        let (kept, superseded) = supersede_ordered(&["P", "P", "A", "A"], input);
+        assert_eq!(runs_of(&kept), vec![("P", 101.0), ("A", 102.0)]);
+        assert_eq!(superseded, vec![sup("A", 2.0, 102.0, 1), sup("P", 1.0, 101.0, 1)]);
+    }
+
+    #[test]
+    fn a_run_with_no_result_still_holds_its_order() {
+        // Runs 1, 2 and 3 of a code ordered twice: order numbers 1, 2, 3 go to orders 0, 1, 1.
+        // Run 1 holds no result, so it gives no observation, but it still holds the first
+        // order. Runs 2 and 3 share the last order, and 3 wins it.
+        let runs = vec![("P".to_string(), 1.0), ("P".to_string(), 2.0), ("P".to_string(), 3.0)];
+        let (kept, superseded) = supersede(vec![obs("P", 2.0, Some(DAY1)), obs("P", 3.0, Some(DAY2))], &texts(&["P", "P"]), &runs);
+        assert_eq!(runs_of(&kept), vec![("P", 3.0)]);
+        assert_eq!(superseded, vec![sup("P", 2.0, 3.0, 1)]);
+    }
+
+    #[test]
+    fn the_orders_are_counted_trimmed_and_blanks_skipped() {
+        // " P " and "P" are two orders of P; "  " is none. So runs 1 and 2 each keep an order.
+        let runs = vec![("P".to_string(), 1.0), ("P".to_string(), 2.0)];
+        let (kept, superseded) = supersede(vec![obs("P", 1.0, Some(DAY1)), obs("P", 2.0, Some(DAY2))], &texts(&[" P ", "  ", "P"]), &runs);
+        assert_eq!(runs_of(&kept), vec![("P", 1.0), ("P", 2.0)]);
+        assert_eq!(superseded, vec![]);
+    }
+
     #[test]
     fn the_latest_run_of_a_panel_wins_and_a_tie_goes_to_the_higher_index() {
         let input = vec![
@@ -748,17 +886,19 @@ mod tests {
             obs("P3", 0.0, Some(DAY1)),
             obs("P4", 7.0, Some(DAY1)),
         ];
-        let (kept, superseded) = supersede(input.clone());
+        // Each code ordered once: every run of a code is one order, so the latest run of the code
+        // wins, as the toolchain had it.
+        let (kept, superseded) = supersede_ordered(&["P1", "P2", "P3", "P4"], input.clone());
         // Kept observations keep their order.
         assert_eq!(kept, vec![input[2].clone(), input[3].clone(), input[7].clone(), input[8].clone()]);
         assert_eq!(superseded, vec![sup("P1", 1.0, 3.0, 2), sup("P1", 2.0, 3.0, 1), sup("P2", 4.0, 5.0, 1), sup("P3", 1.0, 0.0, 1)]);
 
         // Same index, different dates: the later date wins and the other is its own dropped run.
-        let (kept, superseded) = supersede(vec![obs("P", 1.0, Some(DAY1)), obs("P", 1.0, Some(DAY2)), obs("P", 1.0, Option::None)]);
+        let (kept, superseded) = supersede_ordered(&["P"], vec![obs("P", 1.0, Some(DAY1)), obs("P", 1.0, Some(DAY2)), obs("P", 1.0, Option::None)]);
         assert_eq!(kept, vec![obs("P", 1.0, Some(DAY2))]);
         assert_eq!(superseded, vec![sup("P", 1.0, 1.0, 1), sup("P", 1.0, 1.0, 1)]);
 
-        assert_eq!(supersede(Vec::new()), (Vec::new(), Vec::new()));
+        assert_eq!(supersede(Vec::new(), &[], &[]), (Vec::new(), Vec::new()));
     }
 
     #[test]
@@ -769,7 +909,7 @@ mod tests {
             input.push(obs(code, 9.0, Option::None));
         }
         input.push(obs("A1", 2.0, Option::None));
-        let (_, superseded) = supersede(input);
+        let (_, superseded) = supersede_ordered(&["b", "A1", "B", "a", "A-1"], input);
         let order: Vec<(&str, f64)> = superseded.iter().map(|s| (s.panel_code.as_str(), s.panel_index)).collect();
         assert_eq!(order, vec![("a", 3.0), ("A-1", 3.0), ("A1", 2.0), ("A1", 3.0), ("b", 3.0), ("B", 3.0)]);
     }

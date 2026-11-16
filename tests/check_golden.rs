@@ -12,6 +12,7 @@ use cdr_source::check_request::{diff_record, SourceFields};
 use cdr_source::check_results::diff_results;
 use cdr_source::dict::Dictionaries;
 use cdr_source::observations::{flatten, supersede};
+use cdr_source::payload::run_keys;
 use cdr_source::options::parse_decode_options;
 use cdr_source::request::{decode_request, PageRows};
 use cdr_source::twin::{find_twin, parse_poc_format, twin_key};
@@ -218,7 +219,7 @@ fn result_check_stage() {
         let twin = find_twin(&case.key, &case.requests, &case.results).unwrap();
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
-        let (kept, _) = supersede(flatten(&request, false));
+        let (kept, _) = supersede(flatten(&request, false), &request.test_orders, &run_keys(&request));
         let results = diff_results(&kept, &twin);
         ran += 1;
         if let Some(d) = diff(&format!("{name}.results"), &f["expected"]["results"], &results.to_toolchain_json()) {
@@ -249,7 +250,7 @@ fn no_output_reason_of_the_result_level_names_the_source_system() {
         let twin = find_twin(&case.key, &case.requests, &case.results).unwrap();
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
-        let (kept, _) = supersede(flatten(&request, false));
+        let (kept, _) = supersede(flatten(&request, false), &request.test_orders, &run_keys(&request));
         let results = diff_results(&kept, &twin);
         for o in &results.observations {
             let reasons = o.reason.iter().chain(o.fields.iter().filter_map(|f| f.reason.as_ref()));
@@ -285,7 +286,7 @@ fn verdict_stage() {
         let format = parse_poc_format(input["options"]["poc_format"].as_str()).unwrap();
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
-        let (kept, _) = supersede(flatten(&request, false));
+        let (kept, _) = supersede(flatten(&request, false), &request.test_orders, &run_keys(&request));
         let rows = |of: &str| input["twins"][of].as_array().cloned().unwrap_or_default();
         let (requests, results) = (rows("requests"), rows("results"));
         let twin = twin_key(input["key"].as_str().unwrap(), &options.prefix).and_then(|k| find_twin(&k, &requests, &results));

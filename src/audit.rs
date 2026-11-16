@@ -13,7 +13,7 @@ use crate::audit_vocab::{
 use crate::codebook::Codebook;
 use crate::dates::{date_parse, fixed_digits, time_value, DAY_MS};
 use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
-use crate::payload::{order_row_times, payload_time, OrderRowTimes};
+use crate::payload::{order_row_times, payload_time, run_keys, OrderRowTimes};
 use crate::request::{js_number, BirthDatesDisagree, Request};
 use crate::site::SiteProfile;
 use crate::text::js_trim;
@@ -686,7 +686,7 @@ fn ordered_panels(req: &Request) -> Vec<String> {
 /// documentation panels and where a test record's header holds the analysis and authorisation
 /// times. `now_ms` is the clock, in milliseconds since 1970.
 pub fn audit(req: &Request, prefix: &str, cb: &Codebook, site: &SiteProfile, now_ms: i64) -> AuditReport {
-    let (observations, superseded) = supersede(flatten(req, false));
+    let (observations, superseded) = supersede(flatten(req, false), &req.test_orders, &run_keys(req));
     let order_rows = order_row_times(req, &observations, site);
     let rejection = rejection(req);
     let lab_number = null_if_empty(Some(&req.lab_number)).unwrap_or_default();
@@ -1877,7 +1877,7 @@ mod tests {
                 .iter()
                 .map(|r| (r["panel_code"]["concept_code"].clone(), r["analysis_at"].clone(), r["authorised_at"].clone()))
                 .collect();
-            let (kept, _) = supersede(flatten(&req, false));
+            let (kept, _) = supersede(flatten(&req, false), &req.test_orders, &run_keys(&req));
             let read: Vec<(Value, Value, Value)> = order_row_times(&req, &kept, opts.site)
                 .iter()
                 .map(|r| {

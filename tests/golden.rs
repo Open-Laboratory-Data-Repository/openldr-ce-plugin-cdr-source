@@ -916,12 +916,18 @@ fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
         moved_fixtures += 1;
         // The dates-out-of-order operations replace whole finding lists, so they hold only after
         // this fault's operations. They are left out, and the dates finding taken off the build.
-        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != fault && op["fault"] != DATES_FAULT).collect();
+        // The runs-per-order operations replace the whole FHIR resource list, which holds the
+        // date of birth this fault takes out, so they too hold only after it. They are left out,
+        // and the leaves they move are not counted here (`runs_moved_leaves`).
+        let others: Vec<Value> = ops.iter().filter(|op| op["fault"] != fault && op["fault"] != DATES_FAULT && op["fault"] != RUNS_FAULT).cloned().collect();
         for (stage, build) in BUILDS {
             let mut e = f["expected"][stage].clone();
             apply_overrides(&mut e, &others, stage).unwrap();
+            let runs = runs_moved_leaves(&f, &ops, stage);
             for p in moved(&e, &without_dates_finding(build(&f["input"]).unwrap())) {
-                shown.insert((stage.to_string(), generic(&p)));
+                if !runs.contains(&p) {
+                    shown.insert((stage.to_string(), generic(&p)));
+                }
             }
         }
     }
@@ -931,6 +937,50 @@ fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
 }
 
 const DATES_FAULT: &str = "dates-out-of-order";
+const RUNS_FAULT: &str = "runs-per-order";
+
+/// The leaves of one stage that the runs-per-order operations of `ops` move: the fixture's
+/// expected value with every operation applied, against the same with all but those. Both apply
+/// in file order, so each holds.
+fn runs_moved_leaves(f: &Value, ops: &[Value], stage: &str) -> BTreeSet<String> {
+    let before: Vec<Value> = ops.iter().filter(|op| op["fault"] != RUNS_FAULT).cloned().collect();
+    let (mut a, mut b) = (f["expected"][stage].clone(), f["expected"][stage].clone());
+    apply_overrides(&mut a, &before, stage).unwrap();
+    apply_overrides(&mut b, ops, stage).unwrap();
+    moved(&a, &b).into_iter().collect()
+}
+
+#[test]
+fn runs_per_order_moves_the_paths_the_real_data_check_allows() {
+    // Each fixture with a runs-per-order operation, against its expected value with every other
+    // fault's operations applied (they come first in the file): every path that differs from the
+    // plugin's value. Each must be a path the real-data check allows for the fault.
+    let mut shown = BTreeSet::new();
+    let mut moved_fixtures = BTreeSet::new();
+    for (name, f) in fixtures() {
+        let ops = overrides_for(&name).unwrap();
+        if !ops.iter().any(|op| op["fault"] == RUNS_FAULT) {
+            continue;
+        }
+        moved_fixtures.insert(name.clone());
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != RUNS_FAULT).collect();
+        for (stage, build) in BUILDS {
+            let mut e = f["expected"][stage].clone();
+            apply_overrides(&mut e, &others, stage).unwrap();
+            for p in moved(&e, &build(&f["input"]).unwrap()) {
+                shown.insert((stage.to_string(), generic(&p)));
+            }
+        }
+    }
+    let want: BTreeSet<String> = ["panel-ordered-twice-two-runs", "two-runs"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(moved_fixtures, want, "fixtures the runs fix moves");
+    // The observations, the audit, the payload and FHIR all move; the request does not.
+    let stages: BTreeSet<&str> = shown.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(stages, BTreeSet::from(["observations", "audit", "payload", "fhir"]));
+    let allowed = allowed_paths(RUNS_FAULT);
+    let unlisted: Vec<_> = shown.difference(&allowed).collect();
+    assert!(unlisted.is_empty(), "moved and not listed for runs-per-order: {unlisted:?}");
+}
 
 /// An audit or a payload as it was before the dates rule: its last finding taken off when it is
 /// of class `dates_out_of_order`, the worst severity worked out again from the rest, and the

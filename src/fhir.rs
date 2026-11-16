@@ -14,7 +14,7 @@
 
 use crate::audit_vocab::is_numeric_type_char;
 use crate::observations::{flatten, js_string, supersede, Obs, ObsValue};
-use crate::payload::{is_documentation, PayloadCtx, LAB_SYSTEM_ID};
+use crate::payload::{is_documentation, run_keys, PayloadCtx, LAB_SYSTEM_ID};
 use crate::request::{js_number, Request};
 use crate::text::{fhir_datetime, fhir_id, fhir_text, is_tz_offset, js_trim, parse_range};
 use serde_json::{json, Map, Value};
@@ -747,7 +747,7 @@ pub fn documentation(req: &Request, payload: &Value, ctx: &PayloadCtx) -> Result
     }
     let based_on = format!("ServiceRequest/{root}-obr{}", template(first.get("obr_set_id")));
     let authored = fhir_datetime(coalesce(first, &["received_at", "collected_datetime", "taken_datetime"]), tz);
-    let (kept, _) = supersede(flatten(req, false));
+    let (kept, _) = supersede(flatten(req, false), &req.test_orders, &run_keys(req));
     let docs: Vec<&Obs> = kept.iter().filter(|o| is_documentation(o, ctx)).collect();
     let describe = |code: &str| ctx.cb.param_entry(code).map(|p| p.description.clone());
     let dctx = DocCtx {

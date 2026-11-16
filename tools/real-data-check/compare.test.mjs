@@ -76,7 +76,7 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
 /**
  * A made-up run. `requests` is a list of { key, ts, rs, births, reg } where `ts` and `rs` are the
  * payload stage and request stage values for that request, `births` the number of birth rows (or
- * the rows themselves), `taken` the taken rows when given, and
+ * the rows themselves), `taken` the taken rows when given, `tests` the test rows when given, and
  * `reg` the registration record, a Buffer, or undefined for no registration row. `req` and `pay`,
  * when given, are the request and payload stages of both sides, under the compared stage. `also`,
  * when given, is { stage: { ts, rs } }, one more stage per side, under the compared stage.
@@ -96,7 +96,8 @@ function runOf(requests, { stage = 'payload' } = {}) {
   const registration = (r) => (r.reg ? { registration: [{ REGDAT4_STATUS: r.reg.toString('base64') }] } : {});
   const births = (r) => (Array.isArray(r.births) ? r.births : Array(r.births ?? 0).fill({}));
   const taken = (r) => (r.taken ? { taken: r.taken } : {});
-  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: births(r), ...taken(r), ...registration(r) } }) + '\n').join('');
+  const tests = (r) => (r.tests ? { tests: r.tests } : {});
+  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: births(r), ...taken(r), ...tests(r), ...registration(r) } }) + '\n').join('');
   writeFileSync(join(d, 'raw.ndjson'), raw);
   return d;
 }
@@ -1849,4 +1850,259 @@ test('taken-date-by-collected: the plugin\'s own check reads the taken date as i
   assert.equal(old.status, 1, old.stdout);
   assert.match(old.stdout, takenNotHeld(1));
   assert.equal(run({ ...check(row('2019-03-04')), request: { fields: [], summary: {} } }).status, 1);
+});
+
+// ---- runs-per-order ----
+//
+// Made-up requests with one test code, FXP01, ordered once or twice on the registration (bytes 187
+// and 194), and runs at indexes 1 to 3, a day apart, each with one count FXN01 equal to its index.
+// The tool kept the latest run of the code across its orders; the plugin keeps each order's own
+// latest run, and a spare run joins the last order. `runsSide` writes one side's four stages for
+// a list of kept and dropped runs, the status of each order and each result as [run, order].
+
+const RUN_DAYS = ['2019-03-06T10:11:12.000Z', '2019-03-07T10:11:12.000Z', '2019-03-08T10:11:12.000Z'];
+const runObs = (index) => ({
+  panelCode: 'FXP01', panelIndex: index, datestamp: RUN_DAYS[index - 1], orderIndex: 0, paramCode: 'FXN01',
+  paramDesc: 'Made up count', value: index, valueStr: String(index), rawValue: 'r', type: '\u0001', isResulted: true,
+});
+const droppedRun = (index, by) => ({ panelCode: 'FXP01', panelIndex: index, supersededBy: by, observationCount: 1 });
+const droppedFinding = (index, by) => ({
+  class: 'panel_iterations_superseded',
+  severity: 'info',
+  message: `Panel "FXP01" iteration ${index} (1 observation) was superseded by iteration ${by}.`,
+  panel_code: 'FXP01',
+  panel_index: index,
+  details: { superseded_by_panel_index: by, observation_count: 1, panel_description: 'Fake panel one' },
+});
+const ordersReg = (n) => regRecord(Array.from({ length: n }, (_, i) => [187 + i * 7, [...Buffer.from('FXP01')]]));
+const testRows = (...indexes) => indexes.map((i) => ({ TESTCODE: 'FXP01', TESTINDEX: i }));
+const EFFECTIVE = '2019-03-04T07:05:00+03:00';
+const labResult = (index, obr) => ({
+  source_test_code: 'FXP01', obr_set_id: obr, obx_set_id: 1, observation_code: { concept_code: 'FXN01' },
+  result_value: String(index), numeric_value: index, raw_result: { disa_type_code: 1, raw_value: 'r' },
+});
+const obsResource = (n, index, obr) => ({
+  resourceType: 'Observation', id: `R-obs-${n}`, status: 'final', code: { coding: [{ code: 'FXN01' }] },
+  identifier: [{ system: 'urn:openldr:obx-set-id', value: '1' }], basedOn: [{ reference: `ServiceRequest/R-obr${obr}` }],
+  effectiveDateTime: EFFECTIVE, valueQuantity: { value: index },
+});
+
+function runsSide({ all, kept, dropped, statuses, results }) {
+  const found = dropped.map(([i, by]) => droppedFinding(i, by));
+  const worst = found.length ? 'info' : null;
+  const resources = [{ resourceType: 'Patient', id: 'P' }];
+  statuses.forEach((s, i) => {
+    const obr = i + 1;
+    const mine = results.map(([, o], n) => [o, n + 1]).filter(([o]) => o === obr).map(([, n]) => ({ reference: `Observation/R-obs-${n}` }));
+    resources.push({ resourceType: 'ServiceRequest', id: `R-obr${obr}`, status: 'completed' });
+    resources.push({ resourceType: 'DiagnosticReport', id: `R-obr${obr}`, status: { I: 'partial', F: 'final', R: 'registered' }[s], effectiveDateTime: EFFECTIVE, ...(mine.length ? { result: mine } : {}) });
+  });
+  results.forEach(([index, obr], n) => resources.push(obsResource(n + 1, index, obr)));
+  return {
+    observations: { kept: kept.map(runObs), superseded: dropped.map(([i, by]) => droppedRun(i, by)), all: all.map(runObs) },
+    audit: { scanned_observations: kept.length, anomalies: found, max_severity: worst },
+    payload: {
+      lab_requests: statuses.map((s, i) => ({ obr_set_id: i + 1, panel_code: { concept_code: 'FXP01' }, result_status: s })),
+      lab_results: results.map(([index, obr]) => labResult(index, obr)),
+      ...(found.length ? { data_quality: { max_severity: worst, audited_at: NOW, anomalies: found } } : {}),
+    },
+    fhir: { resources },
+  };
+}
+
+// Ordered twice, runs 1 and 2: each order keeps its run.
+const TWICE = {
+  tool: runsSide({ all: [1, 2], kept: [2], dropped: [[1, 2]], statuses: ['I', 'F'], results: [[2, 2]] }),
+  plugin: runsSide({ all: [1, 2], kept: [1, 2], dropped: [], statuses: ['F', 'F'], results: [[1, 1], [2, 2]] }),
+};
+// Ordered twice, runs 1 to 3: run 3 is a spare run, so it joins order 2 and drops run 2. The tool
+// kept run 3 only, and linked it to no order.
+const SPARE = {
+  tool: runsSide({ all: [1, 2, 3], kept: [3], dropped: [[1, 3], [2, 3]], statuses: ['I', 'I'], results: [] }),
+  plugin: runsSide({ all: [1, 2, 3], kept: [1, 3], dropped: [[2, 3]], statuses: ['F', 'F'], results: [[1, 1], [3, 2]] }),
+  tests: testRows(1, 2, 3),
+};
+// Ordered twice, runs 1 to 3, run 1 with no result: it still holds order 1, so runs 2 and 3 share
+// order 2. The kept runs are the tool's; run 3's result now links to order 2.
+const EMPTY_FIRST = {
+  tool: runsSide({ all: [2, 3], kept: [3], dropped: [[2, 3]], statuses: ['I', 'I'], results: [] }),
+  plugin: runsSide({ all: [2, 3], kept: [3], dropped: [[2, 3]], statuses: ['I', 'F'], results: [[3, 2]] }),
+  tests: testRows(1, 2, 3),
+};
+// Ordered once, runs 1 and 2: run 2 is a spare run of the one order, and its result now links to it.
+const ONCE = {
+  tool: runsSide({ all: [1, 2], kept: [2], dropped: [[1, 2]], statuses: ['I'], results: [] }),
+  plugin: runsSide({ all: [1, 2], kept: [2], dropped: [[1, 2]], statuses: ['F'], results: [[2, 1]] }),
+  reg: ordersReg(1),
+};
+
+const RUNS_STAGES = ['observations', 'audit', 'payload', 'fhir'];
+/** One request of `c`, its plugin side changed by `edit`, compared with the own allowed file. */
+function runsRun(c, edit = () => {}, { reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows(1, 2) } = {}) {
+  const plugin = structuredClone(c.plugin);
+  edit(plugin);
+  const also = Object.fromEntries(RUNS_STAGES.slice(1).map((s) => [s, { ts: c.tool[s], rs: plugin[s] }]));
+  const d = runWithDict([{ key: 'ZZFIX00001', ts: c.tool.observations, rs: plugin.observations, reg, tests, also }], { stage: 'observations' });
+  return compareWith(d, ownAllowed);
+}
+const stageBlock = (out, stage) => out.split('== stage ').find((b) => b.startsWith(`${stage} ==`)) ?? '';
+const runsNotHeld = (n) => new RegExp(`kept runs of each order not held: ${n} requests`);
+/** The run fails, and the rule's own count says so in `stage`. */
+function failsAt(r, stage) {
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(stageBlock(r.stdout, stage), runsNotHeld(1), stage);
+}
+
+test('runs-per-order: each order keeps its own latest run, in every stage', () => {
+  for (const [name, c] of Object.entries({ TWICE, SPARE, EMPTY_FIRST, ONCE })) {
+    const r = runsRun(c);
+    assert.equal(r.status, 0, name + '\n' + r.stdout + r.stderr);
+    for (const stage of RUNS_STAGES) assert.match(stageBlock(r.stdout, stage), runsNotHeld(0), `${name} ${stage}`);
+  }
+  const r = runsRun(TWICE);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(r.stdout, stage), /allowed runs-per-order: requests 1, fields [1-9]/, stage);
+  // The dropped-run finding goes in the audit and in the payload's block.
+  assert.match(stageBlock(r.stdout, 'audit'), /allowed runs-per-order: requests 1, fields \d+\n {2}findings that appear or go: 1 requests/);
+});
+
+test('runs-per-order: a kept run too many fails', () => {
+  // Ordered once: runs 1 and 2 are one order, so keeping both is one too many.
+  failsAt(runsRun(TWICE, () => {}, { reg: ordersReg(1) }), 'observations');
+  // Ordered twice with a spare run: run 2 is dropped by run 3.
+  failsAt(runsRun(SPARE, (p) => {
+    p.observations.kept = [1, 2, 3].map(runObs);
+    p.observations.superseded = [];
+  }), 'observations');
+});
+
+test('runs-per-order: a kept run too few fails', () => {
+  failsAt(runsRun(TWICE, (p) => {
+    p.observations.kept = [runObs(2)];
+  }), 'observations');
+  failsAt(runsRun(SPARE, (p) => {
+    p.observations.kept = [runObs(1)];
+  }), 'observations');
+});
+
+test('runs-per-order: a dropped run named, counted or ordered wrongly fails', () => {
+  failsAt(runsRun(SPARE, (p) => {
+    p.observations.superseded = [droppedRun(2, 1)];
+  }), 'observations');
+  failsAt(runsRun(SPARE, (p) => {
+    p.observations.superseded = [{ ...droppedRun(2, 3), observationCount: 2 }];
+  }), 'observations');
+  failsAt(runsRun(SPARE, (p) => {
+    p.observations.superseded = [droppedRun(1, 3), droppedRun(2, 3)];
+  }), 'observations');
+  // A run with no result still holds its order: keeping runs 2 and 3 apart is wrong.
+  failsAt(runsRun(EMPTY_FIRST, (p) => {
+    p.observations.kept = [2, 3].map(runObs);
+    p.observations.superseded = [];
+  }), 'observations');
+});
+
+test('runs-per-order: the dropped-run findings are worked out again', () => {
+  // The tool's findings kept, a wrong message or count, or the run 1 finding left in the payload.
+  failsAt(runsRun(SPARE, (p) => {
+    p.audit.anomalies = [droppedFinding(1, 3), droppedFinding(2, 3)];
+  }), 'audit');
+  failsAt(runsRun(SPARE, (p) => {
+    p.audit.anomalies = [{ ...droppedFinding(2, 3), message: 'Panel "FXP01" iteration 2 (1 observation) was superseded by iteration 9.' }];
+  }), 'audit');
+  failsAt(runsRun(TWICE, (p) => {
+    p.audit.scanned_observations = 1;
+  }), 'audit');
+  failsAt(runsRun(SPARE, (p) => {
+    p.payload.data_quality.anomalies = [droppedFinding(1, 3), droppedFinding(2, 3)];
+  }), 'payload');
+  // The block goes with its last finding; a block left with none fails.
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.data_quality = { max_severity: null, audited_at: NOW, anomalies: [] };
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.audit.max_severity = 'info';
+  }), 'audit');
+});
+
+test('runs-per-order: a result of a dropped run in the payload fails', () => {
+  failsAt(runsRun(SPARE, (p) => {
+    p.payload.lab_results.push({ ...labResult(2, 2), obx_set_id: 2 });
+  }), 'payload');
+  failsAt(runsRun(SPARE, (p) => {
+    p.payload.lab_results[1] = labResult(2, 2);
+  }), 'payload');
+  // A result missing, of the wrong value, or on the wrong order.
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_results.shift();
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_results[0].result_value = '9';
+  }), 'payload');
+  failsAt(runsRun(ONCE, (p) => {
+    p.payload.lab_results[0].obr_set_id = 2;
+  }), 'payload');
+  // A moved order with a result is reviewed or not, never in progress; an order that did not move
+  // keeps its status.
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[0].result_status = 'I';
+  }), 'payload');
+  failsAt(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[1].result_status = 'R';
+  }), 'payload');
+  assert.equal(runsRun(TWICE, (p) => {
+    p.payload.lab_requests[0].result_status = 'R';
+    p.fhir.resources[2].status = 'registered';
+  }).status, 0);
+});
+
+test('runs-per-order: FHIR reports and observations follow the results', () => {
+  failsAt(runsRun(TWICE, (p) => {
+    p.fhir.resources[2].status = 'partial';
+  }), 'fhir');
+  failsAt(runsRun(TWICE, (p) => {
+    p.fhir.resources[5].valueQuantity.value = 9;
+  }), 'fhir');
+  failsAt(runsRun(TWICE, (p) => {
+    p.fhir.resources[4].result = [{ reference: 'Observation/R-obs-1' }];
+  }), 'fhir');
+  failsAt(runsRun(TWICE, (p) => {
+    p.fhir.resources.pop();
+  }), 'fhir');
+  failsAt(runsRun(ONCE, (p) => {
+    p.fhir.resources[3].basedOn = [{ reference: 'ServiceRequest/R-obr2' }];
+  }), 'fhir');
+  // A ServiceRequest is not this fault's: the checks hold, and the request still differs there.
+  const r = runsRun(TWICE, (p) => {
+    p.fhir.resources[1].status = 'revoked';
+  });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(stageBlock(r.stdout, 'fhir'), runsNotHeld(0));
+  assert.match(stageBlock(r.stdout, 'fhir'), /allowed runs-per-order: requests 0/);
+  assert.match(stageBlock(r.stdout, 'fhir'), /differs 3 of 6 {2}\.resources\[\]\.status/);
+});
+
+test('runs-per-order: a gated request that equals the tool fails', () => {
+  for (const c of [TWICE, SPARE, EMPTY_FIRST, ONCE]) {
+    const r = runsRun(c, (p) => Object.assign(p, structuredClone(c.tool)));
+    assert.equal(r.status, 1, r.stdout);
+    // Every stage the recompute moves says so: the observations where the kept runs moved, the
+    // payload and FHIR where a result moved.
+    const moved = c === EMPTY_FIRST || c === ONCE ? ['payload', 'fhir'] : RUNS_STAGES;
+    for (const stage of moved) assert.match(stageBlock(r.stdout, stage), runsNotHeld(1), stage);
+  }
+});
+
+test('runs-per-order: a request outside the gate with a differing kept list fails', () => {
+  const outside = (o) => {
+    const r = runsRun(TWICE, () => {}, o);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageBlock(r.stdout, 'observations'), /allowed runs-per-order: requests 0, fields 0/);
+    assert.match(stageBlock(r.stdout, 'observations'), runsNotHeld(0));
+  };
+  // No test rows, so no order number; one order number only; the code not on the registration.
+  outside({ tests: [] });
+  outside({ tests: testRows(1, 101) });
+  outside({ reg: regRecord([[187, [...Buffer.from('FXP02')]]]) });
+  // No registration row at all.
+  outside({ reg: null });
 });

@@ -28,7 +28,7 @@ use cdr_source::dict::Dictionaries;
 use cdr_source::fhir::resources;
 use cdr_source::observations::{flatten, observations_json, supersede};
 use cdr_source::options::{parse_decode_options, DecodeOptions};
-use cdr_source::payload::PayloadCtx;
+use cdr_source::payload::{run_keys, PayloadCtx};
 use cdr_source::payload_results::to_payload;
 use cdr_source::request::{decode_request, PageRows};
 use check_form::check_form;
@@ -162,7 +162,7 @@ fn line_entry(line: &str, dict: &Dictionaries, cb: &Codebook, options: &DecodeOp
 
 /// The `check` stage in the toolchain's form, from the plugin's own decode.
 fn check_stage(req: &cdr_source::request::Request, key: &str, requests: &[Value], results: &[Value], options: &DecodeOptions) -> Value {
-    let (kept, _) = supersede(flatten(req, false));
+    let (kept, _) = supersede(flatten(req, false), &req.test_orders, &run_keys(req));
     check_form(&SourceFields::from_request(req), &kept, key, requests, results, options)
 }
 

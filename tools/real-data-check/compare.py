@@ -16,11 +16,13 @@ with every [n] written []. A differing field is allowed when its path is listed 
 the rule of that entry's fault, in RULES below, holds for the field's two values. A request whose
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
-rule reads <dir>/dict.json, and exits with 2 when that file cannot be read. The date-with-no-time,
-no-age-no-birth-date, age-in-days, birth-date-estimated, birth-date-by-age and
-taken-date-by-collected rules read each request's registration record, birth rows and taken rows in
-<dir>/raw.ndjson. The dates-out-of-order, age-in-days and birth-date-by-age rules read the plugin's
-own request and payload stages of the same request, and taken-date-by-collected its own check.
+rule reads <dir>/dict.json, and exits with 2 when that file cannot be read; so does the
+runs-per-order rule. The date-with-no-time, no-age-no-birth-date, age-in-days,
+birth-date-estimated, birth-date-by-age, taken-date-by-collected and runs-per-order rules read
+each request's registration record, birth rows, taken rows and test rows in <dir>/raw.ndjson. The
+dates-out-of-order, age-in-days and birth-date-by-age rules read the plugin's own request and
+payload stages of the same request, and taken-date-by-collected its own check. The runs-per-order
+rule reads every stage of both sides of the same request.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -112,7 +114,7 @@ def run_clock(path):
     run = run if isinstance(run, dict) else {}
     options = run.get('options') if isinstance(run.get('options'), dict) else {}
     text = lambda v: v if isinstance(v, str) else None
-    return {'now': text(run.get('now')), 'tz': text(options.get('tz'))}
+    return {'now': text(run.get('now')), 'tz': text(options.get('tz')), 'site': text(options.get('site'))}
 
 
 def birth_counts(path):
@@ -352,6 +354,61 @@ def taken_from_index(days, record):
     return days[on_day if on_day is not None else min(days)]
 
 
+# JavaScript's `trim` set, every character `js_trim` in `src/text.rs` strips.
+JS_SPACE = '\t\n\v\f\r                  　﻿'
+
+
+def js_trim(text):
+    return text.strip(JS_SPACE)
+
+
+def registration_orders(record):
+    """The registration's test orders, as `registration` in `src/records.rs` reads them and
+    `obr_sets` in `src/payload.rs` counts them: 20 slots of 7 bytes from byte 187, the code the
+    first 5 characters, Latin-1, NUL read as space, trimmed. A blank slot is no order. Repeats are
+    kept, in slot order."""
+    out = []
+    for slot in range(20):
+        start = 187 + slot * 7
+        code = js_trim(record[start:start + 7][:5].decode('latin-1').replace('\0', ' '))
+        if code:
+            out.append(code)
+    return out
+
+
+def run_keys_of(rows):
+    """Every run of the request as (test code, index), as `run_keys` in `src/payload.rs` reads the
+    `tests` rows: `TESTCODE` trimmed (a number as its text), `TESTINDEX` as a number, else 0. A run
+    with no result is in it too."""
+    tests = rows.get('tests') if isinstance(rows, dict) else None
+    out = []
+    for row in tests if isinstance(tests, list) else []:
+        if not isinstance(row, dict):
+            continue
+        code, index = row.get('TESTCODE'), row.get('TESTINDEX')
+        number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        code = code if isinstance(code, str) else str(code) if number(code) else ''
+        out.append((js_trim(code), float(index) if number(index) else 0.0))
+    return out
+
+
+def base_index(index):
+    """`base_index` in `src/payload.rs`: an index above 100 less 100. So 100 stays 100 and 200 is
+    100 (catalogue A14)."""
+    return index - 100 if index > 100 else index
+
+
+def code_bases(runs):
+    """`code_bases` in `src/payload.rs`: test code -> its distinct order numbers, ascending."""
+    out = {}
+    for code, index in runs:
+        bases = out.setdefault(code, [])
+        b = base_index(index)
+        if b not in bases:
+            bases.append(b)
+    return {code: sorted(bases) for code, bases in out.items()}
+
+
 class Facts:
     """What the request's own registration record, birth rows and taken rows hold. `zero_time`,
     `timed` and `datetimes` are as `record_dates` gives them. `age` is as `age_of` gives it. `birth`
@@ -360,8 +417,12 @@ class Facts:
     rows give (`taken_days`) and `taken` the date `taken_from_index` takes from them."""
 
     def __init__(self, zero_time=None, age=(1, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None,
-                 birth_count=0, noted=None, taken_count=0, taken=None):
+                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None):
         self.birth = birth
+        # The registration's test orders (`registration_orders`) and every run's test code and
+        # index (`run_keys_of`), for `runs-per-order`. `cache` keeps that rule's recompute.
+        self.orders, self.runs = list(orders or ()), list(runs or ())
+        self.cache = {}
         self.birth_count, self.noted = birth_count, noted
         self.taken_count, self.taken = taken_count, taken
         self.zero_time = zero_time or {}
@@ -427,6 +488,14 @@ class Facts:
         them (`taken_from_index`), as the request stage holds it. Else None."""
         return self.taken if self.readable and self.taken_count >= 2 else None
 
+    @property
+    def runs_gate(self):
+        """The gate of `runs-per-order`: a test code whose runs hold two or more order numbers
+        (`code_bases`) and that the registration orders at least once."""
+        if not self.readable:
+            return False
+        return any(len(bases) >= 2 and code in self.orders for code, bases in code_bases(self.runs).items())
+
 
 # A request with no readable record: neither gate holds.
 NO_FACTS = Facts()
@@ -451,6 +520,7 @@ def registration_facts(path):
                 out[obj['key']] = Facts(
                     zero_time, age_of(record), birth is not None, True, timed, datetimes, birth,
                     len(birth_days(rows)), births_noted(rows, record), len(taken), taken_from_index(taken, record),
+                    registration_orders(record), run_keys_of(rows),
                 )
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
@@ -1500,6 +1570,521 @@ def taken_wrong(f):
     return False
 
 
+# ---- runs-per-order ----
+#
+# The tool kept only the latest run of a test code across all its orders. The plugin keeps the
+# latest run of each order (`supersede` in `src/observations.rs`): a run's order is the position of
+# its order number (`base_index`) among the code's sorted order numbers, and a number past the last
+# order joins the last order (`order_of_base` in `src/payload.rs`). The results are linked to the
+# orders by the same rule (`Linker::new`). A code with no order keeps the old rule. The rule is
+# gated on the request's own raw rows (`Facts.runs_gate`), and works the kept and dropped runs out
+# again from the tool's own full list of observations (`observations.all` in ts.ndjson) and the
+# raw rows: `runs_recompute`. It first checks that the old rule on the same list gives the tool's
+# own kept and dropped lists, so the recompute is vouched for by the tool. `runs_wrong` runs every
+# check on every request in the gate, whether or not a field differs.
+
+RUNS_FAULT = 'runs-per-order'
+SUPERSEDED_CLASS = 'panel_iterations_superseded'
+# The type bytes whose value is a code (`is_coded_type` in `src/observations.rs`).
+CODED_TYPES = {0, 3, 4, 11, 12}
+NUMERIC_TYPES = {1, 2}
+# The site's form panels, whose results are documentation (`doc_panels` in `src/site.rs`).
+DOC_PANELS = {'tanzania': {'ARTID', 'EIDID', 'VLID'}}
+# The parameter contexts of a questionnaire item (`QUESTIONNAIRE_CONTEXTS` in `src/codebook.rs`).
+QUESTIONNAIRE_CONTEXTS = {77, 88, 101, 102, 108, 110, 112, 131, 132, 133, 134, 135, 136, 137, 150, 155}
+# `toReportStatus` in `src/fhir.rs`.
+REPORT_STATUS = {'F': 'final', 'P': 'preliminary', 'C': 'corrected', 'X': 'cancelled', 'R': 'registered', 'I': 'partial'}
+
+
+def questionnaire_codes(path):
+    """The codes of the parameters in <dir>/dict.json whose context is a questionnaire context, as
+    `Codebook::from_rows` keys them: bytes 4 to 10, Latin-1, a control byte or DEL read as space,
+    trimmed, the first record of a code winning. Context is byte 121, and 0 or 32 is none. None
+    when the file cannot be read."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            rows = json.load(f)['parameters']
+        seen, out = set(), set()
+        for row in rows:
+            record = base64.b64decode(row['PARMDICT_STATUS'])
+            code = js_trim(''.join(' ' if b <= 0x1f or b == 0x7f else chr(b) for b in record[4:11]))
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            if len(record) > 121 and record[121] not in (0, 32) and record[121] in QUESTIONNAIRE_CONTEXTS:
+                out.add(code)
+        return out
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def value_empty(v):
+    """`is_value_empty` in `src/observations.rs`, for a value as JSON writes it: null is a number
+    that is not finite, a text is empty when every character is at most 32 or DEL."""
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return all(ord(c) <= 32 or c == '\x7f' for c in v)
+    return False
+
+
+def shaped(text, lengths, sep):
+    """Digits with `sep` at bytes 2 and 5, of one of `lengths` bytes (`is_date_shape`, `is_time_shape`)."""
+    b = text.encode('utf-8')
+    return len(b) in lengths and all(c == sep if i in (2, 5) else 0x30 <= c <= 0x39 for i, c in enumerate(b))
+
+
+def flatten_keeps(o):
+    """True when `flatten(req, false)` in `src/observations.rs` keeps this item of
+    `flatten(req, true)`, the tool's `observations.all`."""
+    t, v, raw = ord(o['type']), o['value'], o['rawValue']
+    empty = value_empty(v)
+    if t in (7, 8):
+        if empty:
+            return False
+        if isinstance(v, str):
+            if any(ord(c) < 0x20 for c in v):
+                return False
+            if not (shaped(js_trim(v), (10,), 0x2f) if t == 7 else shaped(js_trim(v), (2, 5, 8), 0x3a)):
+                return False
+    elif t in CODED_TYPES:
+        if empty and value_empty(raw):
+            return False
+    elif empty:
+        return False
+    if not o['isResulted'] and not (t in CODED_TYPES and js_trim(raw) != ''):
+        return False
+    if isinstance(v, str):
+        s = js_trim(v)
+        if len(s.encode('utf-16-le')) <= 2 and t in (5, 6) and s == js_trim(raw):
+            return False
+        if s.lower() == 'information missing':
+            return False
+    return o['paramCode'] not in ('RJREA', 'RJREM')
+
+
+class OrderLinks:
+    """Which order each run belongs to. `spare` False is the tool's rule (`linkObsToObr`): the
+    i-th order number of a code goes to its i-th order, and a number past the last order to none.
+    `spare` True is the plugin's (`order_of_base`): such a number goes to the last order."""
+
+    def __init__(self, orders, runs, spare):
+        self.ids = {}
+        for n, code in enumerate(orders, 1):
+            self.ids.setdefault(code, []).append(n)
+        self.bases, self.spare = code_bases(runs), spare
+
+    def position(self, code, index):
+        ids, bases, b = self.ids.get(code, []), self.bases.get(code, []), base_index(index)
+        if not ids or b not in bases:
+            return None
+        p = bases.index(b)
+        return min(p, len(ids) - 1) if self.spare else (p if p < len(ids) else None)
+
+    def obr(self, code, index):
+        p = self.position(code, index)
+        return None if p is None else self.ids[code][p]
+
+
+def run_of(o):
+    return (o['datestamp'], o['panelIndex'])
+
+
+def later(a, b):
+    """`is_later` in `src/observations.rs`: the later datestamp, none being earliest, then the
+    higher index."""
+    if a[0] != b[0]:
+        return (a[0] is not None, a[0] or '') > (b[0] is not None, b[0] or '')
+    return a[1] > b[1]
+
+
+def supersede_obs(obs, key_of):
+    """`supersede`: per key, only the latest run is kept. Returns the kept items in order and the
+    dropped runs in the order first seen, each as the tool writes it."""
+    winner = {}
+    for o in obs:
+        k, r = key_of(o), run_of(o)
+        if k not in winner or later(r, winner[k]):
+            winner[k] = r
+    kept, dropped = [], []
+    for o in obs:
+        k, r = key_of(o), run_of(o)
+        if winner[k] == r:
+            kept.append(o)
+            continue
+        entry = next((d for d in dropped if d[0] == k and d[1] == r), None)
+        if entry is None:
+            dropped.append([k, r, 1])
+        else:
+            entry[2] += 1
+    return kept, [{'panelCode': k[0], 'panelIndex': r[1], 'supersededBy': winner[k][1], 'observationCount': n} for k, r, n in dropped]
+
+
+def same_json(a, b):
+    """Two JSON values are equal leaf by leaf, numbers as numbers (`same`)."""
+    fa, fb = flatten(a, '', {}), flatten(b, '', {})
+    return set(fa) == set(fb) and all(same(fa[k], fb[k]) for k in fa)
+
+
+def same_items(a, b):
+    """Two lists of flat items (`findings`) are equal item by item."""
+    return len(a) == len(b) and all(set(x) == set(y) and all(same(x[k], y[k]) for k in x) for x, y in zip(a, b))
+
+
+class Recompute:
+    """The kept and dropped runs of one request under both rules. `tool_kept` and `tool_dropped` are
+    the old rule's, equal to the tool's own lists; `kept` and `dropped` the plugin's rule's. `old`
+    and `new` link a run to its order under each rule. `moved` holds each order whose kept runs
+    differ between the two, and `counts` the plugin's kept items linked to each order."""
+
+    def __init__(self, obs, tool_kept, tool_dropped, kept, dropped, old, new):
+        self.obs, self.tool_kept, self.tool_dropped, self.kept, self.dropped = obs, tool_kept, tool_dropped, kept, dropped
+        self.old, self.new = old, new
+
+        def by_order(items, links):
+            out = {}
+            for o in items:
+                obr = links.obr(o['panelCode'], o['panelIndex'])
+                if obr is not None:
+                    out.setdefault(obr, set()).add((o['panelCode'],) + run_of(o))
+            return out
+
+        was, now = by_order(tool_kept, old), by_order(kept, new)
+        self.moved = {obr for obr in set(was) | set(now) if was.get(obr) != now.get(obr)}
+        self.counts = collections.Counter(new.obr(o['panelCode'], o['panelIndex']) for o in kept)
+
+
+def runs_recompute(f):
+    """The `Recompute` of the request, or None when the tool's observations stage cannot be read,
+    or when the old rule on its own full list does not give its own kept and dropped lists."""
+    if 'runs' not in f.facts.cache:
+        f.facts.cache['runs'] = recompute_runs(f)
+    return f.facts.cache['runs']
+
+
+def recompute_runs(f):
+    stage = (f.tool_stages or {}).get('observations')
+    if not isinstance(stage, dict) or not all(isinstance(stage.get(k), list) for k in ('all', 'kept', 'superseded')):
+        return None
+    try:
+        obs = [o for o in stage['all'] if flatten_keeps(o)]
+        old = OrderLinks(f.facts.orders, f.facts.runs, False)
+        new = OrderLinks(f.facts.orders, f.facts.runs, True)
+        tool_kept, tool_dropped = supersede_obs(obs, lambda o: (o['panelCode'],))
+        kept, dropped = supersede_obs(obs, lambda o: (o['panelCode'], new.position(o['panelCode'], o['panelIndex'])))
+    except (TypeError, KeyError, AttributeError):
+        return None
+    # The dropped runs are sorted by test code as Node's `localeCompare` orders it, then by index.
+    # The plugin's dropped runs are some of the tool's, so the tool's own list gives the order of
+    # the codes.
+    rank = {}
+    for i, s in enumerate(stage['superseded']):
+        if isinstance(s, dict):
+            rank.setdefault(s.get('panelCode'), i)
+    if any(s['panelCode'] not in rank for s in tool_dropped + dropped):
+        return None
+    ordered = lambda items: sorted(items, key=lambda s: (rank[s['panelCode']], s['panelIndex']))
+    if not same_json(tool_kept, stage['kept']) or not same_json(ordered(tool_dropped), stage['superseded']):
+        return None
+    return Recompute(obs, tool_kept, ordered(tool_dropped), kept, ordered(dropped), old, new)
+
+
+def js_number_text(n):
+    """`String(n)` for a run index: a whole number without a point."""
+    return str(int(n)) if float(n).is_integer() else repr(float(n))
+
+
+def superseded_finding(s, description):
+    """The `panel_iterations_superseded` finding of one dropped run (`superseded_iterations` in
+    `src/audit.rs`), flat. `description` is the panel's description, read from the tool's own
+    finding of that panel."""
+    n = s['observationCount']
+    return flatten({
+        'class': SUPERSEDED_CLASS, 'severity': 'info',
+        'message': f'Panel "{s["panelCode"]}" iteration {js_number_text(s["panelIndex"])} ({n} observation{"" if n == 1 else "s"}) was superseded by iteration {js_number_text(s["supersededBy"])}.',
+        'panel_code': s['panelCode'], 'panel_index': s['panelIndex'],
+        'details': {'superseded_by_panel_index': s['supersededBy'], 'observation_count': n, 'panel_description': description},
+    }, '', {})
+
+
+def runs_expected_findings(tool, r):
+    """The tool's finding list with its dropped-run findings replaced, where they stood, by those
+    of the plugin's dropped runs. None when the tool's dropped-run findings are not one block, or
+    are not exactly the findings of the tool's own dropped list."""
+    at = [i for i, x in enumerate(tool) if x.get('.class') == SUPERSEDED_CLASS]
+    if at and at != list(range(at[0], at[0] + len(at))):
+        return None
+    described = {tool[i].get('.panel_code'): tool[i].get('.details.panel_description') for i in at}
+    if not same_items([tool[i] for i in at], [superseded_finding(s, described.get(s['panelCode'])) for s in r.tool_dropped]):
+        return None
+    start = at[0] if at else len(tool)
+    return tool[:start] + [superseded_finding(s, described[s['panelCode']]) for s in r.dropped] + tool[start + len(at):]
+
+
+def runs_findings_hold(f, r):
+    """The plugin's finding list, with the findings it adds at its end left out where each is its
+    own (`without_own_findings`), is `runs_expected_findings`. Each side's worst severity is the
+    worst of its own list. The audit's `scanned_observations` is the count of kept observations on
+    each side. In the payload the `data_quality` block is there exactly when the plugin has a
+    finding, and its `audited_at` is the tool's, or the `now` of run.json where the tool has none."""
+    base = FINDING_LISTS[f.stage]
+    tool, full = findings(f.tool, base), findings(f.plugin, base)
+    want, plugin = runs_expected_findings(tool, r), without_own_findings(f, base)
+    if want is None or plugin is None or not same_items(plugin, want):
+        return False
+    for side, items in ((f.tool, tool), (f.plugin, full)):
+        shown = side.get(SEVERITY_PATHS[f.stage], MISSING)
+        if (None if absent(shown) else shown) != worst(items):
+            return False
+    if f.stage == 'audit':
+        return same(f.tool.get('.scanned_observations', MISSING), len(r.tool_kept)) and same(f.plugin.get('.scanned_observations', MISSING), len(r.kept))
+    if has_block(f.plugin) != bool(full):
+        return False
+    stamp = f.plugin.get('.data_quality.audited_at', MISSING)
+    return not full or (same(stamp, f.tool.get('.data_quality.audited_at')) if has_block(f.tool) else stamp == f.now)
+
+
+def is_documentation(o, f):
+    """`is_documentation` in `src/payload.rs`: the panel is a form panel of the site, or the
+    parameter a questionnaire item. None when the site or the dictionary is not known."""
+    panels, codes = DOC_PANELS.get(f.run.get('site')), f.run.get('questionnaire')
+    if panels is None or codes is None:
+        return None
+    return o['panelCode'] in panels or o['paramCode'] in codes
+
+
+def result_skeleton(o, obr, number):
+    """What a lab result of a kept observation must hold (`lab_results` in
+    `src/payload_results.rs`): its test code, order, number within its run, parameter code, type
+    byte, and raw text where it differs from the value text. The value text where no limit
+    censored it."""
+    raw = o['rawValue'] if o['rawValue'] != '' and o['rawValue'] != o['valueStr'] else MISSING
+    return (o['panelCode'], obr, number, o['paramCode'], ord(o['type']), raw, js_trim(o['valueStr']) or None)
+
+
+def result_of(x):
+    """The same as `result_skeleton` for a flat lab result of the plugin's payload."""
+    value = x.get('.result_value', MISSING)
+    if x.get('.raw_result.numeric_comparator') in ('<', '>'):
+        value = 'censored' if isinstance(value, str) and value.startswith(x['.raw_result.numeric_comparator'] + ' ') else MISSING
+    return (x.get('.source_test_code'), x.get('.obr_set_id'), x.get('.obx_set_id'), x.get('.observation_code.concept_code'),
+            x.get('.raw_result.disa_type_code'), x.get('.raw_result.raw_value', MISSING), value)
+
+
+def runs_results_hold(f, r):
+    """The lab requests and results of the payload. The two sides hold the same orders in the same
+    order. Each order whose kept runs differ (`Recompute.moved`) may change its `result_status`:
+    `X` stays `X`, and otherwise it is `I` exactly when no kept observation links to it, else `F`
+    or `R`. Every other order keeps its status. The results of the other orders are the tool's,
+    in order. The results of the orders that moved are, as a multiset, one for each kept
+    observation of the recompute that links to such an order and is not documentation, with its
+    test code, order, number in its run, parameter code, type byte, raw text and value text."""
+    treq, preq = findings(f.tool, '.lab_requests'), findings(f.plugin, '.lab_requests')
+    if len(treq) != len(preq):
+        return False
+    for t, p in zip(treq, preq):
+        obr = p.get('.obr_set_id')
+        if not same(t.get('.obr_set_id', MISSING), obr):
+            return False
+        was, now = t.get('.result_status', MISSING), p.get('.result_status', MISSING)
+        if obr not in r.moved:
+            if not same(was, now):
+                return False
+        elif was == 'X' or now == 'X':
+            if was != now:
+                return False
+        elif now != 'I' if r.counts.get(obr, 0) == 0 else now not in ('F', 'R'):
+            return False
+    tres, pres = findings(f.tool, '.lab_results'), findings(f.plugin, '.lab_results')
+    still = lambda items: [x for x in items if x.get('.obr_set_id') not in r.moved]
+    if not same_items(still(tres), still(pres)):
+        return False
+    linked = []
+    for o in r.kept:
+        obr = r.new.obr(o['panelCode'], o['panelIndex'])
+        doc = is_documentation(o, f)
+        if doc is None:
+            return False
+        if obr is not None and not doc:
+            linked.append((o, obr))
+    want = []
+    for o, obr in linked:
+        if obr in r.moved:
+            number = 1 + sum(1 for x, _ in linked if x['panelCode'] == o['panelCode'] and x['panelIndex'] == o['panelIndex'] and x['orderIndex'] < o['orderIndex'])
+            want.append(result_skeleton(o, obr, number))
+    # A result's test code, order and number in its run name one kept observation, so each is
+    # matched by those six fields. A result a limit censored holds the limit, not the value text.
+    want = {t[:6]: t[6] for t in want}
+    got = [result_of(x) for x in pres if x.get('.obr_set_id') in r.moved]
+    if len(got) != len(want) or len({t[:6] for t in got}) != len(got):
+        return False
+    return all(t[:6] in want and (t[6] == want[t[:6]] or t[6] == 'censored') for t in got)
+
+
+def fhir_value_holds(o, lr):
+    """An Observation holds its lab result's value as `observation` in `src/fhir.rs` writes it."""
+    if lr.get('numeric_value') is not None:
+        return same((o.get('valueQuantity') or {}).get('value', MISSING), lr['numeric_value'])
+    coded = lr.get('coded_value')
+    if isinstance(coded, str) and js_trim(coded):
+        coding = (o.get('valueCodeableConcept') or {}).get('coding') or [{}]
+        return coding[0].get('code') == js_trim(coded)
+    text = next((js_trim(v) for v in (lr.get('result_value'), lr.get('text_value')) if isinstance(v, str) and js_trim(v)), None)
+    return o.get('valueString', None) == text
+
+
+def runs_fhir_holds(f, r):
+    """The FHIR resources. Each side is its head (Patient, Specimen, Organizations, and one
+    ServiceRequest and DiagnosticReport per lab request), one Observation per lab result of its own
+    payload, and a tail (isolates, susceptibility tests, documentation). The tails are equal, but
+    for `effectiveDateTime`, which on every Observation of the plugin is that of its first report.
+    Each Observation of a result of an order that did not move is the tool's, in order, but for its
+    `id` and `effectiveDateTime`. Each of an order that moved names its order, its number in its
+    run and its parameter code, and holds its result's value. Each Observation's `id` is its place
+    in the plugin's list. Each report's `status` is the tool's, or for an order that moved the one
+    its lab request's `result_status` gives, and its `result` lists its own Observations, in order,
+    then the tool's isolates of it. Nothing else is checked here: the head's other fields stay in
+    place, so each is left to the rule of its own fault."""
+    tool_stages, own = f.tool_stages or {}, f.own_stages or {}
+    tf, pf, tp, pp = tool_stages.get('fhir'), own.get('fhir'), tool_stages.get('payload'), own.get('payload')
+    try:
+        TR, PR = tf['resources'], pf['resources']
+        tl, pl, plr = tp['lab_results'], pp['lab_results'], pp['lab_requests']
+        head = lambda rs: next((i for i, x in enumerate(rs) if x.get('resourceType') not in ('Patient', 'Specimen', 'Organization', 'ServiceRequest', 'DiagnosticReport')), len(rs))
+        h = head(TR)
+        if head(PR) != h or len(TR) < h + len(tl) or len(PR) < h + len(pl):
+            return False
+        t_obs, p_obs = TR[h:h + len(tl)], PR[h:h + len(pl)]
+        reports = [x for x in PR[:h] if x.get('resourceType') == 'DiagnosticReport']
+        if not reports:
+            return not p_obs
+        root = re.fullmatch(r'(.*)-obr\d+', reports[0]['id'])[1]
+        effective = reports[0].get('effectiveDateTime', MISSING)
+        bare = lambda x: {k: v for k, v in x.items() if k not in ('id', 'effectiveDateTime')}
+        timeless = lambda x: {k: v for k, v in x.items() if k != 'effectiveDateTime'}
+        if not same_json([timeless(x) for x in TR[h + len(tl):]], [timeless(x) for x in PR[h + len(pl):]]):
+            return False
+        if any(x.get('effectiveDateTime', MISSING) != effective for x in PR[h:] if x.get('resourceType') == 'Observation' and 'effectiveDateTime' in x):
+            return False
+        still_t = [bare(o) for o, lr in zip(t_obs, tl) if lr.get('obr_set_id') not in r.moved]
+        still_p = [bare(o) for o, lr in zip(p_obs, pl) if lr.get('obr_set_id') not in r.moved]
+        if not same_json(still_t, still_p):
+            return False
+        for i, (o, lr) in enumerate(zip(p_obs, pl), 1):
+            if o.get('resourceType') != 'Observation' or o.get('id') != f'{root}-obs-{i}':
+                return False
+            if lr.get('obr_set_id') in r.moved:
+                code = ((o.get('code') or {}).get('coding') or [{}])[0].get('code')
+                if o.get('basedOn') != [{'reference': f'ServiceRequest/{root}-obr{lr["obr_set_id"]}'}] or code != (lr.get('observation_code') or {}).get('concept_code'):
+                    return False
+                if o.get('identifier') != [{'system': 'urn:openldr:obx-set-id', 'value': js_number_text(lr['obx_set_id'])}] or not fhir_value_holds(o, lr):
+                    return False
+        t_ids = {o.get('id') for o in t_obs}
+        for t, p in zip(TR[:h], PR[:h]):
+            if t.get('resourceType') != p.get('resourceType') or t.get('id') != p.get('id'):
+                return False
+            if p.get('resourceType') != 'DiagnosticReport':
+                continue
+            obr = int(re.fullmatch(r'.*-obr(\d+)', p['id'])[1])
+            lab = next((x for x in plr if x.get('obr_set_id') == obr), None)
+            if lab is None:
+                return False
+            status = REPORT_STATUS.get(js_trim(lab.get('result_status') or '').upper(), 'unknown') if obr in r.moved else t.get('status')
+            if p.get('status') != status:
+                return False
+            mine = [{'reference': f'Observation/{o["id"]}'} for o in p_obs if o.get('basedOn') == [{'reference': f'ServiceRequest/{p["id"]}'}]]
+            isolates = [x for x in t.get('result', []) if x.get('reference', '')[len('Observation/'):] not in t_ids]
+            if p.get('result', []) != mine + isolates:
+                return False
+    except (TypeError, KeyError, AttributeError, IndexError, ValueError):
+        return False
+    return True
+
+
+def runs_stage_holds(f):
+    """Every check of `runs-per-order` for the field's stage holds on the request."""
+    if 'holds:' + f.stage in f.facts.cache:
+        return f.facts.cache['holds:' + f.stage]
+    r = runs_recompute(f)
+    if r is None:
+        holds = False
+    elif f.stage == 'observations':
+        holds = leaves_hold(f.plugin, '.kept', r.kept) and leaves_hold(f.plugin, '.superseded', r.dropped)
+    elif f.stage == 'audit':
+        holds = runs_findings_hold(f, r)
+    elif f.stage == 'payload':
+        holds = runs_findings_hold(f, r) and runs_results_hold(f, r)
+    elif f.stage == 'fhir':
+        # FHIR is checked against the plugin's own payload, so that payload must hold too.
+        pay = lambda stages: flatten((stages or {}).get('payload'), '', {}) if isinstance((stages or {}).get('payload'), dict) else {}
+        probe = Field('payload', '', pay(f.tool_stages), pay(f.own_stages), f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
+                      f.tool_stages, f.own_stages)
+        holds = runs_fhir_holds(f, r) and runs_stage_holds(probe)
+    else:
+        holds = False
+    f.facts.cache['holds:' + f.stage] = holds
+    return holds
+
+
+def leaves_hold(flat, prefix, value):
+    """The plugin's leaves under `prefix` are those of `value`, numbers as numbers."""
+    got, want = leaves_under(flat, prefix), flatten(value, '', {})
+    return set(got) == set(want) and all(same(got[k], want[k]) for k in want)
+
+
+# The part of each stage `runs-per-order` moves: a differing path must start with one of these.
+RUNS_PARTS = {
+    'observations': ('.kept', '.superseded'),
+    'audit': ('.anomalies', '.max_severity', '.scanned_observations'),
+    'payload': ('.data_quality', '.lab_requests[', '.lab_results'),
+    'fhir': ('.resources',),
+}
+
+
+def runs_per_order(f):
+    """A test code holds runs in two or more order numbers and is ordered (`Facts.runs_gate`). The
+    field is in the part of its stage this fault moves, and every check of the stage holds
+    (`runs_stage_holds`). In the payload a lab request may differ only at `result_status`; in FHIR
+    a field of a Patient, Specimen, Organization or ServiceRequest is not this fault's, nor any
+    field of a report but its `status` and `result`."""
+    if not f.facts.runs_gate or not f.path.startswith(RUNS_PARTS.get(f.stage, ())):
+        return False
+    if f.stage == 'payload' and f.path.startswith('.lab_requests[') and not f.generic == '.lab_requests[].result_status':
+        return False
+    if f.stage == 'fhir' and not fhir_field_moves(f):
+        return False
+    if not runs_stage_holds(f):
+        return False
+    if f.stage in FINDING_LISTS:
+        base = FINDING_LISTS[f.stage]
+        f.finding_change = f.path.startswith(base) and len(findings(f.tool, base)) != len(findings(f.plugin, base))
+    return True
+
+
+def fhir_field_moves(f):
+    """The FHIR field is the list's length, a report's `status` or `result`, or in a resource after
+    the reports: an Observation of a result, or one the tail moved down or up."""
+    m = re.match(r'\.resources\[(\d+)\](.*)', f.path)
+    if m is None:
+        return f.path == '.resources[#len]'
+    i, rest = int(m[1]), m[2]
+    kinds = set()
+    for stages in (f.tool_stages or {}, f.own_stages or {}):
+        resources = (stages.get('fhir') or {}).get('resources') if isinstance(stages.get('fhir'), dict) else None
+        if isinstance(resources, list) and i < len(resources) and isinstance(resources[i], dict):
+            kinds.add(resources[i].get('resourceType'))
+    if kinds <= {'DiagnosticReport'}:
+        return rest == '.status' or rest.startswith('.result[')
+    return not kinds & {'Patient', 'Specimen', 'Organization', 'ServiceRequest', 'DiagnosticReport'}
+
+
+def runs_wrong(f):
+    """True when a request in the `runs-per-order` gate does not pass every check of this stage
+    (`runs_stage_holds`). `f` is a probe of the request; a rule runs only for a field that
+    differs, so a request that did not move would pass without this."""
+    return f.facts.runs_gate and f.stage in RUNS_PARTS and not runs_stage_holds(f)
+
+
 # ---- dates-out-of-order ----
 #
 # The plugin's audit adds one finding the tool has no rule for: `dates_out_of_order`
@@ -1719,10 +2304,11 @@ RULES = {
     MARK_FAULT: birth_date_estimated,
     BIRTHS_FAULT: birth_date_by_age,
     TAKEN_FAULT: taken_date_by_collected,
+    RUNS_FAULT: runs_per_order,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
-FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT}
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT}
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}
@@ -1748,7 +2334,8 @@ def context_codes(path):
 class Field:
     """One differing field, as a rule sees it."""
 
-    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None, payload=None, check=None):
+    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None, payload=None, check=None,
+                 tool_stages=None, own_stages=None):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
@@ -1760,6 +2347,8 @@ class Field:
         self.payload = payload
         # The plugin's own check against v1 for this request, in a twin run (else None).
         self.check = check
+        # Every stage of the request on each side, as it is: the tool's line and the plugin's.
+        self.tool_stages, self.own_stages = tool_stages, own_stages
         # The clock and the site's zone from run.json: what the plugin stamps and the offset FHIR
         # puts after a local time. None when run.json does not give them.
         self.now = self.run.get('now')
@@ -1768,7 +2357,8 @@ class Field:
 
     def at(self, path):
         """The same request's field at another path of the same stage."""
-        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload, self.check)
+        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload, self.check,
+                     self.tool_stages, self.own_stages)
 
 
 def load_allowed(path):
@@ -1969,7 +2559,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_mark = any(e['fault'] == MARK_FAULT for e in here)
     check_births = any(e['fault'] == BIRTHS_FAULT for e in here)
     check_taken = any(e['fault'] == TAKEN_FAULT for e in here)
-    dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = 0
+    check_runs = any(e['fault'] == RUNS_FAULT for e in here)
+    dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -2017,6 +2608,12 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
             if check_taken and taken_wrong(probe):
                 taken_missing += 1
                 missing = True
+        if check_runs:
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'),
+                          stages_of(other).get('payload'), None, stages_of(line), stages_of(other))
+            if runs_wrong(probe):
+                runs_missing += 1
+                missing = True
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -2031,7 +2628,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         fault_of = {}
         finding_faults = set()
         for p in differing:
-            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'))
+            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'),
+                          None, stages_of(line), stages_of(other))
             for e in here:
                 if field.generic in e['paths'] and RULES[e['fault']](field):
                     fault_of[p] = e['fault']
@@ -2094,6 +2692,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'date of birth from two or more birth dates not held: {births_missing} requests')
     if check_taken:
         print(f'taken date from two or more taken dates not held: {taken_missing} requests')
+    if check_runs:
+        print(f'kept runs of each order not held: {runs_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -2112,6 +2712,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not mark_missing
         and not births_missing
         and not taken_missing
+        and not runs_missing
     )
 
 
@@ -2139,6 +2740,11 @@ def main():
     births = birth_counts(d + '/raw.ndjson')
     regs = registration_facts(d + '/raw.ndjson')
     run = run_clock(d + '/run.json')
+    if any(e['fault'] == RUNS_FAULT for e in allowed):
+        run['questionnaire'] = questionnaire_codes(d + '/dict.json')
+        if run['questionnaire'] is None:
+            print(f'the --allowed file names {RUNS_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
+            return 2
 
     print(f'requests in the toolchain output: {len(ts)}')
     print(f'requests in the Rust output: {len(rs)}')
