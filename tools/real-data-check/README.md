@@ -120,6 +120,83 @@ differ only by case.
 
 Test it with `node --test tools/real-data-check/*.test.mjs`. The `compare.py` tests need `python3`.
 
+## The twin run
+
+The plugin also checks each request against its twin in OpenLDR v1. The twin run proves that
+check on real requests that have a twin, in two layers.
+
+- Layer 2, the check alone. The Rust check runs on the exact inputs the tool's check was given:
+  the tool's decoded request, its kept observations and the twin's rows. This proves the port of
+  the check, whatever the decode does.
+- Layer 3, the whole plugin. `decode_file` decodes the same rows with the plugin's own decode and
+  checks them. Where the plugin decodes differently on purpose, a verdict can differ.
+
+The commands, in order. The connection is the same four variables as above. The source database
+is the one `dump.mjs` reads, and `--v1-db` names the v1 database on the same server. A login that
+can only read both is enough.
+
+```sh
+CHECK=<cdr-source>/tools/real-data-check
+mkdir -p $CHECK/data/twins
+
+cd <cdr-toolchain>/apps/cli
+TZ=UTC node --import tsx $CHECK/dump-twins.mjs $CHECK/data/twins 20000 --v1-db <v1 database> --prefix <prefix> [--poc-format facility_ward] [--concurrency 6]
+
+cd <cdr-source>
+cargo run --release --example decode_file $CHECK/data/twins
+cargo run --release --example check_file $CHECK/data/twins
+python3 $CHECK/compare.py $CHECK/data/twins --allowed $CHECK/allowed-differences.json
+```
+
+`dump-twins.mjs` takes only source requests that have a twin. The database decides that: v1
+`Requests` must hold a row whose `RequestID` is the prefix followed by the trimmed lab number,
+compared with the key columns' own collation. It prints that count first. Then it takes the sample
+size of them, spread evenly across the table in key order, or all of them when there are no more.
+`--poc-format` is how v1's point-of-care text splits, `facility_ward` (the default) or
+`district_facility_ward`. It follows the folder rule below and prints counts only, as `dump.mjs`
+does. It counts a failure by the error's code or class name, never by its message.
+
+What each file holds:
+
+- `dict.json`: the dictionaries, as `dump.mjs` writes them.
+- `raw.ndjson`: per request, `{ key, rows, twins }`. `twins` is `{ requests, results }`, the twin's
+  v1 rows as CE hands them to the plugin. A datetime is text.
+- `ts.ndjson`: per request, `{ key, stages, check_input }`. `stages` holds the five stages and
+  `check`, the tool's check, in the form of a check fixture's `expected`. The tool's check was
+  given the driver's rows, where a datetime is a date. `check_input` is what the tool's check was
+  given from the source side: `fields`, the decoded request, and `kept`, the kept observations.
+- `run.json`: `{ now, options, failed }`. `options` holds the prefix and the point-of-care format,
+  so `decode_file` and `check_file` use the same. `failed` counts the requests the tool threw on,
+  in its stages or in its check. Those requests are in no other file.
+- `rs.ndjson`: from `decode_file`, every stage of the plugin, `check` included.
+- `rs-check.ndjson`: from `check_file`, per request, `{ key, stages: { check_alone } }`: the Rust
+  check run on `check_input` and `twins`, in the same form as `check`.
+
+`compare.py` sees a twin run when a `ts.ndjson` line has `check` or `rs-check.ndjson` exists. It
+then prints two more blocks after the five stages:
+
+- `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here and no case
+  is known. `--allowed` cannot name this stage or `check`: an entry that does stops the run with
+  exit code 2.
+- `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
+  requests passed on both sides, failed on both, passed in the tool and failed in the plugin, and the
+  reverse. For the requests whose verdict differs, it counts the differing fields by name: a request
+  field such as `request.ward`, a result field such as `results.coded_value`, or a path.
+
+A twin run passes when the five stages pass as above, `check_alone` is identical for every request,
+and no request is missing from either side of `check`. A difference in `check` does not fail the
+run. It is the evidence of layer 3: each request whose verdict differs must be put down to one of
+the fixes, by its field names. One that cannot be is a defect. On real data the run should cover at
+least 20,000 requests.
+
+The tools were proven on made-up data. `tests/generate-fixtures.mts` with `CDR_FIXTURE_V1_DB` set
+also makes a made-up v1 database on the scratch server, with one twin for each source request that
+a check case uses. The four commands above, run against it through a login that can only read, gave
+every stage identical, `check_alone` identical and the verdict table. They also failed where they
+should: a request with no twin was never sampled, a twin made to differ gave the same failed
+verdict on all three sides, and a request on which the tool's check threw was counted in `run.json`
+and made `compare.py` fail.
+
 ## Where the data may go
 
 `<dir>` must be an absolute path. `dump.mjs` refuses a relative one. It also refuses any folder

@@ -29,6 +29,13 @@
 //   CDR_FIXTURE_DB='Server=127.0.0.1,14331;Database=DisalabData;User Id=sa;Password=...;Encrypt=false;TrustServerCertificate=true' \
 //     TZ=UTC node --import tsx <cdr-source>/tests/generate-fixtures.mts
 //
+// With CDR_FIXTURE_V1_DB set to a database name, it also makes that database on the same server:
+// a made-up OpenLDR v1 with the real tables' columns, `Requests` and `LabResults`, holding one
+// twin for each source request the check cases use (TWIN_CASES below). It is for the twin run of
+// the real-data check (tools/real-data-check/README.md), proven on made-up data. It is made the
+// same way as the source databases, with the marker table. Without the variable no such database
+// is made, and the files written are the same either way.
+//
 // Every name, number and code below is made up. No real patient data goes into a fixture.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,13 +45,18 @@ import { fileURLToPath } from 'node:url';
 import { MARKER_TABLE, mayDrop, refuseConnection } from './fixture-guard.mts';
 import { asPluginRow, fetchRecpt, fill, loadToolchain } from './plugin-rows.mts';
 import { FIXTURE_NOW, TANZANIA, loadStageContext, loadStageFunctions, refuseUnlessUtc, stages } from './stages.mts';
-import { SOURCE_LABS, TWIN_KEY_INPUTS, checkCases } from './check-cases.mts';
+import { RESULT_COLUMNS, SOURCE_LABS, TWIN_KEY_INPUTS, checkCases } from './check-cases.mts';
 import { checkStages, twinKey } from './check-stages.mts';
 
 const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
 const refused = refuseConnection(CONNECTION);
 if (refused !== null) {
   console.error(refused);
+  process.exit(2);
+}
+const V1_DB = process.env.CDR_FIXTURE_V1_DB ?? null;
+if (V1_DB !== null && (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(V1_DB) || ['disalabdata', 'disaglobal', 'disalabdict', 'master', 'model', 'msdb', 'tempdb'].includes(V1_DB.toLowerCase()))) {
+  console.error('refused: CDR_FIXTURE_V1_DB must be a plain database name other than the source ones');
   process.exit(2);
 }
 refuseUnlessUtc();
@@ -165,10 +177,12 @@ const wardRecord = (description: string): Buffer =>
 
 // ---- SQL ----
 
-type Cell = string | number | null | Buffer | { dt: string };
+type Cell = string | number | null | Buffer | Date | { dt: string };
 const dt = (s: string) => ({ dt: s });
 function lit(v: Cell): string {
   if (v === null) return 'NULL';
+  // A v1 row's datetime: a Date whose UTC fields hold the wall clock.
+  if (v instanceof Date) return `'${v.toISOString().slice(0, -1)}'`;
   if (typeof v === 'number') return String(v);
   if (Buffer.isBuffer(v)) return v.length === 0 ? '0x' : `0x${v.toString('hex').toUpperCase()}`;
   if (typeof v === 'object') return `'${v.dt}'`;
@@ -698,6 +712,91 @@ const cases: Case[] = [
   },
 ];
 
+// ---- the made-up v1 database, for the twin run ----
+
+/**
+ * The real v1 tables' columns in their order (the toolchain's apps/cli/src/compare/v1-schema.json),
+ * with a type for each. The snapshot gives no types, so these are chosen to give the values the
+ * check cases hold the driver types the toolchain expects: text as varchar, datetimes as
+ * datetime, set ids and ages as int, measures as float. The real tables may differ in width.
+ */
+const V1_TABLES: Record<string, [string, string][]> = {
+  Requests: [
+    ['DateTimeStamp', 'datetime'], ['Versionstamp', 'varchar(30)'], ['LIMSDateTimeStamp', 'datetime'], ['LIMSVersionstamp', 'varchar(30)'],
+    ['RequestID', 'varchar(26) NOT NULL'], ['OBRSetID', 'int NOT NULL'], ['LOINCPanelCode', 'varchar(10)'], ['LIMSPanelCode', 'varchar(10)'],
+    ['LIMSPanelDesc', 'varchar(250)'], ['HL7PriorityCode', 'varchar(1)'], ['SpecimenDateTime', 'datetime'], ['RegisteredDateTime', 'datetime'],
+    ['ReceivedDateTime', 'datetime'], ['AnalysisDateTime', 'datetime'], ['AuthorisedDateTime', 'datetime'], ['AdmitAttendDateTime', 'datetime'],
+    ['CollectionVolume', 'float'], ['RequestingFacilityCode', 'varchar(15)'], ['ReceivingFacilityCode', 'varchar(15)'],
+    ['LIMSPointOfCareDesc', 'varchar(50)'], ['RequestTypeCode', 'varchar(3)'], ['ICD10ClinicalInfoCodes', 'varchar(50)'],
+    ['ClinicalInfo', 'varchar(250)'], ['HL7SpecimenSourceCode', 'varchar(10)'], ['LIMSSpecimenSourceCode', 'varchar(10)'],
+    ['LIMSSpecimenSourceDesc', 'varchar(50)'], ['HL7SpecimenSiteCode', 'varchar(10)'], ['LIMSSpecimenSiteCode', 'varchar(10)'],
+    ['LIMSSpecimenSiteDesc', 'varchar(50)'], ['WorkUnits', 'float'], ['CostUnits', 'float'], ['HL7SectionCode', 'varchar(15)'],
+    ['HL7ResultStatusCode', 'varchar(1)'], ['RegisteredBy', 'varchar(250)'], ['TestedBy', 'varchar(250)'], ['AuthorisedBy', 'varchar(250)'],
+    ['OrderingNotes', 'varchar(250)'], ['EncryptedPatientID', 'varchar(20)'], ['AgeInYears', 'int'], ['AgeInDays', 'int'],
+    ['HL7SexCode', 'varchar(1)'], ['HL7EthnicGroupCode', 'varchar(3)'], ['Deceased', 'bit'], ['Newborn', 'bit'],
+    ['HL7PatientClassCode', 'varchar(1)'], ['AttendingDoctor', 'varchar(50)'], ['TestingFacilityCode', 'varchar(15)'],
+    ['ReferringRequestID', 'varchar(25)'], ['Therapy', 'varchar(250)'], ['LIMSAnalyzerCode', 'varchar(20)'], ['TargetTimeDays', 'int'],
+    ['TargetTimeMins', 'int'], ['LIMSRejectionCode', 'varchar(10)'], ['LIMSRejectionDesc', 'varchar(250)'], ['LIMSFacilityCode', 'varchar(15)'],
+    ['Repeated', 'tinyint'], ['LIMSPreReg_RegistrationDateTime', 'datetime'], ['LIMSPreReg_ReceivedDateTime', 'datetime'],
+    ['LIMSPreReg_RegistrationFacilityCode', 'varchar(15)'], ['LIMSVendorCode', 'varchar(4)'],
+  ],
+  LabResults: [
+    ['DateTimeStamp', 'datetime'], ['Versionstamp', 'varchar(30)'], ['LIMSDateTimeStamp', 'datetime'], ['LIMSVersionStamp', 'varchar(30)'],
+    ['RequestID', 'varchar(26) NOT NULL'], ['OBRSetID', 'int NOT NULL'], ['OBXSetID', 'int NOT NULL'], ['OBXSubID', 'int NOT NULL'],
+    ['LOINCCode', 'varchar(30)'], ['HL7ResultTypeCode', 'varchar(2)'], ['SIValue', 'float'], ['SIUnits', 'varchar(25)'],
+    ['SILoRange', 'float'], ['SIHiRange', 'float'], ['HL7AbnormalFlagCodes', 'varchar(5)'], ['DateTimeValue', 'datetime'],
+    ['CodedValue', 'varchar(250)'], ['ResultSemiquantitive', 'int'], ['Note', 'bit'], ['LIMSObservationCode', 'varchar(10)'],
+    ['LIMSObservationDesc', 'varchar(250)'], ['LIMSRptResult', 'varchar(250)'], ['LIMSRptUnits', 'varchar(25)'],
+    ['LIMSRptFlag', 'varchar(5)'], ['LIMSRptRange', 'varchar(50)'], ['LIMSCodedValue', 'varchar(250)'], ['WorkUnits', 'float'],
+    ['CostUnits', 'float'],
+  ],
+};
+
+/**
+ * The check case whose twin each source request gets in the made-up v1. v1 holds one twin per
+ * request, so each source has one case, picked for what its twin exercises. None holds a character
+ * a varchar cannot keep.
+ */
+const TWIN_CASES: Record<string, string> = {
+  // The twin's RequestID differs in case and trailing spaces: SQL Server still finds it.
+  'check-full-request': 'twin-key-other-case-and-spaces',
+  'check-bare-request': 'ward-only-v1',
+  'check-two-panels': 'result-takes-panel-of-its-own-order-row',
+  'check-viral-load': 'below-detection-v1-synthesised',
+  'check-viral-load-other-triggers': 'below-detection-vcom',
+  'no-test-rows': 'facility_code-only-v1',
+  'taken-from-index': 'taken-at-source-date-only',
+  'location-not-found': 'facility_name-only-v1',
+  'no-ordered-panels': 'panel_code-only-v1',
+  'panel-codes-case-and-hyphen': 'result-one-matches-ten',
+  'collected-date-all-ff': 'collected-at-five-digit-year',
+};
+
+/** Drops and makes the made-up v1 database, then puts in the twin of each TWIN_CASES source. */
+async function makeV1(master: { request(): { query(sql: string): Promise<unknown> } }, db: string) {
+  const q = (sql: string) => master.request().query(sql);
+  await q(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}] END`);
+  await q(`CREATE DATABASE [${db}] COLLATE Latin1_General_CI_AS`);
+  await q(`CREATE TABLE [${db}].[dbo].[${MARKER_TABLE}] ([made_by] varchar(40) NOT NULL)`);
+  for (const [table, cols] of Object.entries(V1_TABLES)) {
+    await q(`CREATE TABLE [${db}].[dbo].[${table}] (${cols.map(([c, t]) => `[${c}] ${t}`).join(', ')})`);
+  }
+  // The real Requests table has a unique index on (RequestID, OBRSetID).
+  await q(`CREATE UNIQUE CLUSTERED INDEX [Requests_IDX0] ON [${db}].[dbo].[Requests] ([RequestID], [OBRSetID])`);
+  await q(`CREATE CLUSTERED INDEX [LabResults_IDX0] ON [${db}].[dbo].[LabResults] ([RequestID], [OBRSetID], [OBXSetID], [OBXSubID])`);
+  for (const [source, name] of Object.entries(TWIN_CASES)) {
+    const k = checkCases.find((c) => c.name === name);
+    if (!k || k.source !== source) throw new Error(`twin case ${name} is not a case of ${source}`);
+    for (const r of k.requests) await q(insert(db, 'Requests', r as Record<string, Cell>));
+    for (const r of k.results) await q(insert(db, 'LabResults', r as Record<string, Cell>));
+  }
+  if (RESULT_COLUMNS.some((c) => !V1_TABLES.LabResults!.some(([n]) => n === c))) throw new Error('a result column is not in LabResults');
+  const sources = new Set(checkCases.map((c) => c.source));
+  if (sources.size !== Object.keys(TWIN_CASES).length || [...sources].some((s) => !(s in TWIN_CASES))) {
+    throw new Error('every source of a check case needs one twin case');
+  }
+}
+
 // ---- run ----
 
 const sqlOut = execFileSync('cargo', ['run', '-q', '--example', 'copy_sql'], { cwd: crate, encoding: 'utf8' });
@@ -705,8 +804,8 @@ const copy = JSON.parse(sqlOut) as { sets: { name: string; keyQuery: { sql: stri
 
 const master = await getPool(MASTER);
 const DATABASES = ['DisalabData', 'DisaGlobal', 'DisalabDict'];
-// Check all three before dropping any: a database this script did not make is never dropped.
-for (const db of DATABASES) {
+// Check every one before dropping any: a database this script did not make is never dropped.
+for (const db of V1_DB === null ? DATABASES : [...DATABASES, V1_DB]) {
   const found = (await master.request().query(
     `SELECT DB_ID('${db}') AS [db], OBJECT_ID('[${db}].[dbo].[${MARKER_TABLE}]') AS [marker]`,
   )).recordset[0] as { db?: unknown; marker?: unknown };
@@ -731,6 +830,7 @@ for (const c of cases) {
   for (const b of c.births ?? []) await q('RDOBIDX4', { DOBDATE: dt(b), LABNO: c.lab });
   for (const t of c.taken ?? []) await q('RTKNIDX5', { TAKENDATE: dt(t), INVOICENO: c.lab });
 }
+if (V1_DB !== null) await makeV1(master, V1_DB);
 
 const run = async (sql: string) => ((await master.request().query(sql)).recordset as Record<string, unknown>[]).map(asPluginRow);
 
@@ -805,4 +905,5 @@ writeFileSync(join(dataDir, 'classify-golden.json'), JSON.stringify(classified, 
 const twinKeys = TWIN_KEY_INPUTS.map((k) => twinKey(k.input, k.prefix));
 writeFileSync(join(dataDir, 'twin-key-golden.json'), JSON.stringify(twinKeys, null, 1) + '\n');
 console.log(`fixtures: ${written.length}, check fixtures: ${checkWritten.length}, classifier cases: ${classified.length}, twin keys: ${twinKeys.length}`);
+if (V1_DB !== null) console.log(`made-up v1 database: twins of ${Object.keys(TWIN_CASES).length} source requests`);
 process.exit(0);

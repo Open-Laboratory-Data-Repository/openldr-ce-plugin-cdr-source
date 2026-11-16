@@ -17,14 +17,27 @@ the rule of that entry's fault, in RULES below, holds for the field's two values
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
 rule reads <dir>/dict.json, and exits with 2 when that file cannot be read.
+
+A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
+<dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
+`check` with `check_alone` in rs-check.ndjson, the Rust check run alone on the tool's own inputs
+(layer 2). It must be identical for every request, with no exception of any kind. `check`
+compares the tool's `check` with the `check` of rs.ndjson, the whole plugin (layer 3). Its
+differences are reported, with a table of verdicts and, for the requests whose verdict differs,
+the differing fields by name. They do not fail the run, but a request missing on either side
+does. An --allowed entry naming either check stage exits with 2.
 """
 import base64
 import collections
 import json
+import os
 import re
 import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
+
+# The two blocks of a twin run. Neither can be allowed away.
+CHECK_STAGES = ['check', 'check_alone']
 
 
 def load(path):
@@ -328,6 +341,8 @@ def load_allowed(path):
             return None, 'the --allowed file is not a list of { fault, stage, paths }'
         if e['fault'] not in RULES:
             return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
+        if e['stage'] in CHECK_STAGES:
+            return None, f"the --allowed file names the stage {e['stage']}: the check stages cannot be allowed away"
     return entries, None
 
 
@@ -336,11 +351,50 @@ def stages_of(line):
     return s if isinstance(s, dict) else {}
 
 
-def compare_stage(stage, ts, rs, births, allowed, codes):
-    """Prints one stage's block. Returns True when the stage is clean."""
-    print(f'== stage {stage} ==')
-    if not any(stage in stages_of(line) for line in rs.values()):
-        print(f'{stage}: not produced by the Rust side')
+def field_name(path, a, b):
+    """The name a differing check path is counted under. A row of the request level or of a
+    result's fields gives its own `field`, such as `request.ward` or `results.coded_value`. Any
+    other path is its generic path, such as `passed` or `v1.observations[].rptResult`."""
+    m = re.match(r'(\.request\.fields\[\d+\]|\.results\.observations\[\d+\]\.fields\[\d+\])', path)
+    if m:
+        name = a.get(m[1] + '.field', b.get(m[1] + '.field'))
+        if isinstance(name, str):
+            return ('request.' if m[1].startswith('.request') else 'results.') + name
+    return generic(path)[1:]
+
+
+VERDICTS = [
+    ((True, True), 'passed in both'),
+    ((False, False), 'failed in both'),
+    ((True, False), 'passed in the tool, failed in the plugin'),
+    ((False, True), 'failed in the tool, passed in the plugin'),
+]
+
+
+def print_verdicts(pairs, differing_names):
+    """The verdict table of layer 3, then the differing fields of the requests whose verdict
+    differs. Counts and names only."""
+    counted = collections.Counter(pairs)
+    for pair, label in VERDICTS:
+        print(f'verdict {label}: {counted[pair]}')
+    print(f'verdict missing on a side: {sum(n for p, n in counted.items() if p not in dict(VERDICTS))}')
+    print('requests whose verdict differs, by differing field:')
+    for name, n in sorted(differing_names.items(), key=lambda kv: (-kv[1], kv[0])):
+        print(f'  {name}: {n}')
+
+
+def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False):
+    """Prints one stage's block. Returns True when the stage is clean.
+
+    `rs_stage` is the stage's name on the Rust side, when it is not `stage`. `note` is a line
+    printed under the heading. With `verdicts`, the block is layer 3: it also prints the verdict
+    table, and its differences do not make it unclean."""
+    rs_stage = rs_stage or stage
+    print(f'== stage {rs_stage} ==')
+    if note:
+        print(note)
+    if not any(rs_stage in stages_of(line) for line in rs.values()):
+        print(f'{rs_stage}: not produced by the Rust side')
         return False
 
     identical_fields = collections.Counter()
@@ -352,6 +406,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes):
     fault_requests = collections.Counter()
     fault_fields = collections.Counter()
     missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
+    pairs = []
+    differing_names = collections.Counter()
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -363,14 +419,19 @@ def compare_stage(stage, ts, rs, births, allowed, codes):
             if other is not None:
                 rust_errors += 1
             continue
-        if stage not in stages_of(other):
+        if rs_stage not in stages_of(other):
             # The Rust line has other stages but not this one: the request differs.
             not_in_rust_line += 1
             continue
         compared += 1
         a = flatten(stages_of(line)[stage], '', {})
-        b = flatten(stages_of(other)[stage], '', {})
+        b = flatten(stages_of(other)[rs_stage], '', {})
         differing = [p for p in set(a) | set(b) if not (p in a and p in b and same(a[p], b[p]))]
+        if verdicts:
+            pair = (a.get('.passed'), b.get('.passed'))
+            pairs.append(pair)
+            if pair[0] != pair[1] or not isinstance(pair[0], bool):
+                differing_names.update({field_name(p, a, b) for p in differing})
         # Each differing field goes to the first entry, in file order, that lists its path and
         # whose fault's rule holds for it.
         fault_of = {}
@@ -403,7 +464,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes):
         if not differing:
             identical += 1
 
-    missing_in_ts += sum(1 for k, line in rs.items() if k not in ts and stage in stages_of(line))
+    missing_in_ts += sum(1 for k, line in rs.items() if k not in ts and rs_stage in stages_of(line))
     n_ident = sum(identical_fields.values())
     n_diff = sum(different_fields.values())
     print(f'requests compared: {compared}')
@@ -425,9 +486,11 @@ def compare_stage(stage, ts, rs, births, allowed, codes):
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
+    if verdicts:
+        print_verdicts(pairs, differing_names)
     return (
         compared > 0
-        and identical + known + allowed_requests == compared
+        and (verdicts or identical + known + allowed_requests == compared)
         and not missing_in_rust
         and not not_in_rust_line
         and not missing_in_ts
@@ -466,9 +529,23 @@ def main():
         print('run.json has no failed count: the toolchain may have failed on requests that are in neither file')
     else:
         print(f'failed in the toolchain: {failed}')
+    twin_run = any('check' in stages_of(line) for line in ts.values()) or os.path.exists(d + '/rs-check.ndjson')
+    if twin_run:
+        alone, alone_unreadable, alone_errors = load(d + '/rs-check.ndjson')
+        print('a twin run: the check is compared alone and as part of the whole plugin')
+        print(f'requests in the check-alone output: {len(alone)}')
+        print(f'rs-check.ndjson error or bad-line entries: {alone_errors}')
+        print(f'lines that could not be read: rs-check.ndjson {alone_unreadable}')
     clean = not ts_unreadable and not rs_unreadable and not rs_errors and failed == 0
     for stage in STAGES:
         clean = compare_stage(stage, ts, rs, births, allowed, codes) and clean
+    if twin_run:
+        clean = not alone_unreadable and not alone_errors and clean
+        # Layer 2: nothing is allowed and no case is known.
+        note = "the check alone, on the tool's own inputs (rs-check.ndjson)"
+        clean = compare_stage('check', ts, alone, births, [], set(), rs_stage='check_alone', note=note) and clean
+        # Layer 3: differences are reported; a missing request still fails.
+        clean = compare_stage('check', ts, rs, births, [], set(), note='the whole plugin (rs.ndjson)', verdicts=True) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
     return 0 if clean else 1
 

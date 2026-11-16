@@ -17,8 +17,10 @@
 //!
 //! Both modes print counts and times, never a row value.
 
+#[path = "shared/check_form.rs"]
+mod check_form;
+
 use cdr_source::audit::audit;
-use cdr_source::check::check;
 use cdr_source::check_request::SourceFields;
 use cdr_source::codebook::Codebook;
 use cdr_source::decode::{parse_now, source_decode};
@@ -29,7 +31,7 @@ use cdr_source::options::{parse_decode_options, DecodeOptions};
 use cdr_source::payload::PayloadCtx;
 use cdr_source::payload_results::to_payload;
 use cdr_source::request::{decode_request, PageRows};
-use cdr_source::twin::{find_twin, twin_key};
+use check_form::check_form;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::Write;
@@ -158,24 +160,10 @@ fn line_entry(line: &str, dict: &Dictionaries, cb: &Codebook, options: &DecodeOp
     json!({ "key": key, "stages": stages })
 }
 
-/// The `check` stage in the toolchain's form. No twin: `v1` is `{ "found": false }` and the rest
-/// is null.
+/// The `check` stage in the toolchain's form, from the plugin's own decode.
 fn check_stage(req: &cdr_source::request::Request, key: &str, requests: &[Value], results: &[Value], options: &DecodeOptions) -> Value {
-    let wanted = twin_key(key, &options.prefix);
-    let twin = wanted.as_deref().and_then(|k| find_twin(k, requests, results));
-    let Some(twin) = twin else {
-        return json!({ "twin_key": wanted, "v1": { "found": false }, "request": null, "results": null, "passed": null });
-    };
     let (kept, _) = supersede(flatten(req, false));
-    let verdict = check(&SourceFields::from_request(req), &kept, Some(&twin), options.poc_format);
-    let cdr_source::check::Check::Checked { request, results } = &verdict else { unreachable!("a twin was found") };
-    json!({
-        "twin_key": wanted,
-        "v1": twin.to_toolchain_json(options.poc_format),
-        "request": request.to_toolchain_json(),
-        "results": results.to_toolchain_json(),
-        "passed": verdict.status() == "passed",
-    })
+    check_form(&SourceFields::from_request(req), &kept, key, requests, results, options)
 }
 
 /// Feeds the rows to `source_decode` in pages of `size` requests and prints the counts and times.

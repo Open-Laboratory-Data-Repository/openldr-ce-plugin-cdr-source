@@ -474,6 +474,48 @@ impl Obs {
     }
 }
 
+/// Reads back one observation the toolchain wrote with `JSON.stringify` (the shape
+/// `Obs::to_toolchain_json` gives). None when a field is missing or of the wrong type, or when
+/// `type` is not one character.
+///
+/// JSON cannot carry a number that is not finite: `JSON.stringify` writes NaN and both
+/// infinities as null. A null `value` therefore reads as NaN, and which of the three it was is
+/// lost. It writes back as null, so the JSON round trip still holds. A kept observation never has
+/// such a number in practice: `flattenDisa` drops a number that is not finite as empty.
+pub fn obs_from_toolchain_json(v: &Value) -> Option<Obs> {
+    let text = |k: &str| v.get(k)?.as_str().map(str::to_string);
+    let text_or_null = |k: &str| match v.get(k)? {
+        Value::Null => Some(None),
+        Value::String(s) => Some(Some(s.clone())),
+        _ => None,
+    };
+    let value = match v.get("value")? {
+        Value::String(s) => ObsValue::Text(s.clone()),
+        Value::Number(n) => ObsValue::Number(n.as_f64()?),
+        Value::Null => ObsValue::Number(f64::NAN),
+        _ => return None,
+    };
+    let type_text = text("type")?;
+    let mut type_chars = type_text.chars();
+    let type_char = type_chars.next()?;
+    if type_chars.next().is_some() {
+        return None;
+    }
+    Some(Obs {
+        panel_code: text("panelCode")?,
+        panel_index: v.get("panelIndex")?.as_f64()?,
+        datestamp: text_or_null("datestamp")?,
+        order_index: usize::try_from(v.get("orderIndex")?.as_u64()?).ok()?,
+        param_code: text("paramCode")?,
+        param_desc: text_or_null("paramDesc")?,
+        value,
+        value_str: text("valueStr")?,
+        raw_value: text("rawValue")?,
+        type_char,
+        resulted: v.get("isResulted")?.as_bool()?,
+    })
+}
+
 impl Superseded {
     /// `JSON.stringify` of the toolchain's `SupersededPanelIteration`.
     pub fn to_toolchain_json(&self) -> Value {
@@ -844,5 +886,73 @@ mod tests {
         assert_eq!(v["all"][1]["valueStr"], "-Infinity");
         assert_eq!(v["all"][0]["value"], Value::Null);
         assert_eq!(v["all"][1]["value"], Value::Null);
+    }
+
+    /// Every kept observation of every golden fixture, as the toolchain wrote it.
+    fn fixture_kept() -> Vec<(String, Value)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let fixture: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            for item in fixture["expected"]["observations"]["kept"].as_array().unwrap() {
+                out.push((name.clone(), item.clone()));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_fixtures_kept_list_reads_back_to_the_same_json() {
+        let kept = fixture_kept();
+        assert!(kept.len() > 50, "only {} kept observations", kept.len());
+        for (name, item) in &kept {
+            let obs = obs_from_toolchain_json(item).unwrap_or_else(|| panic!("{name}: {item}"));
+            assert_eq!(&obs.to_toolchain_json(), item, "{name}");
+        }
+        // Both kinds of value are in the fixtures.
+        assert!(kept.iter().any(|(_, o)| o["value"].is_string()));
+        assert!(kept.iter().any(|(_, o)| o["value"].is_number()));
+    }
+
+    #[test]
+    fn an_observation_of_the_wrong_shape_reads_as_none() {
+        let good = fixture_kept().remove(0).1;
+        assert!(obs_from_toolchain_json(&good).is_some());
+        for (field, bad) in [
+            ("panelCode", json!(1)),
+            ("panelIndex", json!("1")),
+            ("datestamp", json!(5)),
+            ("orderIndex", json!(-1)),
+            ("orderIndex", json!(1.5)),
+            ("paramCode", Value::Null),
+            ("paramDesc", json!(2)),
+            ("value", json!([])),
+            ("valueStr", Value::Null),
+            ("rawValue", json!({})),
+            ("type", json!("ab")),
+            ("type", json!("")),
+            ("isResulted", json!(1)),
+        ] {
+            let mut item = good.clone();
+            item[field] = bad.clone();
+            assert_eq!(obs_from_toolchain_json(&item), None, "{field} = {bad}");
+            item.as_object_mut().unwrap().remove(field);
+            assert_eq!(obs_from_toolchain_json(&item), None, "{field} missing");
+        }
+        assert_eq!(obs_from_toolchain_json(&json!([])), None);
+    }
+
+    #[test]
+    fn a_null_value_reads_as_a_number_that_is_not_finite() {
+        let mut item = fixture_kept().into_iter().find(|(_, o)| o["value"].is_number()).unwrap().1;
+        item["value"] = Value::Null;
+        let obs = obs_from_toolchain_json(&item).unwrap();
+        assert!(matches!(obs.value, ObsValue::Number(n) if !n.is_finite()));
+        assert_eq!(obs.to_toolchain_json(), item);
     }
 }

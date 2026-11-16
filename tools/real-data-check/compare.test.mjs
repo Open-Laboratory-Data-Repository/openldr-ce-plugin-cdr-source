@@ -359,3 +359,134 @@ test('a field is counted under the first entry in file order whose rule holds', 
   assert.match(r.stdout, /allowed middle-name: requests 0, fields 0/);
   assert.match(r.stdout, /allowed organism-stems: requests 1, fields 1/);
 });
+
+// ---- the two check blocks of a twin run ----
+
+/** A check answer in the tool's form, with one request field. */
+const verdict = (passed, ward = 'match') => ({
+  twin_key: 'TZDISAZZFIX00001',
+  v1: { found: true },
+  request: { fields: [{ field: 'facility_code', status: 'match' }, { field: 'ward', status: ward }], summary: { match: ward === 'match' ? 2 : 1 } },
+  results: { observations: [], summary: {} },
+  passed,
+});
+
+/**
+ * A made-up twin run. Each request is { key, ts, rs, alone }: the `check` stage of the tool's
+ * line, of the plugin's line and the `check_alone` stage of the check's line. A side that is
+ * undefined leaves its stage out of that line; `alone: null` leaves the line out.
+ */
+function twinRun(requests, { rsCheck = true } = {}) {
+  const d = temp();
+  const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
+  const line = (key, stages) => JSON.stringify({ key, stages }) + '\n';
+  const withCheck = (name, v) => (v === undefined ? base : { ...base, [name]: v });
+  writeFileSync(join(d, 'ts.ndjson'), requests.map((r) => line(r.key, withCheck('check', r.ts))).join(''));
+  writeFileSync(join(d, 'rs.ndjson'), requests.map((r) => line(r.key, withCheck('check', r.rs))).join(''));
+  if (rsCheck) {
+    const alone = requests.filter((r) => r.alone !== null).map((r) => line(r.key, r.alone === undefined ? {} : { check_alone: r.alone }));
+    writeFileSync(join(d, 'rs-check.ndjson'), alone.join(''));
+  }
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+  return d;
+}
+
+test('a twin run where the check alone and the whole plugin agree with the tool passes', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: verdict(false, 'mismatch'), rs: verdict(false, 'mismatch'), alone: verdict(false, 'mismatch') },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /== stage check_alone ==\nthe check alone, on the tool's own inputs \(rs-check\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
+  assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
+  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 0\nverdict missing on a side: 0/);
+  assert.match(r.stdout, /result: pass/);
+});
+
+test('the check alone differing from the tool fails the run, whatever --allowed says', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(false, 'mismatch') }]);
+  for (const allowed of [null, ownAllowed]) {
+    writeDict(d, []);
+    const r = compareWith(d, allowed);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /== stage check_alone ==[\s\S]*requests identical: 0[\s\S]*differs 1 of 1  \.passed /);
+    assert.match(r.stdout, /result: FAIL/);
+  }
+});
+
+test('a request whose check line is missing, or lacks check_alone, fails the run', () => {
+  for (const alone of [null, undefined]) {
+    const r = compare(twinRun([
+      { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+      { key: 'ZZFIX00002', ts: verdict(true), rs: verdict(true), alone },
+    ]));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /result: FAIL/);
+  }
+});
+
+test('a twin run with no rs-check.ndjson fails: the check alone was not produced', () => {
+  const r = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }], { rsCheck: false }));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /check_alone: not produced by the Rust side/);
+  assert.match(r.stdout, /result: FAIL/);
+});
+
+test('an rs-check.ndjson line that is an error fails the run', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  writeFileSync(join(d, 'rs-check.ndjson'), readFileSync(join(d, 'rs-check.ndjson'), 'utf8') + JSON.stringify({ key: 'ZZFIX00009', error: 'BAD_LINE' }) + '\n');
+  const r = compare(d);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /rs-check\.ndjson error or bad-line entries: 1/);
+});
+
+test('a tool line with no check, in a twin run, fails the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: undefined, rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /requests missing in the toolchain output: 1/);
+});
+
+test('a verdict the whole plugin changes is reported by field and does not fail the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(false, 'mismatch'), rs: verdict(true), alone: verdict(false, 'mismatch') },
+    { key: 'ZZFIX00002', ts: verdict(true), rs: verdict(false, 'mismatch'), alone: verdict(true) },
+    { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 3\nrequests identical: 1/);
+  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 1\nverdict failed in the tool, passed in the plugin: 1/);
+  assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  passed: 2\n  request\.summary\.match: 2\n  request\.ward: 2\n/);
+  assert.doesNotMatch(r.stdout, /ZZFIX/);
+  assert.match(r.stdout, /result: pass/);
+});
+
+test('a request missing from the whole plugin\'s check fails the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: verdict(true), rs: undefined, alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 1\n[\s\S]*requests whose Rust line lacks this stage: 1/);
+  assert.match(r.stdout, /result: FAIL/);
+  const none = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: undefined, alone: verdict(true) }]));
+  assert.equal(none.status, 1, none.stdout + none.stderr);
+  assert.match(none.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\ncheck: not produced by the Rust side/);
+});
+
+test('an --allowed entry naming either check stage is an error', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  for (const stage of ['check', 'check_alone']) {
+    const r = compareWith(d, allowedFile([{ fault: 'organism-stems', stage, paths: ['.passed'] }]));
+    assert.equal(r.status, 2, stage + r.stdout + r.stderr);
+    assert.match(r.stderr, /check stages cannot be allowed/);
+  }
+});
+
+test('a run with no check stage on either side compares the five stages only, as before', () => {
+  const r = compare(folder({ now: NOW, options: OPTIONS, failed: 0 }));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /stage check/);
+});
