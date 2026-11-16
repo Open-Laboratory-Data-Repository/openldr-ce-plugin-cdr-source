@@ -820,7 +820,7 @@ describe('the Held back tab: laboratories (P6)', () => {
 // P8: the Feedback tab for an OpenLDR v1 source. Its held requests carry findings and no
 // comparison, since nothing was compared. Layer proven here: the tab against a fake SDK.
 describe('the Feedback tab for an OpenLDR v1 source (P8)', () => {
-  const v1Copy = copyRun({ id: 'cp1', connectorId: 'ms', options: { role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true } as never });
+  const v1Copy = copyRun({ id: 'cp1', connectorId: 'ms', options: { role: 'source', kind: 'openldr-v1', hasPatients: 'true', hasAst: 'true' } as never });
   const v1Run = checkRun({ status: 'completed', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
   const held = [heldRow({ key: 'V1-0001', label: 'held_rules' }), heldRow({ key: 'V1-0002', label: 'held_rules' }), heldRow({ key: 'V1-0003', reason: 'error', label: null, error: 'NO_REGISTRATION' })];
 

@@ -59,7 +59,7 @@ export const pt: Guide = {
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['o painel fecha e a origem aparece como uma linha da tabela. A coluna ', { ui: 'copy.col.kind' }, ' mostra ', { ui: 'options.kind.openldrV1' }, ', e o ', { ui: 'copy.col.status' }, ' passa a ', { ui: 'copy.status.running' }, ' e depois a ', { ui: 'copy.status.completed' }, '.'] },
-        { para: ['Se a leitura falhar porque falta uma tabela, a linha mostra o erro e esta frase: ', { ui: 'copy.v1ReadHint' }, ' Uma origem não pode ser alterada depois de adicionada. Abra o menu de três pontos da linha e escolha ', { ui: 'copy.delete' }, ', e depois adicione a origem de novo com o interruptor desligado.'] },
+        { para: ['Se a leitura falhar porque falta uma tabela, a linha mostra o erro e esta frase: ', { ui: 'copy.v1ReadHint' }, ' Para remover a origem, abra o menu de três pontos da linha e escolha ', { ui: 'copy.delete' }, '.'] },
         { para: ['Uma verificação desta origem não a compara, por isso um pedido que passa recebe a etiqueta ', { ui: 'label.unchecked' }, '. Um pedido com as datas fora de ordem fica retido. Aparece no separador ', { ui: 'tab.held' }, ', com uma constatação que indica as datas.'] },
       ],
     },

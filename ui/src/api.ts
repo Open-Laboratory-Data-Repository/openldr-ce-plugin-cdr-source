@@ -21,12 +21,8 @@ export type CopyStatus = PluginCopyStatus;
 
 const copies = () => imports().copy;
 
-/** What a start call sends: text, and for an OpenLDR v1 source two booleans (`src/options.rs`). The SDK
- *  types an option as text, but the host passes the JSON on as it is. */
-type StartOptions = Record<string, string | boolean>;
-
 export const copyApi = {
-  start: (input: { connectorId: string; options: StartOptions; reread?: boolean }) => copies().start({ ...input, options: input.options as Record<string, string> }),
+  start: (input: { connectorId: string; options: Record<string, string>; reread?: boolean }) => copies().start(input),
   list: () => copies().list(),
   status: (copyId: string) => copies().status(copyId),
   stop: (copyId: string) => copies().stop(copyId),

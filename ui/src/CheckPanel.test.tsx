@@ -661,7 +661,7 @@ describe('the Check tab: the site’s one reference (P6)', () => {
 // for the time zone only. Layer proven here: the page against a fake SDK, in jsdom. Not proven:
 // that CE and the plugin accept the payload (the Rust tests pin what the plugin reads).
 describe('a check on an OpenLDR v1 source (P8)', () => {
-  const v1Options = { role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true } as never;
+  const v1Options = { role: 'source', kind: 'openldr-v1', hasPatients: 'true', hasAst: 'true' } as never;
   const v1Source = copyRun({ id: 'cp1', connectorId: 'ms', options: v1Options });
   const lab = copyRun({ id: 'cp5', connectorId: 'ms2' });
   const SENTENCE = 'An OpenLDR v1 source is not compared.';

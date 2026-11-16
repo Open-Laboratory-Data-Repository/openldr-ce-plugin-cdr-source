@@ -294,7 +294,7 @@ describe('OpenLDR v1 as a source (P8)', () => {
     expect(bundles.en['options.hasPatientsHelp']).toBe('Turn off when this database has no Patients table.');
     expect(bundles.en['options.hasAst']).toBe('ASTResults table');
     expect(bundles.en['options.hasAstHelp']).toBe('Turn off when this database has no ASTResults table.');
-    expect(bundles.en['copy.v1ReadHint']).toBe('If this database has no Patients or ASTResults table, turn that switch off and read it again.');
+    expect(bundles.en['copy.v1ReadHint']).toBe('If this database has no Patients or ASTResults table, remove this source and add it again with that switch off.');
     expect(bundles.en['check.v1NotCompared']).toBe('An OpenLDR v1 source is not compared.');
     expect(bundles.en['copy.noFreeConnector']).toBe('Every allowed connector already holds a source or the reference. Remove one, or allow another connector: open Settings, then Connectors, and in its row menu choose Plugin access.');
   });

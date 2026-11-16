@@ -6,9 +6,9 @@ export type CopyRole = 'source' | 'reference';
 /** What a source or reference holds (`src/options.rs`, `check_kind`). */
 export type CopyKind = 'lab-system' | 'openldr-v1';
 
-/** What a start call sends. The plugin reads the two OpenLDR v1 switches as JSON booleans
- *  (`src/options.rs`, `switch`), so a value is text or a boolean. */
-export type OptionMap = Record<string, string | boolean>;
+/** What a start call sends. CE accepts option values as text only, so the two OpenLDR v1 switches
+ *  go as "true" or "false" (`src/options.rs`, `switch`). */
+export type OptionMap = Record<string, string>;
 
 /** A lab-system source names three databases. An OpenLDR v1 source names one, and has two
  *  switches. The reference names one, and the request id prefix. */
@@ -95,12 +95,12 @@ export function toOptions(form: OptionsForm): OptionMap {
     const value = form[k].trim();
     if (value) out[k] = value;
   }
-  // The switches go as booleans, after the database name.
-  for (const k of switchesOf(form.role, form.kind)) out[k] = form[k];
+  // The switches go as text, after the database name.
+  for (const k of switchesOf(form.role, form.kind)) out[k] = form[k] ? 'true' : 'false';
   return out;
 }
 
-/** A stored switch is on unless it is false, as the plugin reads it. A host may keep it as text. */
+/** A stored switch is on unless it is false, as the plugin reads it. The host keeps it as text. */
 const switchOn = (v: unknown): boolean => v !== false && v !== 'false';
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 

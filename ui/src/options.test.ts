@@ -104,14 +104,14 @@ describe('sources and one reference (P6)', () => {
   });
 });
 
-// P8: OpenLDR v1 as a source kind. The plugin reads `database`, `hasPatients` and `hasAst` as the
-// JSON values they are (`src/options.rs`, `switch`): a switch goes as a boolean, never as text.
+// P8: OpenLDR v1 as a source kind. CE accepts a read's options as text only, so a switch goes as
+// "true" or "false", never as a boolean (`src/options.rs`, `switch`).
 describe('an OpenLDR v1 source (P8)', () => {
   const v1 = (over: Partial<OptionsForm> = {}): OptionsForm => ({ ...empty, kind: 'openldr-v1', ...over });
 
-  it('sends role, kind, the database only when filled, then both switches as booleans', () => {
+  it('sends role, kind, the database only when filled, then both switches as text', () => {
     const sent = toOptions(v1({ database: ' V1Data ' }));
-    expect(sent).toEqual({ role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: true, hasAst: true });
+    expect(sent).toEqual({ role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: 'true', hasAst: 'true' });
     expect(Object.keys(sent)).toEqual(['role', 'kind', 'database', 'hasPatients', 'hasAst']);
     expect(Object.keys(toOptions(v1()))).toEqual(['role', 'kind', 'hasPatients', 'hasAst']);
   });
@@ -121,15 +121,16 @@ describe('an OpenLDR v1 source (P8)', () => {
       for (const hasPatients of [true, false]) {
         for (const hasAst of [true, false]) {
           expect(toOptions(v1({ database, hasPatients, hasAst }))).toEqual({
-            role: 'source', kind: 'openldr-v1', ...(database ? { database } : {}), hasPatients, hasAst,
+            role: 'source', kind: 'openldr-v1', ...(database ? { database } : {}), hasPatients: String(hasPatients), hasAst: String(hasAst),
           });
+          for (const v of Object.values(toOptions(v1({ database, hasPatients, hasAst })))) expect(typeof v).toBe('string');
         }
       }
     }
   });
 
   it('sends none of the lab-system names or the reference fields', () => {
-    expect(toOptions(v1({ dataDb: 'D', globalDb: 'G', dictDb: 'K', v1Db: 'V', requestIdPrefix: 'TZ' }))).toEqual({ role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true });
+    expect(toOptions(v1({ dataDb: 'D', globalDb: 'G', dictDb: 'K', v1Db: 'V', requestIdPrefix: 'TZ' }))).toEqual({ role: 'source', kind: 'openldr-v1', hasPatients: 'true', hasAst: 'true' });
   });
 
   it('sends none of the OpenLDR v1 fields for a lab system', () => {
@@ -149,7 +150,10 @@ describe('an OpenLDR v1 source (P8)', () => {
       .toEqual(v1({ database: 'V1Data', hasPatients: false }));
     expect(fromOptions({ role: 'source', kind: 'openldr-v1' })).toEqual(v1());
     // A host that keeps option values as text gives the same form.
-    expect(fromOptions({ role: 'source', kind: 'openldr-v1', hasAst: 'false' })).toEqual(v1({ hasAst: false }));
+    expect(fromOptions({ role: 'source', kind: 'openldr-v1', hasAst: 'false', hasPatients: 'true' })).toEqual(v1({ hasAst: false }));
+    // What the page sent comes back the same.
+    const form = v1({ database: 'V1Data', hasPatients: false });
+    expect(fromOptions(toOptions(form))).toEqual(form);
   });
 
   it('a change to the role or the kind keeps what was typed for the other', () => {

@@ -1297,7 +1297,7 @@ describe('an OpenLDR v1 source (P8)', () => {
     sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     const call = sentOptions(start);
-    expect(call.options).toEqual({ role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true });
+    expect(call.options).toEqual({ role: 'source', kind: 'openldr-v1', hasPatients: 'true', hasAst: 'true' });
     expect(Object.keys(call.options)).toEqual(['role', 'kind', 'hasPatients', 'hasAst']);
   });
 
@@ -1317,7 +1317,7 @@ describe('an OpenLDR v1 source (P8)', () => {
         await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
         expect(sentOptions(start)).toEqual({
           connectorId: 'ms',
-          options: { role: 'source', kind: 'openldr-v1', ...(database ? { database: 'V1Data' } : {}), hasPatients, hasAst },
+          options: { role: 'source', kind: 'openldr-v1', ...(database ? { database: 'V1Data' } : {}), hasPatients: String(hasPatients), hasAst: String(hasAst) },
         });
       });
     }
@@ -1364,7 +1364,7 @@ describe('an OpenLDR v1 source (P8)', () => {
   });
 
   it('the rules still hold the other way: no reference can be added beside an OpenLDR v1 source another tab added', async () => {
-    const v1Source = copy({ id: 'cp7', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true } as never });
+    const v1Source = copy({ id: 'cp7', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', hasPatients: 'true', hasAst: 'true' } as never });
     let calls = 0;
     const list = vi.fn(async () => { calls += 1; return calls === 1 ? [] : [v1Source]; });
     const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
@@ -1394,7 +1394,7 @@ describe('an OpenLDR v1 source (P8)', () => {
   });
 
   it('shows Kind OpenLDR v1 in the Sources table for it, and Lab system for the other', async () => {
-    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', hasPatients: false, hasAst: true } as never });
+    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', hasPatients: 'false', hasAst: 'true' } as never });
     setup({ list: async () => [src, v1] }, [ms, other]);
     await openCopy();
     expect([byId('copy-role-cp5').textContent, byId('copy-kind-cp5').textContent]).toEqual(['Source', 'OpenLDR v1']);
@@ -1402,7 +1402,7 @@ describe('an OpenLDR v1 source (P8)', () => {
   });
 
   it('opens a stored OpenLDR v1 source read-only, with its database and its switches as stored', async () => {
-    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: false, hasAst: true } as never });
+    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: 'false', hasAst: 'true' } as never });
     setup({ list: async () => [v1] }, [ms, other]);
     await openCopy();
     rowMenu('cp5');
@@ -1418,8 +1418,8 @@ describe('an OpenLDR v1 source (P8)', () => {
     expect(checked('opt-hasPatients')).toBe('false');
   });
 
-  it('reads an OpenLDR v1 source again with the options it was stored with, switches as booleans', async () => {
-    const stored = { role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: false, hasAst: true };
+  it('reads an OpenLDR v1 source again with the options it was stored with, switches as text', async () => {
+    const stored = { role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: 'false', hasAst: 'true' };
     const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'failed', options: stored as never });
     const start = vi.fn(async () => ({ run: copy({ id: 'cp5', connectorId: 'ms2', status: 'queued', options: stored as never }) }));
     setup({ list: async () => [v1], start, status: async () => null }, [ms, other]);
@@ -1431,7 +1431,7 @@ describe('an OpenLDR v1 source (P8)', () => {
   });
 
   describe('the hint after a failed read', () => {
-    const HINT = 'If this database has no Patients or ASTResults table, turn that switch off and read it again.';
+    const HINT = 'If this database has no Patients or ASTResults table, remove this source and add it again with that switch off.';
     const hint = () => query('copy-v1-hint');
 
     it('shows under the status of an OpenLDR v1 source that failed, beside the error', async () => {
@@ -1477,8 +1477,8 @@ describe('an OpenLDR v1 source (P8)', () => {
 
     it('says it in French and Portuguese', async () => {
       const { bundles } = await import('./i18n');
-      expect(bundles.fr['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*interrupteur/);
-      expect(bundles.pt['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*interruptor/);
+      expect(bundles.fr['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*supprimez.*interrupteur/);
+      expect(bundles.pt['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*remova.*interruptor/);
     });
   });
 });

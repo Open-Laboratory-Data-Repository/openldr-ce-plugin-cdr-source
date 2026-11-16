@@ -59,7 +59,7 @@ export const fr: Guide = {
           ['Ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['le panneau se ferme et la source apparaît comme une ligne du tableau. Sa colonne ', { ui: 'copy.col.kind' }, ' affiche ', { ui: 'options.kind.openldrV1' }, ', et son ', { ui: 'copy.col.status' }, ' passe à ', { ui: 'copy.status.running' }, ', puis à ', { ui: 'copy.status.completed' }, '.'] },
-        { para: ['Si la lecture échoue parce qu’une table manque, la ligne affiche l’erreur et cette phrase : ', { ui: 'copy.v1ReadHint' }, ' Une source ne peut plus être modifiée une fois ajoutée. Ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.delete' }, ', puis ajoutez de nouveau la source avec l’interrupteur désactivé.'] },
+        { para: ['Si la lecture échoue parce qu’une table manque, la ligne affiche l’erreur et cette phrase : ', { ui: 'copy.v1ReadHint' }, ' Pour supprimer la source, ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.delete' }, '.'] },
         { para: ['Une vérification de cette source ne la compare pas : une demande qui passe reçoit donc l’étiquette ', { ui: 'label.unchecked' }, '. Une demande dont les dates sont dans le désordre est retenue. Elle est listée dans l’onglet ', { ui: 'tab.held' }, ', avec un constat qui nomme les dates.'] },
       ],
     },

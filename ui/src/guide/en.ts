@@ -59,7 +59,7 @@ export const en: Guide = {
           ['Open the dots menu at the top of the sheet and select ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['the sheet closes and the source is a row in the table. Its ', { ui: 'copy.col.kind' }, ' shows ', { ui: 'options.kind.openldrV1' }, ', and its ', { ui: 'copy.col.status' }, ' goes to ', { ui: 'copy.status.running' }, ', then to ', { ui: 'copy.status.completed' }, '.'] },
-        { para: ['If the read fails because a table is missing, the row shows the error and this line: ', { ui: 'copy.v1ReadHint' }, ' A source cannot be changed once it is added. Open the row’s dots menu and select ', { ui: 'copy.delete' }, ', then add the source again with the switch off.'] },
+        { para: ['If the read fails because a table is missing, the row shows the error and this line: ', { ui: 'copy.v1ReadHint' }, ' To remove the source, open the row’s dots menu and select ', { ui: 'copy.delete' }, '.'] },
         { para: ['A check on this source does not compare it, so a request that passes is labelled ', { ui: 'label.unchecked' }, '. A request with its dates out of order is held back. It is listed on the ', { ui: 'tab.held' }, ' tab, with a finding that names the dates.'] },
       ],
     },
