@@ -83,7 +83,7 @@ function runOf(requests, { stage = 'payload' } = {}) {
   const d = temp();
   const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
   const lines = (side) =>
-    requests.map((r) => JSON.stringify({ key: r.key, stages: { ...base, [stage]: r[side] } }) + '\n').join('');
+    requests.map((r) => JSON.stringify({ key: r.key, stages: { ...base, ...(r.req ? { request: r.req } : {}), [stage]: r[side] } }) + '\n').join('');
   writeFileSync(join(d, 'ts.ndjson'), lines('ts'));
   writeFileSync(join(d, 'rs.ndjson'), lines('rs'));
   writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
@@ -587,7 +587,10 @@ const TIMED = [5, 7];
 /** The three long dates: the request field, the date's offset, the time's offset. */
 const LONG_DATES = [['CollectedDateTime', 159, 163], ['ReceivedInLabDateTime', 666, 154], ['RegisteredDateTime', 126, 132]];
 
-const one = (ts, rs, reg, stage, births) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, births }], stage ? { stage } : undefined), ownAllowed);
+/** `req` is the request stage of both sides: the plugin's own dates and date of birth, which a finding is worked out from. */
+const one = (ts, rs, reg, stage, births, req) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, births, req }], stage ? { stage } : undefined), ownAllowed);
+/** A request stage with the four values the audit reads. */
+const asked = (dob, taken, collected, received) => ({ DobAge: dob ?? null, TakenDateTime: taken ?? null, CollectedDateTime: collected ?? null, ReceivedInLabDateTime: received ?? null });
 
 test('date-with-no-time: a request date is the field\'s own zero-time date with no time', () => {
   for (const [field, dateAt] of LONG_DATES) {
@@ -697,18 +700,19 @@ test('date-with-no-time: a finding that reads the date of birth may appear, with
     message: 'Patient DOB "03/10/2019" is after the earliest specimen-event date.',
     details: { dob_raw: '03/10/2019', taken_at_raw: null, collected_at_raw: null, received_at_raw: '03/05/2019' },
   };
-  const ok = one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), r, 'audit', born);
+  const ask = asked('03/10/2019', null, null, '03/05/2019');
+  const ok = one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), r, 'audit', born, ask);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 9\n  findings that appear or go: 1 requests/);
   // The received date at 00:00, as before, fails.
   const midnight = { ...appeared, details: { ...appeared.details, received_at_raw: '03/05/2019 00:00' } };
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, midnight], 'error'), r, 'audit', born).status, 1);
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, midnight], 'error'), r, 'audit', born, asked('03/10/2019', null, null, '03/05/2019 00:00')).status, 1);
   // A finding of another class appears.
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('sex_code_invalid')], 'error'), r, 'audit').status, 1);
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('sex_code_invalid')], 'error'), r, 'audit', undefined, ask).status, 1);
   // The worst severity is not the worst of the plugin's list.
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'info'), r, 'audit', born).status, 1);
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'info'), r, 'audit', born, ask).status, 1);
   // A record with no zero-time date (and a stored age, so the other gate does not hold either).
-  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), 'audit', born).status, 1);
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), 'audit', born, ask).status, 1);
 });
 
 /** A record with a timed collected date and no stored age: 414, 416 and 418 are 0. */
@@ -771,36 +775,38 @@ const afterSpecimen = (dob, collected, message = `Patient DOB "${dob}" is after 
 });
 const future = (dob, message = `Patient DOB "${dob}" is in the future.`) => ({ class: 'dob_future_dated', severity: 'error', message, details: { dob_raw: dob } });
 /** A birth row whose date reaches the date of birth. */
+/** A collected date of 4 March 2060 with no time and an age of 30: the gained date of birth, 03/04/2030, is after the test clock. */
+const FUTURE_REG = regRecord([[159, [4, 3, 0x0c, 0x08]], ...AGE_30]);
+const FUTURE_REQ = asked('03/04/2030', null, '03/04/2060');
 const BORN_2027 = [{ DOBDATE: '2027-01-01T00:00:00.000' }];
 
 test('I3 A1: a finding may appear only as the zero-time date and the date of birth give it', () => {
   const right = afterSpecimen('03/10/2019', '03/04/2019');
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
   // The collected date has a zero time: the finding appears at that date, with its own message.
-  const ok = one(audit([], null), audit([right], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born);
+  const ok = one(audit([], null), audit([right], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born, asked('03/10/2019', null, '03/04/2019'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   // The collected date at 00:00, as before, fails.
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019 00:00')], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019 00:00')], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born, asked('03/10/2019', null, '03/04/2019 00:00')).status, 1);
   // Only the registered date has a zero time: no finding can appear.
   const regOnly = regRecord([...COLLECTED_TIMED, [126, MARCH_5], ...AGE_30]);
-  assert.equal(one(audit([], null), audit([right], 'error'), regOnly, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([right], 'error'), regOnly, 'audit', born, asked('03/10/2019', null, '03/04/2019')).status, 1);
   // Any message, and a date of birth that is not a date.
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'audit', born).status, 1);
-  assert.equal(one(audit([], null), audit([afterSpecimen('not a date', '03/04/2019')], 'error'), zero, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'audit', born, asked('03/10/2019', null, '03/04/2019')).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('not a date', '03/04/2019')], 'error'), zero, 'audit', born, asked('not a date', null, '03/04/2019')).status, 1);
   // A date of birth less than two days after the zero-time date, or an event that is not it.
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/05/2019', '03/04/2019')], 'error'), zero, 'audit', born).status, 1);
-  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/03/2019')], 'error'), zero, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/05/2019', '03/04/2019')], 'error'), zero, 'audit', born, asked('03/05/2019', null, '03/04/2019')).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/03/2019')], 'error'), zero, 'audit', born, asked('03/10/2019', null, '03/03/2019')).status, 1);
   // A gained date of birth may give a finding: here, one in the future.
-  const gained = regRecord([[159, MARCH_4], [414, [30]]]);
-  assert.equal(one(audit([], null), audit([future('03/04/1989')], 'error'), gained, 'audit').status, 0);
-  assert.equal(one(audit([], null), audit([future('03/04/1988')], 'error'), gained, 'audit').status, 1);
+  assert.equal(one(audit([], null), audit([future('03/04/2030')], 'error'), FUTURE_REG, 'audit', undefined, FUTURE_REQ).status, 0);
+  assert.equal(one(audit([], null), audit([future('03/04/2029')], 'error'), FUTURE_REG, 'audit', undefined, asked('03/04/2029', null, '03/04/2060')).status, 1);
 });
 
 test('a finding that appears holds the birth row\'s own date, the plugin\'s own message and its own keys', () => {
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
-  const run = (found, rows = born) => one(audit([], null), audit([found], 'error'), zero, 'audit', rows);
+  const run = (found, rows = born) => one(audit([], null), audit([found], 'error'), zero, 'audit', rows, asked('03/10/2019', null, '03/04/2019'));
   const right = afterSpecimen('03/10/2019', '03/04/2019');
   const ok = run(right);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
@@ -818,15 +824,55 @@ test('a finding that appears holds the birth row\'s own date, the plugin\'s own 
   assert.equal(run({ ...right, details: short }).status, 1);
   assert.equal(run({ ...right, panel_code: 'X' }).status, 1);
   // A future-dated finding that appears: its own message and one key only.
-  const gained = regRecord([[159, MARCH_4], [414, [30]]]);
-  const f = future('03/04/1989');
-  assert.equal(one(audit([], null), audit([f], 'error'), gained, 'audit').status, 0);
-  assert.equal(one(audit([], null), audit([{ ...f, message: `${f.message} Extra.` }], 'error'), gained, 'audit').status, 1);
-  assert.equal(one(audit([], null), audit([{ ...f, details: { dob_raw: '03/04/1989', extra: 'x' } }], 'error'), gained, 'audit').status, 1);
+  const f = future('03/04/2030');
+  const gone = (found) => one(audit([], null), audit([found], 'error'), FUTURE_REG, 'audit', undefined, FUTURE_REQ).status;
+  assert.equal(gone(f), 0);
+  assert.equal(gone({ ...f, message: `${f.message} Extra.` }), 1);
+  assert.equal(gone({ ...f, details: { dob_raw: '03/04/2030', extra: 'x' } }), 1);
   // A gained date of birth with an after-specimen finding: the same shape is required.
-  const after = afterSpecimen('03/04/1989', '03/04/2019');
-  assert.equal(one(audit([], null), audit([{ ...after, message: 'ANY' }], 'error'), gained, 'audit').status, 1);
-  assert.equal(one(audit([], null), audit([{ ...after, details: { ...after.details, extra: 'x' } }], 'error'), gained, 'audit').status, 1);
+  const early = asked('03/04/1989', '01/01/1980 07:00', '03/04/2019');
+  const after = { ...afterSpecimen('03/04/1989', '03/04/2019'), details: { dob_raw: '03/04/1989', taken_at_raw: '01/01/1980 07:00', collected_at_raw: '03/04/2019', received_at_raw: null } };
+  const gainedRun = (found) => one(audit([], null), audit([found], 'error'), regRecord([[159, MARCH_4], [414, [30]]]), 'audit', undefined, early).status;
+  assert.equal(gainedRun(after), 0);
+  assert.equal(gainedRun({ ...after, message: 'ANY' }), 1);
+  assert.equal(gainedRun({ ...after, details: { ...after.details, extra: 'x' } }), 1);
+});
+
+test('a finding that appears is the one the plugin\'s own rule gives for its own dates', () => {
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  const gained = regRecord([[159, MARCH_4], [414, [30]]]);
+  const both = (right, wrong, reg, rows, req) => {
+    const run = (found) => one(audit([], null), audit([found], 'error'), reg, 'audit', rows, req);
+    return [run(right), (w) => run(w)];
+  };
+  // A birth-row date: the right finding passes. Each of the three event dates must be the request's own.
+  const req = asked('03/10/2019', '03/03/2019 07:00', '03/04/2019', '03/05/2019 09:00');
+  const full = (d) => ({ ...afterSpecimen('03/10/2019', '03/04/2019'), details: { dob_raw: '03/10/2019', taken_at_raw: '03/03/2019 07:00', collected_at_raw: '03/04/2019', received_at_raw: '03/05/2019 09:00', ...d } });
+  const [ok, wrongOf] = both(full({}), null, zero, born, req);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(wrongOf(full({ received_at_raw: '01/01/2000 00:00' })).status, 1);
+  assert.equal(wrongOf(full({ taken_at_raw: 'zzz' })).status, 1);
+  assert.equal(wrongOf(full({ taken_at_raw: null })).status, 1);
+  assert.equal(wrongOf(full({ collected_at_raw: '03/03/2019' })).status, 1);
+  // The date of birth is not after any of the three dates: no finding exists.
+  const before = asked('03/10/2019', '03/20/2019', '03/21/2019', '03/22/2019');
+  assert.equal(one(audit([], null), audit([full({ taken_at_raw: '03/20/2019', collected_at_raw: '03/21/2019', received_at_raw: '03/22/2019' })], 'error'), zero, 'audit', born, before).status, 1);
+  // A gained date of birth, 03/04/1989: the right finding passes, with the request's own dates.
+  const own = asked('03/04/1989', null, '03/04/2019', null);
+  const mine = (d) => ({ ...afterSpecimen('03/04/1989', '03/04/2019'), details: { dob_raw: '03/04/1989', taken_at_raw: null, collected_at_raw: '03/04/2019', received_at_raw: null, ...d } });
+  // The birth is 30 years after no event in the request: it is before the collected date, so no finding exists. Give it an earlier taken date.
+  const early = asked('03/04/1989', '01/01/1980 07:00', '03/04/2019', null);
+  const earlyFound = mine({ taken_at_raw: '01/01/1980 07:00' });
+  const okGained = one(audit([], null), audit([earlyFound], 'error'), gained, 'audit', undefined, early);
+  assert.equal(okGained.status, 0, okGained.stdout + okGained.stderr);
+  const bad = (d, r = early) => one(audit([], null), audit([mine({ taken_at_raw: '01/01/1980 07:00', ...d })], 'error'), gained, 'audit', undefined, r).status;
+  assert.equal(bad({ collected_at_raw: '03/03/2019' }), 1);
+  assert.equal(bad({ taken_at_raw: null, collected_at_raw: null, received_at_raw: null }), 1);
+  assert.equal(bad({ taken_at_raw: 'junk', collected_at_raw: 'junk', received_at_raw: 'junk' }), 1);
+  assert.equal(bad({ received_at_raw: '03/05/2019' }), 1);
+  // No finding exists when the date of birth is not after the earliest event.
+  assert.equal(one(audit([], null), audit([mine({})], 'error'), gained, 'audit', undefined, own).status, 1);
 });
 
 test('I3 A2: under no stored age a date-of-birth finding may only go', () => {
@@ -838,12 +884,13 @@ test('I3 A2: under no stored age a date-of-birth finding may only go', () => {
   assert.equal(one(audit([afterSpecimen('03/05/2019', '03/04/2019 07:05')], 'error'), audit([], null), NO_AGE, 'audit').status, 1);
 });
 
+const A3_REQ = asked('01/01/2027', null, '03/04/2019');
 test('I3 A3: a finding on both sides stays the same when another appears', () => {
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
   const tool = audit([future('01/01/2027')], 'error');
-  const ok = one(tool, audit([future('01/01/2027'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, 'audit', BORN_2027);
+  const ok = one(tool, audit([future('01/01/2027'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, 'audit', BORN_2027, A3_REQ);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  const wrong = one(tool, audit([future('01/01/2027', 'CHANGED'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, 'audit', BORN_2027);
+  const wrong = one(tool, audit([future('01/01/2027', 'CHANGED'), afterSpecimen('01/01/2027', '03/04/2019')], 'error'), zero, 'audit', BORN_2027, A3_REQ);
   assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
 });
 
@@ -941,10 +988,11 @@ test('date-with-no-time: each date path takes the date only, not its 00:00, and 
   const found = (received) => ({ ...afterSpecimen('03/10/2019', null), details: { dob_raw: '03/10/2019', taken_at_raw: null, collected_at_raw: null, received_at_raw: received } });
   const block = (list) => ({ p: 'x', data_quality: { max_severity: 'error', audited_at: NOW, anomalies: list } });
   const recv = regRecord([[666, MARCH_5], ...AGE_30]);
-  const ok = one({ p: 'x' }, block([found('03/05/2019')]), recv, 'payload', born);
+  const rq = (received) => asked('03/10/2019', null, null, received);
+  const ok = one({ p: 'x' }, block([found('03/05/2019')]), recv, 'payload', born, rq('03/05/2019'));
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.equal(one({ p: 'x' }, block([found('03/05/2019 00:00')]), recv, 'payload', born).status, 1);
-  assert.equal(one({ p: 'x' }, block([found('03/06/2019')]), recv, 'payload', born).status, 1);
+  assert.equal(one({ p: 'x' }, block([found('03/05/2019 00:00')]), recv, 'payload', born, rq('03/05/2019 00:00')).status, 1);
+  assert.equal(one({ p: 'x' }, block([found('03/06/2019')]), recv, 'payload', born, rq('03/06/2019')).status, 1);
 });
 
 test('I3 F: the data_quality block may go with its only finding, or come with its first', () => {
@@ -962,7 +1010,8 @@ test('I3 F: the data_quality block may go with its only finding, or come with it
   // The block comes with the first finding, under date-with-no-time.
   const zero = regRecord([[159, MARCH_4], ...AGE_30]);
   const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
-  const came = one(none, block([afterSpecimen('03/10/2019', '03/04/2019')], 'error'), zero, 'payload', born);
+  const rqF = asked('03/10/2019', null, '03/04/2019');
+  const came = one(none, block([afterSpecimen('03/10/2019', '03/04/2019')], 'error'), zero, 'payload', born, rqF);
   assert.equal(came.status, 0, came.stdout + came.stderr);
-  assert.equal(one(none, block([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'payload', born).status, 1);
+  assert.equal(one(none, block([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'payload', born, rqF).status, 1);
 });

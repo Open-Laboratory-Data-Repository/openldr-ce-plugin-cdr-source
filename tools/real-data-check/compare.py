@@ -709,6 +709,82 @@ def same_finding(x, y, f, base):
     return True
 
 
+STRICT_DATE = re.compile(r'(\d{2})/(\d{2})/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?', re.ASCII)
+NOW_TEXT = re.compile(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z')
+
+
+def js_trimmed(text):
+    return text.strip(' \t\n\r\v\f\u00a0\u2028\u2029\ufeff')
+
+
+def null_if_empty(value):
+    """`null_if_empty` in `src/audit.rs`: the trimmed text, or None when it is none or empty. A
+    value that is not text counts as no value."""
+    if not isinstance(value, str):
+        return None
+    t = js_trimmed(value)
+    return t or None
+
+
+def parse_disa_date(raw):
+    """`parse_disa_date` in `src/audit.rs`: trim; the four-digit `MM/DD/YYYY [HH:MM[:SS]]` pattern
+    first, read as UTC with JavaScript's rollover (month 13 is next January, day 0 the month
+    before) and years 0 to 99 as 1900 to 1999; else `date_ms`. None when it does not read."""
+    if raw is None:
+        return None
+    t = js_trimmed(raw)
+    if not t:
+        return None
+    if len(t) >= 10 and t[2] == '/':
+        m = STRICT_DATE.fullmatch(t)
+        if m:
+            mm, dd, yyyy = int(m[1]), int(m[2]), int(m[3])
+            h, mi, sec = (int(m[i]) if m[i] else 0 for i in (4, 5, 6))
+            year = 1900 + yyyy if yyyy <= 99 else yyyy
+            month0 = mm - 1
+            year, month = year + month0 // 12, month0 % 12 + 1
+            return (((days_from_civil(year, month, 1) + dd - 1) * 24 + h) * 60 + mi) * 60_000 + sec * 1000
+    return date_ms(t)
+
+
+def clock_ms(now):
+    """The run's `now` (`YYYY-MM-DDTHH:MM:SS.mmmZ`) in milliseconds since 1970, or None."""
+    m = NOW_TEXT.fullmatch(now) if isinstance(now, str) else None
+    if m is None:
+        return None
+    ms = int((m[7] or '0').ljust(3, '0'))
+    return (((days_from_civil(int(m[1]), int(m[2]), int(m[3])) * 24 + int(m[4])) * 60 + int(m[5])) * 60 + int(m[6])) * 1000 + ms
+
+
+def own_finding(cls, f):
+    """The finding of class `cls` that `patient` in `src/audit.rs:437-465` gives for the plugin's own
+    request stage (`DobAge`, `TakenDateTime`, `CollectedDateTime`, `ReceivedInLabDateTime`) and the
+    run's `now`, as {path: value} in the shape `findings` gives. None when the rule gives none, or
+    the inputs are not there to work it out."""
+    req, now = f.request, clock_ms(f.now)
+    if not isinstance(req, dict) or now is None:
+        return None
+    dob = null_if_empty(req.get('DobAge'))
+    dob_ms = parse_disa_date(dob)
+    if dob_ms is None:
+        return None
+    if cls == 'dob_future_dated':
+        if dob_ms - now <= DAY_MS:
+            return None
+        return {'.class': cls, '.severity': 'error', '.message': f'Patient DOB "{dob}" is in the future.', '.details.dob_raw': dob}
+    keys = ('TakenDateTime', 'CollectedDateTime', 'ReceivedInLabDateTime')
+    events = [null_if_empty(req.get(k)) for k in keys]
+    read = [e for e in map(parse_disa_date, events) if e is not None]
+    if not read or dob_ms - min(read) <= DAY_MS:
+        return None
+    return {
+        '.class': cls, '.severity': 'error',
+        '.message': f'Patient DOB "{dob}" is after the earliest specimen-event date.',
+        '.details.dob_raw': dob, '.details.taken_at_raw': events[0],
+        '.details.collected_at_raw': events[1], '.details.received_at_raw': events[2],
+    }
+
+
 FINDING_SHAPES = {
     'dob_future_dated': ('Patient DOB "{}" is in the future.', ()),
     'dob_after_specimen_date': (
@@ -737,7 +813,7 @@ def appeared_holds(item, cls, f):
     dob = item.get('.details.dob_raw')
     if item.get('.severity') != 'error' or not isinstance(dob, str) or not WHOLE_MDY.fullmatch(dob):
         return False
-    if not finding_shape_holds(item, cls, dob):
+    if not finding_shape_holds(item, cls, dob) or item != own_finding(cls, f):
         return False
     gained = f.facts.gained_dob
     if gained is not None and dob == mdy(gained):
@@ -980,12 +1056,14 @@ def context_codes(path):
 class Field:
     """One differing field, as a rule sees it."""
 
-    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None):
+    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
         self.facts = facts
         self.run = run or {}
+        # The plugin's own request stage for this request, as it is (None when it has none).
+        self.request = request
         # The clock and the site's zone from run.json: what the plugin stamps and the offset FHIR
         # puts after a local time. None when run.json does not give them.
         self.now = self.run.get('now')
@@ -994,7 +1072,7 @@ class Field:
 
     def at(self, path):
         """The same request's field at another path of the same stage."""
-        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run)
+        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request)
 
 
 def load_allowed(path):
@@ -1195,7 +1273,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         fault_of = {}
         finding_faults = set()
         for p in differing:
-            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run)
+            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'))
             for e in here:
                 if field.generic in e['paths'] and RULES[e['fault']](field):
                     fault_of[p] = e['fault']
