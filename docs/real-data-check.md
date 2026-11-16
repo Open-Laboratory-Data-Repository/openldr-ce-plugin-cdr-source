@@ -396,7 +396,8 @@ Requests each rule allows at the payload stage:
 
 The 12 that pass in the toolchain and fail in the plugin are read as the check's own pairing
 of result rows. That point is now closed by the fault `pairs-latest-runs`: see catalogue A12,
-closed point "the check against v1".
+closed point "the check against v1". Since ruling P15 the latest rows are taken only where they
+turn a failing group into a passing one.
 
 ### The runs rule took three runs to hold
 

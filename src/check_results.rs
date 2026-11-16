@@ -6,9 +6,12 @@
 //! The code is the reference, not its comments. The header comment of `result-diff.ts:263-276`
 //! says results pair by position; the code pairs by best match (`alignBucket`, `:175-206`).
 //!
-//! Two deliberate differences from the tool. Fault `pairs-latest-runs`, catalogue A12: where a
-//! panel and parameter hold more kept source rows than v1 rows, and v1 holds at least one, v1's
-//! rows meet the latest source rows (`pair_bucket`). Everywhere else the pairing is the tool's.
+//! Two deliberate differences from the tool. Fault `pairs-latest-runs`, catalogue A12: each panel
+//! and parameter is paired as the tool pairs it first. Where it holds more kept source rows than
+//! v1 rows, v1 holds at least one, and that pairing leaves a row of v1 that is not a match, v1's
+//! rows meet the latest source rows instead (`latest_pairs`), but only when every row of v1 then
+//! matches (ruling P15). So the pairing can turn a failing bucket into a passing one, never the
+//! reverse.
 //! Fault `format-marks`, catalogue A21: in a text line (`is_text_line`) a `result` or
 //! `text_value` field that does not match on the stored text is tried once more with the source's
 //! format marks set aside (`marks_aside_match`). So a mark can turn a mismatch into a match and
@@ -512,17 +515,23 @@ fn align_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Vec<Pair<'a>> {
     pairs
 }
 
-/// The pairs of one sorted bucket, and how many of its first pairs are earlier runs. Where the
-/// source keeps more rows than v1 and v1 holds at least one, v1 holds only the latest runs: its N
-/// rows meet the source's last N rows by `align_bucket`, and each earlier row stands alone, first.
-/// Otherwise `align_bucket` on the whole bucket, as the tool pairs, with no earlier runs.
-fn pair_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> (Vec<Pair<'a>>, usize) {
+/// The latest-rows pairing of one sorted bucket where the source keeps more rows than v1 and v1
+/// holds at least one (ruling P15): v1's N rows meet the source's last N rows by `align_bucket`,
+/// and each earlier row stands alone, first. With it, how many of its first pairs are those
+/// earlier rows. None in any other bucket.
+fn latest_pairs<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Option<(Vec<Pair<'a>>, usize)> {
     if v1.is_empty() || v1.len() >= source.len() {
-        return (align_bucket(source, v1), 0);
+        return None;
     }
     let (earlier, latest) = source.split_at(source.len() - v1.len());
     let pairs = earlier.iter().map(|&d| (Some(d), None)).chain(align_bucket(latest, v1)).collect();
-    (pairs, earlier.len())
+    Some((pairs, earlier.len()))
+}
+
+/// Every row that holds a v1 row has the row status match, as `rollup` and the synthesised and
+/// overflow rules give it. So nothing of v1 in the bucket fails the check.
+fn v1_rows_match(rows: &[ObservationRow]) -> bool {
+    rows.iter().filter(|r| r.v1.is_some()).all(|r| r.status == Status::Match)
 }
 
 /// `a - b` as a sort answer. NaN, which JavaScript reads as equal, is equal.
@@ -658,9 +667,94 @@ fn count(status: Status, m: &mut usize, mm: &mut usize, s: &mut usize, v: &mut u
     }
 }
 
+/// The rows of one bucket's `pairs`, of which the first `earlier_runs` are earlier source rows
+/// where v1 holds fewer (`EARLIER_RUN`). The body of the tool's loop over a bucket's pairs.
+fn bucket_rows(panel: &str, param: &str, pairs: Vec<Pair<'_>>, earlier_runs: usize, source_bucket: &[&Obs], panels: &[String]) -> Vec<ObservationRow> {
+    let mut observations = Vec::new();
+    for (i, (d, v)) in pairs.into_iter().enumerate() {
+        let synthesised = match (d, v) {
+            (None, Some(v)) => v1_synthesised(panel, param, v, panels),
+            (Some(d), None) => source_synthesised(panel, param, d, panels),
+            _ => false,
+        };
+        let overflow = d.is_none() && v.is_some() && !synthesised && !source_bucket.is_empty();
+        // A below-detection zero keeps its own reason, as the tool gives it.
+        let earlier = i < earlier_runs && !synthesised;
+        let mut fields = Vec::new();
+        for def in &RESULT_FIELDS {
+            if should_skip(def, d, v) {
+                continue;
+            }
+            let row = match (d, v) {
+                (Some(d), Some(v)) => {
+                    let (sc, vc) = ((def.source)(d), (def.v1)(v));
+                    // The candidates are compared, and the first printed, as stored.
+                    let r = compare_field(def, d, &sc, &vc);
+                    ResultFieldRow { field: def.field, status: r.status, source: first(sc), v1: first(vc), reason: r.reason }
+                }
+                (None, v) => {
+                    let reason = if synthesised {
+                        Some(V1_SYNTHESISED)
+                    } else if overflow {
+                        Some(OVERFLOW)
+                    } else {
+                        None
+                    };
+                    ResultFieldRow {
+                        field: def.field,
+                        status: if reason.is_some() { Status::Match } else { Status::OnlyV1 },
+                        source: Cell::Null,
+                        v1: first(candidates(v, def.v1)),
+                        reason: reason.map(str::to_string),
+                    }
+                }
+                (Some(d), None) => ResultFieldRow {
+                    field: def.field,
+                    status: if synthesised { Status::Match } else { Status::OnlySource },
+                    source: first((def.source)(d)),
+                    v1: Cell::Null,
+                    reason: if synthesised {
+                        Some(SOURCE_SYNTHESISED.to_string())
+                    } else {
+                        earlier.then(|| EARLIER_RUN.to_string())
+                    },
+                },
+            };
+            fields.push(row);
+        }
+        let status = if synthesised || overflow {
+            Status::Match
+        } else if d.is_none() {
+            Status::OnlyV1
+        } else if v.is_none() {
+            Status::OnlySource
+        } else {
+            rollup(&fields)
+        };
+        observations.push(ObservationRow {
+            panel_code: panel.to_string(),
+            param_code: param.to_string(),
+            occurrence: i,
+            status,
+            source: d.cloned(),
+            v1: v.cloned(),
+            fields,
+            reason: if overflow {
+                Some(OVERFLOW.to_string())
+            } else {
+                earlier.then(|| EARLIER_RUN.to_string())
+            },
+        });
+    }
+    observations
+}
+
 /// `diffResults` (`result-diff.ts:336-472`) on the kept source observations
-/// (`supersede(flatten(req, false))`) and the twin's v1 observations, each bucket paired by
-/// `pair_bucket`.
+/// (`supersede(flatten(req, false))`) and the twin's v1 observations. Each bucket is paired by
+/// `align_bucket`, as the tool pairs. Where that leaves a row holding a v1 row that is not a
+/// match, and the latest-rows pairing (`latest_pairs`) gives one in which every such row matches,
+/// the bucket takes that one (ruling P15). So the latest rows can turn a failing bucket into a
+/// passing one, and never the reverse.
 pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
     let panels = synthesis_panels(kept);
     let key = |panel: &str, param: &str| format!("{panel}\t{param}");
@@ -693,88 +787,24 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
         let param = parts.next().unwrap_or("").to_string();
         let source_bucket = bucket(&source_groups, k);
         let v1_bucket = bucket(&v1_groups, k);
-        let (pairs, earlier_runs) = pair_bucket(source_bucket, v1_bucket);
-        for (i, (d, v)) in pairs.into_iter().enumerate() {
-            let synthesised = match (d, v) {
-                (None, Some(v)) => v1_synthesised(&panel, &param, v, &panels),
-                (Some(d), None) => source_synthesised(&panel, &param, d, &panels),
-                _ => false,
-            };
-            let overflow = d.is_none() && v.is_some() && !synthesised && !source_bucket.is_empty();
-            // A below-detection zero keeps its own reason, as the tool gives it.
-            let earlier = i < earlier_runs && !synthesised;
-            let mut fields = Vec::new();
-            for def in &RESULT_FIELDS {
-                if should_skip(def, d, v) {
-                    continue;
+        let mut rows = bucket_rows(&panel, &param, align_bucket(source_bucket, v1_bucket), 0, source_bucket, &panels);
+        if !v1_rows_match(&rows) {
+            if let Some((pairs, earlier_runs)) = latest_pairs(source_bucket, v1_bucket) {
+                let latest = bucket_rows(&panel, &param, pairs, earlier_runs, source_bucket, &panels);
+                if v1_rows_match(&latest) {
+                    rows = latest;
                 }
-                let row = match (d, v) {
-                    (Some(d), Some(v)) => {
-                        let (sc, vc) = ((def.source)(d), (def.v1)(v));
-                        // The candidates are compared, and the first printed, as stored.
-                        let r = compare_field(def, d, &sc, &vc);
-                        ResultFieldRow { field: def.field, status: r.status, source: first(sc), v1: first(vc), reason: r.reason }
-                    }
-                    (None, v) => {
-                        let reason = if synthesised {
-                            Some(V1_SYNTHESISED)
-                        } else if overflow {
-                            Some(OVERFLOW)
-                        } else {
-                            None
-                        };
-                        ResultFieldRow {
-                            field: def.field,
-                            status: if reason.is_some() { Status::Match } else { Status::OnlyV1 },
-                            source: Cell::Null,
-                            v1: first(candidates(v, def.v1)),
-                            reason: reason.map(str::to_string),
-                        }
-                    }
-                    (Some(d), None) => ResultFieldRow {
-                        field: def.field,
-                        status: if synthesised { Status::Match } else { Status::OnlySource },
-                        source: first((def.source)(d)),
-                        v1: Cell::Null,
-                        reason: if synthesised {
-                            Some(SOURCE_SYNTHESISED.to_string())
-                        } else {
-                            earlier.then(|| EARLIER_RUN.to_string())
-                        },
-                    },
-                };
-                fields.push(row);
             }
-            let status = if synthesised || overflow {
-                Status::Match
-            } else if d.is_none() {
-                Status::OnlyV1
-            } else if v.is_none() {
-                Status::OnlySource
-            } else {
-                rollup(&fields)
-            };
+        }
+        for row in &rows {
             s.observations_total += 1;
-            count(status, &mut s.observations_match, &mut s.observations_mismatch, &mut s.observations_only_source, &mut s.observations_only_v1);
-            for f in &fields {
+            count(row.status, &mut s.observations_match, &mut s.observations_mismatch, &mut s.observations_only_source, &mut s.observations_only_v1);
+            for f in &row.fields {
                 s.fields_total += 1;
                 count(f.status, &mut s.fields_match, &mut s.fields_mismatch, &mut s.fields_only_source, &mut s.fields_only_v1);
             }
-            observations.push(ObservationRow {
-                panel_code: panel.clone(),
-                param_code: param.clone(),
-                occurrence: i,
-                status,
-                source: d.cloned(),
-                v1: v.cloned(),
-                fields,
-                reason: if overflow {
-                    Some(OVERFLOW.to_string())
-                } else {
-                    earlier.then(|| EARLIER_RUN.to_string())
-                },
-            });
         }
+        observations.extend(rows);
     }
     ResultDiff { observations, summary: s }
 }
@@ -1346,6 +1376,10 @@ mod tests {
         assert!(d.passed());
     }
 
+    /// Both pairings fail: 6 is neither 4.1 nor 5.2. The main pairing stands, byte for byte as the
+    /// tool pairs: v1's row meets the first run (no match, so the first unused row), and the
+    /// latest run stands alone with no reason. Before ruling P15 this test pinned the latest
+    /// pairing (4.1 alone with the earlier-row reason, 5.2 against 6).
     #[test]
     fn a_latest_run_that_differs_still_fails() {
         let d = run(&[run_of(1.0, 4.1), run_of(2.0, 5.2)], vec![v1_of(1.0, "6", 6.0)]);
@@ -1353,11 +1387,77 @@ mod tests {
         assert_eq!(
             rows(&d),
             json!([
-                ["P1","FXA",0,"only_disa",EARLIER,[["result","only_disa","4.1",null,EARLIER],["observation_desc","only_disa","FXA",null,EARLIER],["numeric_value","only_disa",4.1,null,EARLIER]]],
-                ["P1","FXA",1,"mismatch",null,[["result","mismatch","5.2","6",differs],["observation_desc","match","FXA","FXA",null],["numeric_value","mismatch",5.2,6,differs]]]
+                ["P1","FXA",0,"mismatch",null,[["result","mismatch","4.1","6",differs],["observation_desc","match","FXA","FXA",null],["numeric_value","mismatch",4.1,6,differs]]],
+                ["P1","FXA",1,"only_disa",null,[["result","only_disa","5.2",null,null],["observation_desc","only_disa","FXA",null,null],["numeric_value","only_disa",5.2,null,null]]]
             ])
         );
         assert!(!d.passed());
+    }
+
+    /// Ruling P15, shape A (made-up values): a coded comment held twice in one panel iteration,
+    /// at places 25 and 26, and v1 holding one row equal to the first. The main pairing meets v1's
+    /// row with the first and passes, so it stands; the latest pairing would meet it with the
+    /// second, a mismatch. Worked out by hand: `result` and `coded_value` both have the candidates
+    /// "Yes", "ZY" on each side and match on "Yes"; the numeric and text fields are empty on the
+    /// source side and left out; the second row stands alone with no reason.
+    #[test]
+    fn two_rows_of_one_iteration_with_v1_holding_the_first_pair_as_before() {
+        let kept = [obs("P1", 25, "FXC", 3, ObsValue::Text("Yes".into()), "ZY", None), obs("P1", 26, "FXC", 3, ObsValue::Text("No".into()), "ZN", None)];
+        let mut v = v1("P1", 1.0, 1.0, "FXC", Some("Yes"));
+        v.coded_value = Some("ZY".into());
+        let d = run(&kept, vec![v]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXC",0,"match",null,[["result","match","Yes","Yes",null],["observation_desc","match","FXC","FXC",null],["coded_value","match","Yes","Yes",null]]],
+                ["P1","FXC",1,"only_disa",null,[["result","only_disa","No",null,null],["observation_desc","only_disa","FXC",null,null],["coded_value","only_disa","No",null,null]]]
+            ])
+        );
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":2,"observations_match":1,"observations_mismatch":0,"observations_only_disa":1,"observations_only_v1":0,"fields_total":6,"fields_match":3,"fields_mismatch":0,"fields_only_disa":3,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+        assert_eq!(d.observations[0].source.as_ref().map(|o| o.order_index), Some(25));
+    }
+
+    /// Ruling P15, shape B (made-up values): one row in panel iteration 1 (type 2, Accounting) and
+    /// one in iteration 5 (type 1, Real/Integer), and v1 holding one row equal to the earlier. The
+    /// main pairing meets it with the earlier and passes, so it stands; the latest pairing would
+    /// give a `result` and `numeric_value` mismatch (30 against 12).
+    #[test]
+    fn two_iterations_with_v1_holding_the_earlier_pair_as_before() {
+        let mut first = obs("P1", 0, "FXN", 2, ObsValue::Number(12.0), "", None);
+        first.panel_index = 1.0;
+        let mut fifth = obs("P1", 0, "FXN", 1, ObsValue::Number(30.0), "", None);
+        fifth.panel_index = 5.0;
+        let mut v = v1("P1", 1.0, 1.0, "FXN", Some("12"));
+        v.si_value = Some(12.0);
+        let d = run(&[fifth, first], vec![v]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXN",0,"match",null,[["result","match","12","12",NUM],["observation_desc","match","FXN","FXN",null],["numeric_value","match",12,12,NUM]]],
+                ["P1","FXN",1,"only_disa",null,[["result","only_disa","30",null,null],["observation_desc","only_disa","FXN",null,null],["numeric_value","only_disa",30,null,null]]]
+            ])
+        );
+        assert!(d.passed());
+        assert_eq!(d.observations[0].source.as_ref().map(|o| o.panel_index), Some(1.0));
+    }
+
+    /// Where both pairings match, the main pairing stands: the latest pairing is tried only where
+    /// the main pairing leaves a pair that is not a match.
+    #[test]
+    fn where_the_main_pairing_matches_it_stands() {
+        let d = run(&[run_of(1.0, 5.0), run_of(2.0, 5.0)], vec![v1_of(1.0, "5", 5.0)]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXA",0,"match",null,[["result","match","5","5",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",5,5,NUM]]],
+                ["P1","FXA",1,"only_disa",null,[["result","only_disa","5",null,null],["observation_desc","only_disa","FXA",null,null],["numeric_value","only_disa",5,null,null]]]
+            ])
+        );
+        assert!(d.passed());
     }
 
     /// A gated bucket whose earlier run is a below-detection zero keeps the synthesised status, as

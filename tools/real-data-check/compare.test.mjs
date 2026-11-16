@@ -3871,9 +3871,11 @@ test('explain: a request where the number rule fails names the rule and holds no
 // ---- pairs-latest-runs ----
 //
 // One panel and parameter, FXP01/FXN01, made-up numbers. Each kept run is its own panel
-// iteration. The tool paired v1's row with the first run that best matched it, else the first run;
-// the plugin pairs v1's N rows with the last N runs and reports each earlier run alone with its own
-// reason. Every row below is worked out by hand from `diff_results` in `src/check_results.rs`.
+// iteration. The tool paired v1's row with the first run that best matched it, else the first run.
+// The plugin pairs as the tool does first; where that leaves a row of v1 that is not a match, it
+// pairs v1's N rows with the last N runs, each earlier run alone with its own reason, and takes
+// that only when every row of v1 then matches (ruling P15). Every row below is worked out by hand
+// from `diff_results` in `src/check_results.rs`.
 
 const PAIRS_EARLIER = 'earlier row of this test; v1 holds fewer rows';
 const PAIRS_NUM = 'numeric match within tolerance';
@@ -3972,12 +3974,21 @@ const LATEST = {
   tool: () => [pairedRow(0, K41, v1Row(1, 5.2)), loneRow(1, K52)],
   plugin: () => [loneRow(0, K41, PAIRS_EARLIER), pairedRow(1, K52, v1Row(1, 5.2))],
 };
-// v1 holds the earlier run, 4.1. The tool's best match paired it with 4.1 and passed; the plugin
-// pairs it with 5.2 and fails.
+// v1 holds the earlier run, 4.1. The tool's best match paired it with 4.1 and passed, so the
+// plugin's pairing is the tool's. `latest` is the pairing of the commit before ruling P15, which
+// met it with 5.2 and failed.
 const EARLIER = {
   kept: [K41, K52], v1: [v1Row(1, 4.1)],
   tool: () => [pairedRow(0, K41, v1Row(1, 4.1)), loneRow(1, K52)],
-  plugin: () => [loneRow(0, K41, PAIRS_EARLIER), pairedRow(1, K52, v1Row(1, 4.1))],
+  plugin: () => EARLIER.tool(),
+  latest: () => [loneRow(0, K41, PAIRS_EARLIER), pairedRow(1, K52, v1Row(1, 4.1))],
+};
+// v1 holds 6, neither run. Both pairings fail, so the plugin's is the tool's.
+const NEITHER = {
+  kept: [K41, K52], v1: [v1Row(1, 6)],
+  tool: () => [pairedRow(0, K41, v1Row(1, 6)), loneRow(1, K52)],
+  plugin: () => NEITHER.tool(),
+  latest: () => [loneRow(0, K41, PAIRS_EARLIER), pairedRow(1, K52, v1Row(1, 6))],
 };
 
 /**
@@ -4026,7 +4037,7 @@ test('pairs-latest-runs: the check alone and the whole plugin pair v1\'s row wit
   assert.doesNotMatch(alone, /allowed (runs-per-order|number-not-comment)/);
   const whole = stageOnly(r.stdout, 'check');
   assert.match(whole, pairsNotHeld(0));
-  assert.match(whole, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\n  of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\nverdict failed in the tool, passed in the plugin: 1\n/);
+  assert.match(whole, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 1\n/);
   assert.doesNotMatch(r.stdout, /layer 3 fails/);
   // Without the allowed file the check alone may not differ from the tool.
   const plain = compareWith(d, null);
@@ -4081,41 +4092,34 @@ test('pairs-latest-runs: a wrong value at each allowed path fails the run, in bo
   }
 });
 
-test('pairs-latest-runs: passed in the tool and failed in the plugin only for the pairing is forgiven, any other such request fails', () => {
-  // v1 holds the earlier run: the tool passed by its best match, the plugin fails on the latest run.
-  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER }]), ownAllowed);
+test('pairs-latest-runs: where the tool\'s pairing passes, or neither pairing does, the tool\'s pairing stands', () => {
+  // EARLIER passes in both and NEITHER fails in both: each is the tool's check, nothing is gated.
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER }, { key: 'ZZFIX00002', c: NEITHER }]), ownAllowed);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(stageOnly(r.stdout, 'check_alone'), pairsAllowed(1));
-  const whole = stageOnly(r.stdout, 'check');
-  assert.match(whole, /verdict passed in the tool, failed in the plugin: 1\n  of which only for the pairing of the latest runs \(pairs-latest-runs\): 1\n/);
-  assert.match(whole, pairsNotHeld(0));
-  assert.doesNotMatch(r.stdout, /layer 3 fails/);
-
-  // The plugin's request level fails too.
-  const ward = pairsCheck(EARLIER.v1, EARLIER.plugin(), false);
-  // A result row outside the gated bucket fails too: v1 holds a row of FXN02 the plugin has no run of.
-  const extra = v1Row(2, 7, 'FXN02');
-  const outside = pairsCheck([...EARLIER.v1, extra], [...EARLIER.plugin(), v1OnlyRow(0, extra)]);
-  const toolOutside = pairsCheck([...EARLIER.v1, extra], [...EARLIER.tool(), v1OnlyRow(0, extra)]);
-  for (const q of [{ rs: ward }, { rs: outside, tool: { ...toolOutside, passed: true } }]) {
-    const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER, ...q }]), ownAllowed);
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, /requests identical: 2\n/);
+  assert.match(alone, pairsAllowed(0));
+  assert.match(alone, pairsNotHeld(0));
+  assert.match(stageOnly(r.stdout, 'check'), /verdict passed in both: 1\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\n/);
+  assert.doesNotMatch(r.stdout, /of which only for the pairing/);
+  // The latest pairing in either: outside the gate, so the check alone refuses it.
+  for (const c of [EARLIER, NEITHER]) {
+    const moved = pairsCheck(c.v1, c.latest());
+    const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c, alone: moved }]), ownAllowed);
     assert.equal(bad.status, 1, bad.stdout);
-    assert.match(stageOnly(bad.stdout, 'check'), /of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\n/);
-    assert.match(bad.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
+    assert.match(stageOnly(bad.stdout, 'check_alone'), pairsAllowed(0));
+    assert.match(stageOnly(bad.stdout, 'check_alone'), /requests identical: 0\n/);
   }
-  // A request field that is not a match under a request summary that counts none: the request
-  // level is read from the fields too, so it is not forgiven.
-  const hidden = pairsCheck(EARLIER.v1, EARLIER.plugin(), false);
-  hidden.request.summary = { total: 1, match: 1, mismatch: 0, only_disa: 0, only_v1: 0 };
-  const undercounted = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER, rs: hidden }]), ownAllowed);
-  assert.equal(undercounted.status, 1, undercounted.stdout);
-  assert.match(stageOnly(undercounted.stdout, 'check'), /of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\n/);
-  assert.match(undercounted.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
-  // Without the fault allowed, the request fails layer 3 as before.
-  const plain = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER }]), null);
-  assert.equal(plain.status, 1, plain.stdout);
-  assert.match(plain.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
-  assert.doesNotMatch(plain.stdout, /of which only for the pairing/);
+  // In the whole plugin, a request the tool passed that the latest pairing fails: nothing forgives
+  // it, and layer 3 fails.
+  const whole = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER, rs: pairsCheck(EARLIER.v1, EARLIER.latest()) }]), ownAllowed);
+  assert.equal(whole.status, 1, whole.stdout);
+  assert.match(stageOnly(whole.stdout, 'check'), /verdict passed in the tool, failed in the plugin: 1\n/);
+  assert.match(whole.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
+  // So does one whose request level fails, the pairing aside.
+  const ward = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER, rs: pairsCheck(EARLIER.v1, EARLIER.plugin(), false) }]), ownAllowed);
+  assert.equal(ward.status, 1, ward.stdout);
+  assert.match(ward.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
 });
 
 test('pairs-latest-runs: a bucket where v1 holds as many rows or more is outside the gate and may not move', () => {
@@ -4669,7 +4673,7 @@ test('format-marks: the check alone and the whole plugin set the marks aside in 
   assert.match(alone, marksNotHeld(0));
   const whole = stageOnly(r.stdout, 'check');
   assert.match(whole, marksNotHeld(0));
-  assert.match(whole, /verdict passed in both: 2\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\n[^\n]*\nverdict failed in the tool, passed in the plugin: 1\n/);
+  assert.match(whole, /verdict passed in both: 2\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 1\n/);
   assert.doesNotMatch(r.stdout, /layer 3 fails/);
   // Without the allowed file the check alone may not differ from the tool.
   const plain = compareWith(d, null);
@@ -4706,11 +4710,12 @@ function textLone(i, o, reason) {
 }
 
 test('format-marks: a bucket the pairing of the latest runs also gates pairs and compares with the marks set aside', () => {
-  // Two runs of a marked line, v1 holds the latest only. The tool paired v1's row with the first
-  // run and failed; the plugin sets the first run aside as earlier and matches the second once its
-  // mark is set aside. The port of `pairs-latest-runs` must try the marks aside too, or its probe
-  // fails here.
-  const r1 = { ...textKept(0, 'Smear ^Bnegative'), panelIndex: 1 };
+  // Two runs of a line, v1 holds the latest only, whose mark the plugin sets aside. The tool paired
+  // v1's row with the first run and failed, even with the mark set aside, so the plugin tries the
+  // latest-rows pairing (ruling P15): the first run stands alone as earlier and the second matches
+  // only once its mark is set aside. So the port of `pairs-latest-runs` must try the marks aside
+  // too in deciding the pairing, or it keeps the tool's pairing and its probe fails here.
+  const r1 = { ...textKept(0, 'Other words'), panelIndex: 1 };
   const r2 = { ...textKept(0, 'Smear ^Bnegative'), panelIndex: 2 };
   const v = textV1(1, 'Smear negative');
   const BOTH = {

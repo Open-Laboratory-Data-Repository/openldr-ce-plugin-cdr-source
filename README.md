@@ -182,9 +182,12 @@ A row only in the source does not.
 
 Three rules differ from the old check:
 
-- Where the source keeps more rows of one test and parameter than v1 holds, and v1 holds at least
-  one, v1's rows meet the source's last rows. Each earlier source row stands alone, only in the
-  source, with the reason `earlier row of this test; v1 holds fewer rows`.
+- The rows of one test and parameter are paired as the old check pairs them first. Where the
+  source keeps more of them than v1 holds, v1 holds at least one, and that pairing leaves a row of
+  v1 that is not a match, v1's rows meet the source's last rows instead, but only if every row of
+  v1 then matches. Each earlier source row then stands alone, only in the source, with the reason
+  `earlier row of this test; v1 holds fewer rows`. So this rule can turn a failing group into a
+  passing one, never the reverse.
 - In a text result, `result` and `text_value` are compared on the stored text first. Only where
   that fails are the source's format marks set aside, and the reason then says so. The pairing of
   the rows reads the stored text.

@@ -44,9 +44,9 @@ table of verdicts and, for the requests whose verdict differs, the differing fie
 Under the requests the tool failed and the plugin passed, it counts each request field that went
 from not a match to a match. They do not fail the run. A request missing on either side does, and
 so does one with a verdict on one side only, one on which the probe of either of those two faults
-fails, or one that passed in the tool and failed in the plugin, unless it failed only for that
-pairing (`pairs_forgive`). An --allowed entry naming either check stage for another fault exits
-with 2.
+fails, or one that passed in the tool and failed in the plugin. Neither fault can turn a pass
+into a fail, so nothing is forgiven there. An --allowed entry naming either check stage for
+another fault exits with 2.
 
 --explain <file> writes one JSON line per request, stage and rule on which a value rule did not
 hold, and a summary line last (`Explainer`). In the check blocks the stage is `check_alone` or
@@ -4110,9 +4110,13 @@ def number_wrong(f):
 #
 # The check pairs each kept source row of a panel and parameter with a v1 row (`diff_results` in
 # `src/check_results.rs`). The tool paired the first source rows first, so where the source kept
-# more runs than v1 holds, v1's row met an earlier run. The plugin now pairs v1's N rows with the
-# source's last N rows, and each earlier row stands alone with its own reason (`pair_bucket`). The
-# rule is gated on a bucket where the kept rows outnumber v1's and v1 holds at least one. It works
+# more runs than v1 holds, v1's row could meet an earlier run. Ruling P15: the plugin pairs each
+# bucket as the tool does first. Where the kept rows outnumber v1's, v1 holds at least one, and
+# that pairing leaves a row of v1 that is not a match, it pairs v1's N rows with the source's last
+# N rows, each earlier row alone with its own reason (`latest_pairs`), and takes that only when
+# every row of v1 then matches. v1 does not always hold the latest row, so the tool's pairing
+# stands wherever it passes. The rule is gated on a bucket that takes the latest-rows pairing
+# (`pairs_bucket`); any other bucket must be the tool's. It works
 # the result level out again from the kept rows and v1's rows, with a port of the check's result
 # level below (`pairs_results`), never from the plugin's check. The kept rows are the ones the
 # check in that block was given: `check_input.kept` of the tool's line in the check alone, the
@@ -4497,13 +4501,25 @@ def pairs_align(source, v1):
     return out + [(None, v1[i]) for i in range(len(v1)) if not used[i]]
 
 
-def pairs_bucket(source, v1):
-    """`pair_bucket`: (pairs, the count of earlier runs first). v1's N rows meet the last N source
-    rows where 1 <= N < the source's count; else the tool's pairing."""
-    if not v1 or len(v1) >= len(source):
-        return pairs_align(source, v1), 0
+def pairs_v1_rows_match(rows):
+    """`v1_rows_match`: every row that holds a v1 row has the row status match (the rollup of its
+    fields, or a synthesised or overflow match)."""
+    return all(r['status'] == 'match' for r in rows if r['openldr_v1'] is not None)
+
+
+def pairs_bucket(panel, param, source, v1, panels):
+    """The rows of one sorted bucket as `diff_results` gives them (ruling P15), and whether the
+    latest-rows pairing was taken. The tool's pairing first (`pairs_align` over the bucket). Where
+    1 <= v1's N < the source's count and that pairing leaves a row of v1 that is not a match, v1's N
+    rows meet the last N source rows, each earlier source row first and alone; that pairing is
+    taken only when every row of v1 then matches. Else the tool's pairing stands."""
+    main = [pairs_row(panel, param, i, d, v, False, panels, source) for i, (d, v) in enumerate(pairs_align(source, v1))]
+    if pairs_v1_rows_match(main) or not 1 <= len(v1) < len(source):
+        return main, False
     n = len(source) - len(v1)
-    return [(d, None) for d in source[:n]] + pairs_align(source[n:], v1), n
+    pairs = [(d, None) for d in source[:n]] + pairs_align(source[n:], v1)
+    latest = [pairs_row(panel, param, i, d, v, i < n, panels, source) for i, (d, v) in enumerate(pairs)]
+    return (latest, True) if pairs_v1_rows_match(latest) else (main, False)
 
 
 def pairs_source_json(o):
@@ -4565,9 +4581,9 @@ def pairs_row(panel, param, i, d, v, earlier, panels, source_bucket):
 
 def pairs_results(kept_items, v1_items, every=False):
     """The result level of the check with the plugin's pairing, worked out again from the kept
-    rows and v1's rows: (rows, the (panel, param) of each gated bucket). The rows are those of the
-    gated buckets only, or of every bucket with `every`. None when a row cannot be read as the check
-    reads it."""
+    rows and v1's rows: (rows, the (panel, param) of each gated bucket, one that takes the
+    latest-rows pairing). The rows are those of the gated buckets only, or of every bucket with
+    `every`. None when a row cannot be read as the check reads it."""
     try:
         kept = [PairsObs(x) for x in kept_items]
         v1 = [PairsV1(x) for x in v1_items]
@@ -4588,10 +4604,11 @@ def pairs_results(kept_items, v1_items, every=False):
             continue
         source = pairs_insertion_sort(groups_s.get(k, []), pairs_source_cmp)
         v1_bucket = pairs_insertion_sort(groups_v.get(k, []), pairs_v1_cmp)
-        pairs, earlier = pairs_bucket(source, v1_bucket)
-        if earlier:
+        bucket_rows, taken = pairs_bucket(panel, param, source, v1_bucket, panels)
+        if taken:
             gated.add((panel, param))
-        rows += [pairs_row(panel, param, i, d, v, i < earlier, panels, source) for i, (d, v) in enumerate(pairs)]
+        if taken or every:
+            rows += bucket_rows
     return rows, gated
 
 
@@ -4750,25 +4767,6 @@ def pairs_wrong(f):
         return True
     return any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
                for p in set(rebuilt) | set(f.tool))
-
-
-def pairs_failing(row):
-    """A result row that fails the check: its status, or a field's, is a mismatch or only in v1."""
-    return row.get('status') in FAILING or any(isinstance(x, dict) and x.get('status') in FAILING for x in row.get('fields') or [])
-
-
-def pairs_forgive(f):
-    """True when the whole plugin's check failed only for the pairing: the request has a gated
-    bucket, the plugin's check holds the pairing worked out again (`pairs_check_wrong`), its request
-    level passes, and each failing result row is in a gated bucket."""
-    worked = pairs_worked_out(f)
-    if worked is None or not worked[1]:
-        return False
-    check = (f.own_stages or {}).get(f.rs_stage)
-    if pairs_check_wrong(check, *worked) or not pairs_request_pass(check):
-        return False
-    failing = [r for r in pairs_check_rows(check) if pairs_failing(r)]
-    return bool(failing) and all((r.get('panel_code'), r.get('param_code')) in worked[1] for r in failing)
 
 
 # ---- format-marks ----
@@ -5322,20 +5320,17 @@ def now_matching(tool_check, plugin_check):
     return {str(k) for k, v in tool.items() if v != 'match' and plugin.get(k) == 'match'}
 
 
-def print_verdicts(pairs, differing_names, failures, fixed, forgiven=None):
+def print_verdicts(pairs, differing_names, failures, fixed):
     """The verdict table of layer 3, then the differing fields of the requests whose verdict
     differs, then what the tool's check found on the requests it failed. Under the requests the
     tool failed and the plugin passed, each request field that went from not a match to a match.
     Counts and names only. Returns True when no verdict is missing on a side and no request went
     from passed in the tool to failed in the plugin. Each such count above 0 gets its own line.
-    `forgiven`, given when `pairs-latest-runs` is allowed for the stage, counts the requests that
-    passed in the tool and failed in the plugin only for that pairing (`pairs_forgive`); they are
-    printed under that line and do not fail the run."""
+    Nothing is forgiven: `pairs-latest-runs` and `format-marks` can each only turn a mismatch into a
+    match (ruling P15 for the pairing), so a request the tool passed cannot fail through them."""
     counted = collections.Counter(pairs)
     for pair, label in VERDICTS:
         print(f'verdict {label}: {counted[pair]}')
-        if pair == (True, False) and forgiven is not None:
-            print(f'  of which only for the pairing of the latest runs ({PAIRS_FAULT}): {forgiven}')
         if pair == (False, True):
             print('  by request field that went from not a match to a match:')
             print_counts(fixed, '    ')
@@ -5346,7 +5341,7 @@ def print_verdicts(pairs, differing_names, failures, fixed, forgiven=None):
     failures.print()
     # In a twin run every request has a twin, so a verdict on one side only is a request one
     # side did not check. A request the tool passed and the plugin failed goes to the operator.
-    newly_failed = sum(n for p, n in counted.items() if both_verdicts(p) and p == (True, False)) - (forgiven or 0)
+    newly_failed = sum(n for p, n in counted.items() if both_verdicts(p) and p == (True, False))
     if one_sided:
         print(f'layer 3 fails: {one_sided} requests have a verdict on one side only')
     if newly_failed:
@@ -5425,7 +5420,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_pairs = rs_stage in CHECK_STAGES and any(e['fault'] == PAIRS_FAULT for e in here)
     check_marks = any(e['fault'] == MARKS_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = number_missing = pairs_missing = pairs_forgiven = marks_missing = 0
+    frame11_missing = number_missing = pairs_missing = marks_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -5505,7 +5500,6 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 number_missing += 1
                 missing = True
                 failed_rules.add(NUMBER_FAULT)
-        pairs_probe = None
         if check_pairs:
             pairs_probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, None, None, None,
                                 stages_of(line), stages_of(other), rs_stage, line.get('check_input'))
@@ -5524,8 +5518,6 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
-            if pair == (True, False) and pairs_probe is not None and pairs_forgive(pairs_probe):
-                pairs_forgiven += 1
             if pair[0] != pair[1] or not isinstance(pair[0], bool):
                 differing_names.update({field_name(p, a, b) for p in differing})
             if pair[0] is False:
@@ -5621,7 +5613,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
-    verdicts_clean = print_verdicts(pairs, differing_names, failures, fixed, pairs_forgiven if check_pairs else None) if verdicts else True
+    verdicts_clean = print_verdicts(pairs, differing_names, failures, fixed) if verdicts else True
     return (
         compared > 0
         and verdicts_clean
