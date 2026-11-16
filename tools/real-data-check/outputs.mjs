@@ -38,8 +38,9 @@ export function openOutputs(dir) {
 
 /**
  * Writes `run.json` at `path`: the pinned clock, the site options and how many requests the
- * toolchain failed on. `compare.py` fails a run whose count is above 0 or missing.
+ * toolchain failed on. `compare.py` fails a run whose count is above 0 or missing. A twin run also
+ * gives `prefixed`, how many lab numbers already start with the prefix; other runs leave it out.
  */
-export function writeRunFile(path, { now, options, failed }) {
-  writeFileSync(path, JSON.stringify({ now, options, failed }) + '\n');
+export function writeRunFile(path, { now, options, failed, prefixed }) {
+  writeFileSync(path, JSON.stringify(prefixed === undefined ? { now, options, failed } : { now, options, failed, prefixed }) + '\n');
 }

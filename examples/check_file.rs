@@ -7,8 +7,9 @@
 //! `raw.ndjson` line holds `twins`, the v1 rows as CE hands them. The check runs on exactly those,
 //! so the plugin's own decode plays no part.
 //!
-//! It writes `<dir>/rs-check.ndjson`: one `{ "key", "stages": { "check_alone" } }` per
-//! `ts.ndjson` line, in its order, where `check_alone` has the toolchain's form of the check
+//! It writes `<dir>/rs-check.ndjson`, under a `.partial` name that is renamed when the file is
+//! whole: one `{ "key", "stages": { "check_alone" } }` per `ts.ndjson` line, in its order, where
+//! `check_alone` has the toolchain's form of the check
 //! (`{ twin_key, v1, request, results, passed }`). A line it cannot use is `{ "key", "error" }`:
 //! `BAD_LINE` (not JSON, or no key), `BAD_CHECK_INPUT` (no `fields` object, no `kept` list, or
 //! an observation of the wrong shape) or `NO_RAW_LINE` (no `raw.ndjson` line has the key).
@@ -86,8 +87,12 @@ fn run(dir: &str) -> Result<(), String> {
         out.push('\n');
     }
     let millis = started.elapsed().as_millis();
-    let mut file = fs::File::create(format!("{dir}/rs-check.ndjson")).map_err(|e| format!("rs-check.ndjson: {}", e.kind()))?;
-    file.write_all(out.as_bytes()).map_err(|e| format!("rs-check.ndjson: {}", e.kind()))?;
+    // Written under a `.partial` name and renamed once whole, so a run that is killed or fails
+    // cannot leave half a file for `compare.py` to read.
+    let (partial, done) = (format!("{dir}/rs-check.ndjson.partial"), format!("{dir}/rs-check.ndjson"));
+    let mut file = fs::File::create(&partial).map_err(|e| format!("rs-check.ndjson.partial: {}", e.kind()))?;
+    file.write_all(out.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| format!("rs-check.ndjson.partial: {}", e.kind()))?;
+    fs::rename(&partial, &done).map_err(|e| format!("rs-check.ndjson: {}", e.kind()))?;
     println!("requests: {requests}");
     println!("errors: {errors}");
     println!("milliseconds: {millis}");

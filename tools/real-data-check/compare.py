@@ -71,6 +71,17 @@ def load(path):
     return out, unreadable, errors
 
 
+def prefixed_count(path):
+    """The `prefixed` count a twin run's run.json gives, else None."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            run = json.load(f)
+    except (OSError, ValueError):
+        return None
+    n = run.get('prefixed') if isinstance(run, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
 def toolchain_failed(path):
     """The `failed` count run.json gives: a whole number of 0 or more, else None."""
     try:
@@ -371,16 +382,55 @@ VERDICTS = [
 ]
 
 
-def print_verdicts(pairs, differing_names):
+def print_counts(counter, indent):
+    """One line per name, most first, or `none`."""
+    if not counter:
+        print(f'{indent}none')
+    for name, n in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0])):
+        print(f'{indent}{name}: {n}')
+
+
+class ToolFailures:
+    """What the tool's check found on the requests it failed: per request, each request field that
+    is not a match (by field name and status), and whether any result is a mismatch or only in v1."""
+
+    def __init__(self):
+        self.requests = 0
+        self.fields = collections.Counter()
+        self.result_mismatch = 0
+        self.result_only_v1 = 0
+
+    def add(self, check):
+        self.requests += 1
+        request = check.get('request') if isinstance(check.get('request'), dict) else {}
+        rows = request.get('fields') if isinstance(request.get('fields'), list) else []
+        self.fields.update({
+            f"{r.get('field')} {r.get('status')}" for r in rows if isinstance(r, dict) and r.get('status') != 'match'
+        })
+        results = check.get('results') if isinstance(check.get('results'), dict) else {}
+        obs = results.get('observations') if isinstance(results.get('observations'), list) else []
+        statuses = {o.get('status') for o in obs if isinstance(o, dict)}
+        self.result_mismatch += 'mismatch' in statuses
+        self.result_only_v1 += 'only_v1' in statuses
+
+    def print(self):
+        print(f'requests the tool failed: {self.requests}')
+        print('  by request field that is not a match:')
+        print_counts(self.fields, '    ')
+        print(f'  with a result mismatch: {self.result_mismatch}')
+        print(f'  with a result only in v1: {self.result_only_v1}')
+
+
+def print_verdicts(pairs, differing_names, failures):
     """The verdict table of layer 3, then the differing fields of the requests whose verdict
-    differs. Counts and names only."""
+    differs, then what the tool's check found on the requests it failed. Counts and names only."""
     counted = collections.Counter(pairs)
     for pair, label in VERDICTS:
         print(f'verdict {label}: {counted[pair]}')
     print(f'verdict missing on a side: {sum(n for p, n in counted.items() if p not in dict(VERDICTS))}')
     print('requests whose verdict differs, by differing field:')
-    for name, n in sorted(differing_names.items(), key=lambda kv: (-kv[1], kv[0])):
-        print(f'  {name}: {n}')
+    print_counts(differing_names, '  ')
+    failures.print()
 
 
 def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False):
@@ -408,6 +458,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
     pairs = []
     differing_names = collections.Counter()
+    failures = ToolFailures()
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -432,6 +483,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
             pairs.append(pair)
             if pair[0] != pair[1] or not isinstance(pair[0], bool):
                 differing_names.update({field_name(p, a, b) for p in differing})
+            if pair[0] is False:
+                failures.add(stages_of(line)[stage])
         # Each differing field goes to the first entry, in file order, that lists its path and
         # whose fault's rule holds for it.
         fault_of = {}
@@ -487,7 +540,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
     if verdicts:
-        print_verdicts(pairs, differing_names)
+        print_verdicts(pairs, differing_names, failures)
     return (
         compared > 0
         and (verdicts or identical + known + allowed_requests == compared)
@@ -529,6 +582,9 @@ def main():
         print('run.json has no failed count: the toolchain may have failed on requests that are in neither file')
     else:
         print(f'failed in the toolchain: {failed}')
+    prefixed = prefixed_count(d + '/run.json')
+    if prefixed is not None:
+        print(f'lab numbers that already start with the prefix: {prefixed} (outside the sample)')
     twin_run = any('check' in stages_of(line) for line in ts.values()) or os.path.exists(d + '/rs-check.ndjson')
     if twin_run:
         alone, alone_unreadable, alone_errors = load(d + '/rs-check.ndjson')

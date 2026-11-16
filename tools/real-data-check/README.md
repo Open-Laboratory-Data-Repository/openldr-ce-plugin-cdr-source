@@ -154,7 +154,15 @@ compared with the key columns' own collation. It prints that count first. Then i
 size of them, spread evenly across the table in key order, or all of them when there are no more.
 `--poc-format` is how v1's point-of-care text splits, `facility_ward` (the default) or
 `district_facility_ward`. It follows the folder rule below and prints counts only, as `dump.mjs`
-does. It counts a failure by the error's code or class name, never by its message.
+does.
+
+One kind of request is outside the sample. The tool keeps a lab number that already starts with
+the prefix, in any letter case, as its twin key, without adding the prefix again. The twin test
+above never finds those twins, so those requests are never sampled. Before sampling, the tool
+counts the lab numbers that already start with the prefix, compared the way the database compares
+the key column. It prints `lab numbers that already start with the prefix: N` and writes N into
+`run.json` as `prefixed`. When N is above 0 it prints one more line saying those requests are
+outside the sample. The run does not fail on it, but those requests were not checked. It counts a failure by the error's code or class name, never by its message.
 
 What each file holds:
 
@@ -165,12 +173,13 @@ What each file holds:
   `check`, the tool's check, in the form of a check fixture's `expected`. The tool's check was
   given the driver's rows, where a datetime is a date. `check_input` is what the tool's check was
   given from the source side: `fields`, the decoded request, and `kept`, the kept observations.
-- `run.json`: `{ now, options, failed }`. `options` holds the prefix and the point-of-care format,
-  so `decode_file` and `check_file` use the same. `failed` counts the requests the tool threw on,
+- `run.json`: `{ now, options, failed, prefixed }`. `options` holds the prefix and the point-of-care
+  format, so `decode_file` and `check_file` use the same. `prefixed` is the count above. `failed` counts the requests the tool threw on,
   in its stages or in its check. Those requests are in no other file.
 - `rs.ndjson`: from `decode_file`, every stage of the plugin, `check` included.
 - `rs-check.ndjson`: from `check_file`, per request, `{ key, stages: { check_alone } }`: the Rust
-  check run on `check_input` and `twins`, in the same form as `check`.
+  check run on `check_input` and `twins`, in the same form as `check`. It is written under a
+  `.partial` name and renamed when whole, so a run that stops leaves no half file.
 
 `compare.py` sees a twin run when a `ts.ndjson` line has `check` or `rs-check.ndjson` exists. It
 then prints two more blocks after the five stages:
@@ -181,7 +190,12 @@ then prints two more blocks after the five stages:
 - `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
   requests passed on both sides, failed on both, passed in the tool and failed in the plugin, and the
   reverse. For the requests whose verdict differs, it counts the differing fields by name: a request
-  field such as `request.ward`, a result field such as `results.coded_value`, or a path.
+  field such as `request.ward`, a result field such as `results.coded_value`, or a path. It prints
+  `none` when no verdict differs. Then, for the requests the tool failed, it counts the requests by
+  each request field that is not a match (`ward only_v1`, `sex mismatch`), and the requests with a
+  result mismatch and with a result only in v1.
+
+The header of `compare.py` also prints the `prefixed` count when `run.json` has it.
 
 A twin run passes when the five stages pass as above, `check_alone` is identical for every request,
 and no request is missing from either side of `check`. A difference in `check` does not fail the

@@ -11,11 +11,19 @@
 // A login that can only read both is enough: every statement is one SELECT.
 //
 // The sample. A source request has a twin when v1 `Requests` holds a row whose `RequestID` equals
-// the prefix followed by the trimmed lab number. The database decides that, with the key columns'
-// own collation, so case and trailing spaces count as SQL Server counts them. It counts those
+// the prefix followed by the trimmed lab number. The database decides that, with the source key
+// column's collation, so case and trailing spaces count as SQL Server counts them. It counts those
 // requests first, then takes `n` of them spread evenly across the table in key order (all of them
 // when there are no more than `n`). A sampled request whose twin rows are gone when they are
 // fetched is counted as "no twin when fetched" and left out of every file.
+//
+// One kind of request is outside the sample. The tool's key rule (normalizeLabNumber) keeps a lab
+// number that already starts with the prefix, in any letter case, as it is: its twin key is the lab
+// number itself, not the prefix followed by it. The twin test above never finds such a twin, so the
+// request is never sampled. It is not counted by "no twin when fetched" either. Before sampling, one
+// more statement counts the lab numbers that already start with the prefix, compared with the key
+// column's collation. That count is printed and written into run.json as `prefixed`. The run does
+// not fail on it, but a count above 0 means those requests were not checked.
 //
 // For each sampled request it reads the source rows with the plugin's own copy statements, as
 // dump.mjs does, and the twin's rows with two statements:
@@ -91,14 +99,36 @@ const sqlText = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 /**
  * The twin test of one source row `[s]`. `RequestID` is indexed, so SQL Server can seek it, or
- * join the two tables once, rather than read `Requests` for every source row. The prefix text
- * takes the source column's collation, so the equality uses the key columns' collation.
+ * join the two tables once, rather than read `Requests` for every source row, when the two key
+ * columns have the same type. The prefix text takes the source column's collation. When the two
+ * columns' collations differ, SQL Server refuses the statement; the made-up proof had one collation
+ * on both, so it shows neither case.
  */
 const hasTwin = (v1Db, prefix) =>
   `EXISTS (SELECT 1 FROM [${v1Db}].[dbo].[Requests] AS [q] WHERE [q].[RequestID] = ${sqlText(prefix)} + LTRIM(RTRIM([s].[LabNo])))`;
 
 /** How many source requests have a twin. */
 export const countSql = ({ v1Db, prefix }) => `SELECT COUNT(*) AS [n] FROM ${SOURCE} AS [s] WHERE ${hasTwin(v1Db, prefix)}`;
+
+/** A LIKE pattern for text that starts with `prefix`: each wildcard and the escape mark escaped. */
+const startsWith = (prefix) => sqlText(prefix.replace(/[!%_[]/g, (c) => `!${c}`) + '%');
+
+/**
+ * How many source lab numbers already start with the prefix, after a left trim, compared with the
+ * key column's collation. Null for an empty prefix: the key rule has no such case then, and no
+ * statement is sent.
+ */
+export const prefixedSql = ({ prefix }) =>
+  prefix === '' ? null : `SELECT COUNT(*) AS [n] FROM ${SOURCE} AS [s] WHERE LTRIM([s].[LabNo]) LIKE ${startsWith(prefix)} ESCAPE '!'`;
+
+/** The lines printed for the prefixed count. The second only when it is above 0. */
+export function prefixedLines(n) {
+  const lines = [`lab numbers that already start with the prefix: ${n}`];
+  if (n > 0) {
+    lines.push('  these requests are outside the sample: their twin key is the lab number itself, by another rule, so they were not checked');
+  }
+  return lines;
+}
 
 /** One page of the lab numbers that have a twin, in key order, after `after`. */
 export const candidatesSql = ({ v1Db, prefix, after, limit }) =>
@@ -164,9 +194,9 @@ export async function dumpRequests({ keys, pageSize = DETAIL_PAGE, concurrency, 
 }
 
 /** Renames the three output files, then writes `run.json` with the failed count. */
-export async function commitRun({ outputs, runFile, now, options, failed }) {
+export async function commitRun({ outputs, runFile, now, options, failed, prefixed }) {
   await outputs.commit();
-  writeRunFile(runFile + '.partial', { now, options, failed });
+  writeRunFile(runFile + '.partial', { now, options, failed, prefixed });
   renameSync(runFile + '.partial', runFile);
 }
 
@@ -208,7 +238,7 @@ async function main() {
   const now = new Date(started).toISOString();
   const runFile = join(outDir, 'run.json');
   const tc = await loadToolchain();
-  const counts = { withTwin: 0, sampled: 0, decoded: 0, failed: 0, noTwin: 0 };
+  const counts = { withTwin: 0, prefixed: 0, sampled: 0, decoded: 0, failed: 0, noTwin: 0 };
   const verdicts = { passed: 0, failed: 0, none: 0 };
   const errorNames = {};
   let outputs = null;
@@ -233,6 +263,9 @@ async function main() {
     // The candidates, counted, then walked in key order and sampled evenly.
     counts.withTwin = Number((await query(countSql({ v1Db, prefix })))[0].n);
     console.log(`requests with a twin: ${counts.withTwin}`);
+    const prefixed = prefixedSql({ prefix });
+    counts.prefixed = prefixed === null ? 0 : Number((await query(prefixed))[0].n);
+    for (const line of prefixedLines(counts.prefixed)) console.log(line);
     const pick = makePicker(counts.withTwin, sampleSize);
     const keys = [];
     let seen = 0;
@@ -283,7 +316,7 @@ async function main() {
       return { stages: { ...st, check }, check_input: { fields, kept } };
     };
     await dumpRequests({ keys, concurrency, fetchPage, decode, outputs, counts, errorNames });
-    await commitRun({ outputs, runFile, now, options, failed: counts.failed });
+    await commitRun({ outputs, runFile, now, options, failed: counts.failed, prefixed: counts.prefixed });
   } catch (err) {
     console.error(`failed: ${errorName(err)}`);
     process.exitCode = 1;

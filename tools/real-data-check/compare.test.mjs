@@ -400,6 +400,7 @@ test('a twin run where the check alone and the whole plugin agree with the tool 
   assert.match(r.stdout, /== stage check_alone ==\nthe check alone, on the tool's own inputs \(rs-check\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
   assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
   assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 0\nverdict missing on a side: 0/);
+  assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  none\n/);
   assert.match(r.stdout, /result: pass/);
 });
 
@@ -489,4 +490,38 @@ test('a run with no check stage on either side compares the five stages only, as
   const r = compare(folder({ now: NOW, options: OPTIONS, failed: 0 }));
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /stage check/);
+});
+
+test('a twin run prints the prefixed count from run.json, and a run without it prints none', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0, prefixed: 7 }) + '\n');
+  const r = compare(d);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /lab numbers that already start with the prefix: 7 \(outside the sample\)/);
+  const plain = compare(folder({ now: NOW, options: OPTIONS, failed: 0 }));
+  assert.doesNotMatch(plain.stdout, /start with the prefix/);
+});
+
+test('layer 3 counts, over the requests the tool failed, each request field not a match and the result findings', () => {
+  const failed = (fields, obs) => ({
+    twin_key: 'TZDISAZZFIX00001',
+    v1: { found: true },
+    request: { fields: fields.map(([field, status]) => ({ field, status, disa: 'ZZ made up', openldr_v1: 'ZZ other' })), summary: {} },
+    results: { observations: obs.map((status) => ({ panel_code: 'FXP01', param_code: 'FXN01', status })), summary: {} },
+    passed: false,
+  });
+  const a = failed([['facility_code', 'match'], ['ward', 'only_v1'], ['sex', 'mismatch']], ['match', 'mismatch', 'mismatch']);
+  const b = failed([['ward', 'only_v1'], ['sex', 'match']], ['only_v1']);
+  const c = failed([['ward', 'match']], ['only_disa']);
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: a, rs: a, alone: a },
+    { key: 'ZZFIX00002', ts: b, rs: b, alone: b },
+    { key: 'ZZFIX00003', ts: c, rs: verdict(true), alone: c },
+    { key: 'ZZFIX00004', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /requests the tool failed: 3\n  by request field that is not a match:\n    ward only_v1: 2\n    sex mismatch: 1\n  with a result mismatch: 1\n  with a result only in v1: 1\n/);
+  assert.doesNotMatch(r.stdout, /ZZ made up|ZZ other|FXN01|ZZFIX/);
+  const none = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]));
+  assert.match(none.stdout, /requests the tool failed: 0\n  by request field that is not a match:\n    none\n  with a result mismatch: 0\n  with a result only in v1: 0/);
 });

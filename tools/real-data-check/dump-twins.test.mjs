@@ -15,6 +15,8 @@ import {
   dumpRequests,
   groupTwins,
   parseArgs,
+  prefixedLines,
+  prefixedSql,
   v1RequestsSql,
   v1ResultsSql,
 } from './dump-twins.mjs';
@@ -56,6 +58,7 @@ const STATEMENTS = [
   candidatesSql({ v1Db: 'V1Db', prefix: "TZ'DISA", after: "ZZ'1", limit: 10000 }),
   v1RequestsSql('V1Db', ["TZDISAZZ'1", 'TZDISAZZ2']),
   v1ResultsSql('V1Db', ["TZDISAZZ'1", 'TZDISAZZ2']),
+  prefixedSql({ prefix: "TZ'DISA" }),
 ];
 
 test('the sampling and v1 statements hold no bare word CE refuses', () => {
@@ -185,4 +188,36 @@ test('a request on which the old check throws is counted as failed in run.json, 
   const lines = (f) => readFileSync(join(d, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l).key);
   assert.deepEqual(lines('ts.ndjson'), ['ZZ1', 'ZZ3']);
   assert.deepEqual(lines('raw.ndjson'), ['ZZ1', 'ZZ3']);
+});
+
+test('the prefixed count is one SELECT on the source key, with the prefix quoted and its wildcards escaped', () => {
+  assert.equal(
+    prefixedSql({ prefix: "TZ'DISA" }),
+    "SELECT COUNT(*) AS [n] FROM [DisalabData].[dbo].[REGDAT4] AS [s] WHERE LTRIM([s].[LabNo]) LIKE 'TZ''DISA%' ESCAPE '!'",
+  );
+  const odd = prefixedSql({ prefix: "a%b_c[d!e'" });
+  assert.match(odd, /LIKE 'a!%b!_c!\[d!!e''%' ESCAPE '!'$/);
+  for (const w of bareWords(odd)) assert.ok(!BANNED.includes(w.toLowerCase()), `${w} in ${odd}`);
+  assert.ok(!bareText(odd).includes(';'), odd);
+  assert.deepEqual(bareWords(odd).filter((w) => /[a-e]/.test(w) && w.length === 1), []);
+  // An empty prefix has no such case in the key rule, so no statement is sent.
+  assert.equal(prefixedSql({ prefix: '' }), null);
+});
+
+test('the prefixed count prints its line, and the fixed warning only when it is above 0', () => {
+  assert.deepEqual(prefixedLines(0), ['lab numbers that already start with the prefix: 0']);
+  const lines = prefixedLines(3);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], 'lab numbers that already start with the prefix: 3');
+  assert.match(lines[1], /outside the sample/);
+  assert.match(lines[1], /another rule/);
+});
+
+test('commitRun writes the prefixed count into run.json', async () => {
+  const d = temp();
+  const outputs = openOutputs(d);
+  outputs.writeDict({});
+  const runFile = join(d, 'run.json');
+  await commitRun({ outputs, runFile, now: '2026-01-01T00:00:00.000Z', options: { site: 'tanzania' }, failed: 0, prefixed: 4 });
+  assert.deepEqual(JSON.parse(readFileSync(runFile, 'utf8')), { now: '2026-01-01T00:00:00.000Z', options: { site: 'tanzania' }, failed: 0, prefixed: 4 });
 });
