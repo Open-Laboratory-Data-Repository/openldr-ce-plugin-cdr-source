@@ -32,6 +32,7 @@ const type = (id: string, value: string) => fireEvent.input(byId(id), { target: 
 const choose = (id: string, value: string) => chooseOption(byId(id), value);
 const optionTexts = (id: string) => readOptions(byId(id)).map(([, text]) => text);
 const optionValues = (id: string) => readOptions(byId(id)).map(([value]) => value);
+const key = (k: string) => fireEvent.keyDown(document.activeElement ?? document.body, { key: k });
 const menuItems = () => pane().queryAllByRole('menuitem').map((i) => i.getAttribute('data-testid'));
 
 async function openCheck(check: Partial<FakeCheck> = {}, copies = allCopies) {
@@ -653,5 +654,136 @@ describe('the Check tab: the site’s one reference (P6)', () => {
     choose('check-source', 'cp5');
     await waitFor(() => expect(byId('check-status').textContent).toBe('Finished'));
     expect(byId('check-count-read').textContent).toMatch(/7/);
+  });
+});
+
+// P8: a check on an OpenLDR v1 source. It is not compared, so the page names no reference and asks
+// for the time zone only. Layer proven here: the page against a fake SDK, in jsdom. Not proven:
+// that CE and the plugin accept the payload (the Rust tests pin what the plugin reads).
+describe('a check on an OpenLDR v1 source (P8)', () => {
+  const v1Options = { role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true } as never;
+  const v1Source = copyRun({ id: 'cp1', connectorId: 'ms', options: v1Options });
+  const lab = copyRun({ id: 'cp5', connectorId: 'ms2' });
+  const SENTENCE = 'An OpenLDR v1 source is not compared.';
+  const startFake = () => vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+
+  it('puts the sentence in place of the reference line', async () => {
+    await openCheck({}, [v1Source]);
+    expect(byId('check-v1-not-compared').textContent).toBe(SENTENCE);
+    expect(pane().queryByTestId('check-reference-line')).toBeNull();
+    expect(pane().queryByTestId('check-references-many')).toBeNull();
+    expect(byId('check-source-form').textContent).not.toMatch(/no reference|Reference/i);
+  });
+
+  it('says it even if a reference is still on the list, and does not wait for it', async () => {
+    const reading = copyRun({ id: 'cp2', connectorId: 'ref', status: 'running', options: { role: 'reference', requestIdPrefix: 'TZLAB' } });
+    await openCheck({}, [v1Source, reading]);
+    expect(byId('check-v1-not-compared').textContent).toBe(SENTENCE);
+    expect(pane().queryByTestId('check-reference-waiting')).toBeNull();
+    type('check-opt-tz', '+03:00');
+    click('page-actions');
+    expect(menuItems()).toContain('check-start');
+  });
+
+  it('asks for the time zone only, in the check settings', async () => {
+    await openCheck({}, [v1Source]);
+    byId('check-opt-tz');
+    const labels = [...byId('check-form').querySelectorAll('label')].map((l) => l.textContent);
+    expect(labels).toEqual(['Time zone']);
+    for (const gone of ['site', 'labCode', 'labName', 'requestIdPrefix', 'pocFormat']) expect(pane().queryByTestId(`check-opt-${gone}`), gone).toBeNull();
+  });
+
+  it('starts with kind and time zone, and no reference', async () => {
+    const start = startFake();
+    await openCheck({ start }, [v1Source]);
+    type('check-opt-tz', '+03:00');
+    click('page-actions');
+    expect(menuItems()).toEqual(['check-start']);
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
+    await waitFor(() => expect(byId('check-status').textContent).toMatch(/Queued/));
+  });
+
+  it('sends no reference even when an old reference is on the list', async () => {
+    const start = startFake();
+    await openCheck({ start }, [v1Source, reference]);
+    type('check-opt-tz', 'Z');
+    click('page-actions');
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: null, options: { kind: 'openldr-v1', tz: 'Z' } });
+  });
+
+  it('offers no start until the time zone is right, and nothing else is needed', async () => {
+    await openCheck({}, [v1Source]);
+    // Opening the settings: with no time zone there is nothing to start.
+    byId('check-opt-tz');
+    click('page-actions');
+    expect(menuItems()).toEqual([]);
+    key('Escape');
+    type('check-opt-tz', 'EAT');
+    expect(byId('check-problem-tz')).toBeTruthy();
+    type('check-opt-tz', '+03:00');
+    click('page-actions');
+    expect(menuItems()).toEqual(['check-start']);
+  });
+
+  it('starts again with the same two options', async () => {
+    const done = checkRun({ status: 'completed', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
+    const start = startFake();
+    await openCheck({ start, list: async () => [done], status: async () => done }, [v1Source]);
+    click('page-actions');
+    expect(menuItems()).toContain('check-restart');
+    click('check-restart');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
+  });
+
+  it('leaves a lab-system source as it was: its reference, its options, and no kind', async () => {
+    const start = startFake();
+    await openCheck({ start }, [lab, reference]);
+    expect(pane().queryByTestId('check-v1-not-compared')).toBeNull();
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
+    type('check-opt-labCode', 'TDS');
+    type('check-opt-tz', '+03:00');
+    type('check-opt-requestIdPrefix', 'TZLAB');
+    click('page-actions');
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    const sent = start.mock.calls[0]![0];
+    expect(sent).toEqual({
+      copyId: 'cp5', referenceCopyId: 'cp2',
+      options: { site: 'tanzania', labCode: 'TDS', tz: '+03:00', requestIdPrefix: 'TZLAB', poc_format: 'facility_ward' },
+    });
+    expect(sent.options).not.toHaveProperty('kind');
+  });
+
+  it('follows the source picked: the sentence and the one field for a v1 source, the full form for a lab system', async () => {
+    await openCheck({}, [v1Source, lab, reference]);
+    expect(optionValues('check-source')).toEqual(['cp1', 'cp5']);
+    expect(byId('check-v1-not-compared')).toBeTruthy();
+    choose('check-source', 'cp5');
+    await waitFor(() => expect(pane().queryByTestId('check-v1-not-compared')).toBeNull());
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
+    expect(byId('check-opt-labCode')).toBeTruthy();
+    choose('check-source', 'cp1');
+    await waitFor(() => expect(byId('check-v1-not-compared')).toBeTruthy());
+    expect(pane().queryByTestId('check-opt-labCode')).toBeNull();
+  });
+
+  it('shows the counts and only the labels the check gave, not checked and held by rules', async () => {
+    const run = checkRun({ status: 'completed', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' },
+      counts: { read: 100, saved: 90, held: 8, failed: 2, resources: 500, labels: { unchecked: 92, held_rules: 8 } } });
+    await openCheck({ list: async () => [run], status: async () => run }, [v1Source]);
+    expect(byId('check-count-read').textContent).toMatch(/100/);
+    expect(byId('check-count-held').textContent).toMatch(/8/);
+    expect(within(byId('check-labels')).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Not checked: 92', 'Held by rules: 8']);
+  });
+
+  it('says in French and Portuguese that it is not compared', async () => {
+    const { bundles } = await import('./i18n');
+    expect(bundles.fr['check.v1NotCompared']).toBe('Une source OpenLDR v1 n’est pas comparée.');
+    expect(bundles.pt['check.v1NotCompared']).toBe('Uma origem OpenLDR v1 não é comparada.');
   });
 });

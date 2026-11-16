@@ -16,7 +16,7 @@ export const fr: Guide = {
       blocks: [
         { para: ['Ce plugin lit un seul type de base de données source de laboratoire, et il ne décode que les sites pour lesquels il a un profil. Il en a un aujourd’hui : ', { ui: 'check.site.tanzania' }, '. Un site sans profil ne peut pas être vérifié tant qu’un profil n’a pas été ajouté au plugin.'] },
         { steps: [
-          ['Ajoutez un connecteur SQL Server pour la base de chaque système de laboratoire. Chacun devient une source.'],
+          ['Ajoutez un connecteur SQL Server pour la base de chaque système de laboratoire, et un pour une base OpenLDR v1 que vous voulez importer. Chacun devient une source.'],
           ['Si le site a un ancien entrepôt, ajoutez aussi un connecteur SQL Server pour lui. Il devient la référence.'],
           ['Ouvrez ', { studio: 'Paramètres' }, ', puis ', { studio: 'Connecteurs' }, '.'],
           ['Dans le menu de la ligne de chaque connecteur, choisissez ', { studio: 'Accès des plugins' }, ' et autorisez ce plugin.'],
@@ -45,6 +45,25 @@ export const fr: Guide = {
       ],
     },
     {
+      id: 'copy-v1',
+      title: 'Ajouter une source OpenLDR v1',
+      lead: 'Utilisez ceci pour importer depuis une base OpenLDR v1 elle-même. Une source OpenLDR v1 n’est comparée à rien. Un site qui a une référence ne peut pas en avoir. Passez cette tâche si le site a une référence.',
+      blocks: [
+        { steps: [
+          ['Ouvrez l’onglet ', { ui: 'tab.copy' }, '.'],
+          ['Ouvrez le menu à trois points au bout de la ligne des onglets et choisissez ', { ui: 'copy.new' }, '.'],
+          ['Sous ', { ui: 'source.label' }, ', choisissez le connecteur de la base OpenLDR v1.'],
+          ['Sous ', { ui: 'options.role' }, ', choisissez ', { ui: 'options.role.source' }, '. Sous ', { ui: 'options.kind' }, ', choisissez ', { ui: 'options.kind.openldrV1' }, '. Si ce choix est impossible, la ligne en dessous dit pourquoi.'],
+          ['Laissez ', { ui: 'options.database' }, ' vide pour utiliser ', { code: 'OpenLDRData' }, ', ou saisissez le nom de la base.'],
+          ['Les deux tables sont lues par défaut. Désactivez ', { ui: 'options.hasPatients' }, ' ou ', { ui: 'options.hasAst' }, ' quand la base n’a pas cette table.'],
+          ['Ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'copy.start' }, '.'],
+        ] },
+        { result: ['le panneau se ferme et la source apparaît comme une ligne du tableau. Sa colonne ', { ui: 'copy.col.kind' }, ' affiche ', { ui: 'options.kind.openldrV1' }, ', et son ', { ui: 'copy.col.status' }, ' passe à ', { ui: 'copy.status.running' }, ', puis à ', { ui: 'copy.status.completed' }, '.'] },
+        { para: ['Si la lecture échoue parce qu’une table manque, la ligne affiche l’erreur et cette phrase : ', { ui: 'copy.v1ReadHint' }, ' Une source ne peut plus être modifiée une fois ajoutée. Ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.delete' }, ', puis ajoutez de nouveau la source avec l’interrupteur désactivé.'] },
+        { para: ['Une vérification de cette source ne la compare pas : une demande qui passe reçoit donc l’étiquette ', { ui: 'label.unchecked' }, '. Une demande dont les dates sont dans le désordre est retenue. Elle est listée dans l’onglet ', { ui: 'tab.held' }, ', avec un constat qui nomme les dates.'] },
+      ],
+    },
+    {
       id: 'copy-reference',
       title: 'Ajouter la référence',
       lead: 'La référence est OpenLDR v1, l’ancien entrepôt. Elle contient les mêmes demandes, et la vérification compare avec elle les demandes de chaque source. Passez cette tâche si le site n’a pas d’ancien entrepôt.',
@@ -58,7 +77,7 @@ export const fr: Guide = {
           ['Ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['une nouvelle ligne affiche ', { ui: 'check.reference' }, ' dans la colonne ', { ui: 'copy.col.role' }, '.'] },
-        { para: ['Un site a une référence au plus. Si ', { ui: 'options.role.reference' }, ' ne peut pas être choisie, la ligne en dessous dit pourquoi. Sans référence, rien n’est comparé, et une demande qui n’est pas retenue reçoit l’étiquette ', { ui: 'label.unchecked' }, '.'] },
+        { para: ['Un site a une référence au plus. Si ', { ui: 'options.role.reference' }, ' ne peut pas être choisie, la ligne en dessous dit pourquoi. Sans référence, rien n’est comparé, et une demande qui n’est pas retenue reçoit l’étiquette ', { ui: 'label.unchecked' }, '. Un site qui a une source OpenLDR v1 ne peut pas avoir de référence.'] },
       ],
     },
     {
@@ -78,6 +97,7 @@ export const fr: Guide = {
           ['Ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['la ligne d’état affiche ', { ui: 'check.status.running' }, ' et le nombre de demandes lues, puis ', { ui: 'check.status.completed' }, '.'] },
+        { para: ['Pour une source OpenLDR v1, la page affiche ', { ui: 'check.v1NotCompared' }, ' à la place de la référence, et les paramètres demandent seulement le ', { ui: 'check.opt.tz' }, '.'] },
         { para: ['Si l’ancien entrepôt écrit le lieu de soins en commençant par le district, choisissez ', { ui: 'check.poc.district_facility_ward' }, ' sous ', { ui: 'check.opt.pocFormat' }, ' avant de lancer.'] },
         { para: ['Pour arrêter une vérification, ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.stop' }, '. Elle s’arrête après la page de demandes en cours de lecture.'] },
         { para: ['Une fois la vérification arrêtée, terminée ou en échec, le menu propose ', { ui: 'check.restart' }, ' à la place de ', { ui: 'check.start' }, '. La vérification repasse sur la même source, avec les options du formulaire. La base source n’est pas relue. Une demande qui passe cette fois est enregistrée et quitte la liste des retenues.'] },
@@ -156,7 +176,7 @@ export const fr: Guide = {
           { term: [{ ui: 'run.actionError' }], text: ['Une source ou la référence ne peut être ni relue ni supprimée pendant qu’une vérification qui l’utilise tourne. Attendez la fin de la vérification, ou arrêtez-la dans l’onglet ', { ui: 'tab.check' }, '.'] },
           { term: [{ ui: 'check.referencesMany' }], text: ['Cela n’arrive que là où des références ont été ajoutées avant qu’un site ne puisse en avoir une seule. L’onglet ne choisit pas entre elles.'] },
           { term: [{ ui: 'check.noOps' }], text: ['Demandez à un administrateur de mettre OpenLDR à jour.'] },
-          { term: [{ ui: 'copy.allTaken' }], text: ['Le menu ne propose alors pas ', { ui: 'copy.new' }, '. Supprimez-en une, ou demandez à un administrateur d’autoriser un autre connecteur.'] },
+          { term: [{ ui: 'copy.allTaken' }], text: ['Le menu propose toujours ', { ui: 'copy.new' }, ', mais son panneau ne liste aucun connecteur. Il dit que chaque connecteur autorisé est utilisé. Supprimez-en une, ou demandez à un administrateur d’autoriser un autre connecteur.'] },
         ] },
       ],
     },

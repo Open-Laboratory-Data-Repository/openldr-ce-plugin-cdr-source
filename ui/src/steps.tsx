@@ -2,10 +2,11 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Combobox } from '@/components/ui/combobox';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { cn } from '@/lib/cn';
 import { api, type AllowedConnector, type DiagnoseResult } from './api';
-import { KIND_NAMES, KINDS, problems, ROLE_FIELDS, withRole, type AddRules, type CopyRole, type OptionsField, type OptionsForm } from './options';
+import { fieldsOf, KIND_NAMES, KINDS, problems, switchesOf, withRole, type AddRules, type CopyRole, type OptionsField, type OptionsForm, type SwitchField } from './options';
 import { has, t } from './i18n';
 import { Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
 
@@ -35,13 +36,23 @@ export function useDiagnose(connectorId: string | null) {
 }
 
 /** The connector, as one form row: a searchable choice, so forty connectors still cost one row. */
-export function ConnectorRow({ connectors, connectorId, onPick, disabled = false }: {
+export function ConnectorRow({ connectors, connectorId, onPick, disabled = false, noneFree }: {
   connectors: AllowedConnector[];
+  /** Set when no connector is free to add. The list is then not drawn: this sentence is, in its place. */
+  noneFree?: string;
   connectorId: string | null;
   onPick: (id: string) => void;
   /** The page locks the choice while a start call is out or a confirm step is open. */
   disabled?: boolean;
 }) {
+  if (noneFree) {
+    return (
+      <>
+        <FieldLabel htmlFor="copy-connector">{t('source.label')}</FieldLabel>
+        <FieldCell><p id="copy-connector" className="m-0 flex min-h-9 items-center text-sm text-muted-foreground [overflow-wrap:anywhere]" data-testid="copy-no-free">{noneFree}</p></FieldCell>
+      </>
+    );
+  }
   return (
     <>
       <FieldLabel htmlFor="copy-connector">{t('source.label')}</FieldLabel>
@@ -103,18 +114,23 @@ export function DiagnoseView({ diag, running, error }: { diag: DiagnoseResult | 
   );
 }
 
-const HELP: Record<OptionsField, string> = {
+const HELP: Record<OptionsField | SwitchField, string> = {
+  database: 'options.databaseHelp',
+  hasPatients: 'options.hasPatientsHelp',
+  hasAst: 'options.hasAstHelp',
   dataDb: 'options.dataDbHelp',
   globalDb: 'options.globalDbHelp',
   dictDb: 'options.dictDbHelp',
   v1Db: 'options.v1DbHelp',
   requestIdPrefix: 'options.requestIdPrefixHelp',
 };
+/** The database the plugin reads for an OpenLDR v1 source when none is named (`src/options.rs`). */
+const OPENLDR_V1_DEFAULT_DB = 'OpenLDRData';
 const ROLE_NAMES: Record<CopyRole, string> = { source: 'options.role.source', reference: 'options.role.reference' };
 
 /** The role, then the kind, then that role's fields: three database names for a source, the
- *  reference database and the request id prefix for the reference. Each is plain text. There is
- *  no free SQL. It is read-only while a reading is under way. `lead` is drawn as the first rows
+ *  reference database and the request id prefix for the reference, the database name and two
+ *  switches for an OpenLDR v1 source. Each is plain text or a switch. There is no free SQL. It is read-only while a reading is under way. `lead` is drawn as the first rows
  *  of the grid. `rules`, given for a new one, turn off the choices this site forbids, and a line
  *  under each says why. */
 export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt', lead, fields = true, className, rules }: {
@@ -169,7 +185,7 @@ export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt'
         </Select>
         {kindWhy ? <Help><span data-testid="opt-kind-why">{t(kindWhy)}</span></Help> : null}
       </FieldCell>
-      {ROLE_FIELDS[form.role].map((key) => {
+      {fieldsOf(form.role, form.kind).map((key) => {
         const problem = wrong[key];
         return (
           <Fragment key={key}>
@@ -184,6 +200,7 @@ export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt'
                 readOnly={readOnly}
                 autoComplete="off"
                 spellCheck={false}
+                placeholder={key === 'database' ? OPENLDR_V1_DEFAULT_DB : undefined}
                 className={cn(readOnly && 'bg-muted', problem && 'border-destructive')}
                 onChange={(e) => { if (!readOnly) onChange({ ...form, [key]: e.currentTarget.value }); }}
               />
@@ -193,6 +210,24 @@ export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt'
           </Fragment>
         );
       })}
+      {switchesOf(form.role, form.kind).map((key) => (
+        <Fragment key={key}>
+          <FieldLabel htmlFor={`${idPrefix}-${key}`}>{t(`options.${key}`)}</FieldLabel>
+          <FieldCell>
+            <div className="flex min-h-9 items-center">
+              {/* A switch has no read-only state, so a locked form disables it. */}
+              <Switch
+                id={`${idPrefix}-${key}`}
+                data-testid={`opt-${key}`}
+                checked={form[key]}
+                disabled={readOnly}
+                onCheckedChange={(on) => { if (!readOnly) onChange({ ...form, [key]: on }); }}
+              />
+            </div>
+            <Help>{t(HELP[key])}</Help>
+          </FieldCell>
+        </Fragment>
+      ))}
       </>) : null}
     </FormGrid>
   );

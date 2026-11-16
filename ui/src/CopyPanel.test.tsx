@@ -576,13 +576,50 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(byId('copy-readagain').textContent).toBe('Read again');
   });
 
-  // P6: the tab's one item is Add source or reference. With every connector taken there is
-  // nothing to add, so the menu is off and the line says what to do.
-  it('turns the page menu off while every connector holds a source or reference', async () => {
+  // K15: the tab's one item is always on. With every connector taken, the sheet says so in place
+  // of the connector list, and nothing can be started. The sentence on the tab stays.
+  it('keeps the page menu on while every connector holds a source or reference, and the item opens the sheet', async () => {
     setup({ list: async () => [copy()], status: async () => copy() });
     await openCopy();
     await waitFor(() => expect(byId('copy-all-taken').textContent).toMatch(/already holds a source or reference/));
-    expect(disabled('page-actions')).toBe(true);
+    await waitFor(() => expect(disabled('page-actions')).toBe(false));
+    pageMenu();
+    expect(menuItems()).toEqual(['copy-new']);
+    click('copy-new');
+    const sheet = await screen.findByTestId('copy-sheet');
+    expect(within(sheet).getByRole('heading').textContent).toBe('Add source or reference');
+    // The picker's list is not there. The sentence is, whole.
+    expect(query('copy-connector')).toBeNull();
+    expect(byId('copy-no-free').textContent).toBe('Every allowed connector already holds a source or the reference. Remove one, or allow another connector: open Settings, then Connectors, and in its row menu choose Plugin access.');
+    // Nothing else is asked, and nothing can be started.
+    expect(query('opt-role')).toBeNull();
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).not.toContain('copy-start');
+  });
+
+  it('offers the connector list, not that sentence, while a connector is free', async () => {
+    setup({ list: async () => [copy()], status: async () => copy() }, [ms, other]);
+    await openCopy();
+    await openNew();
+    expect(query('copy-no-free')).toBeNull();
+    expect(query('copy-connector')).toBeTruthy();
+  });
+
+  it('with no connector allowed at all, the sheet says what to do about that, not that all are taken', async () => {
+    setup({}, []);
+    await openCopy();
+    await waitFor(() => expect(disabled('page-actions')).toBe(false));
+    pageMenu();
+    click('copy-new');
+    await screen.findByTestId('copy-sheet');
+    expect(byId('copy-no-free').textContent).toMatch(/^No connector is allowed for this plugin yet\./);
+    expect(byId('copy-no-free').textContent).not.toMatch(/Every allowed connector/);
+  });
+
+  it('says the no-free-connector sentence in French and Portuguese', async () => {
+    const { bundles } = await import('./i18n');
+    expect(bundles.fr['copy.noFreeConnector']).toMatch(/Chaque connecteur autorisé contient déjà une source ou la référence\..*Paramètres.*Connecteurs.*Accès des plugins/);
+    expect(bundles.pt['copy.noFreeConnector']).toMatch(/Cada conector autorizado já contém uma origem ou a referência\..*Definições.*Conectores.*Acesso de plugins/);
   });
 
   it('R3: an open menu closes, and its button is off, once the item cannot be used', async () => {
@@ -1021,16 +1058,20 @@ describe('sources and one reference (P6)', () => {
     expect(labels()).toEqual(['Connector', 'Role', 'Kind', 'Reference database', 'Request id prefix']);
   });
 
-  it('offers a source Lab system, and OpenLDR v1 shown but not choosable, coming next', async () => {
+  it('offers a source Lab system and OpenLDR v1, both choosable on a site with no reference (P8)', async () => {
     setup();
     await openCopy();
     await openNew();
     pickConnector('ms');
     expect(valueOf(byId('opt-kind'))).toBe('lab-system');
-    expect(optionState('opt-kind')).toEqual([['lab-system', 'Lab system', false], ['openldr-v1', 'OpenLDR v1', true]]);
-    expect(byId('opt-kind-why').textContent).toBe('OpenLDR v1 as a source: coming next.');
+    expect(optionState('opt-kind')).toEqual([['lab-system', 'Lab system', false], ['openldr-v1', 'OpenLDR v1', false]]);
+    // Nothing says it is coming later, and no line says why: nothing is forbidden.
+    expect(query('opt-kind-why')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/coming next/i);
     expect(optionState('opt-role')).toEqual([['source', 'Source', false], ['reference', 'Reference', false]]);
     expect(query('opt-role-why')).toBeNull();
+    chooseOption(byId('opt-kind'), 'openldr-v1');
+    expect(valueOf(byId('opt-kind'))).toBe('openldr-v1');
   });
 
   it('offers a reference OpenLDR v1 only', async () => {
@@ -1052,6 +1093,12 @@ describe('sources and one reference (P6)', () => {
     expect(optionState('opt-role')).toEqual([['source', 'Source', false], ['reference', 'Reference', true]]);
     expect(byId('opt-role-why').textContent).toBe('There is already a reference. A site has at most one.');
     expect(byId('opt-kind-why').textContent).toBe('A reference exists, so a source cannot be OpenLDR v1.');
+    // P8: shown and not choosable. A press on it changes nothing.
+    expect(optionState('opt-kind')).toEqual([['lab-system', 'Lab system', false], ['openldr-v1', 'OpenLDR v1', true]]);
+    fireEvent.click(byId('opt-kind'));
+    const v1 = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.getAttribute('data-value') === 'openldr-v1')!;
+    fireEvent.click(v1);
+    expect(valueOf(byId('opt-kind'))).toBe('lab-system');
   });
 
   it('with an OpenLDR v1 source on the site, Reference is not choosable and the line says why', async () => {
@@ -1174,5 +1221,264 @@ describe('sources and one reference (P6)', () => {
       expect(el.className).toMatch(/\bright-0\b/);
       expect(el.className).toMatch(/\bbg-background\b/);
     }
+  });
+});
+
+// P8: OpenLDR v1 as a source kind. The sheet asks for its own three settings, and a read of it
+// is tested against a fresh list as any other. Layer proven here: the page against the SDK mock
+// in jsdom. Not proven: that the plugin accepts these options (the Rust tests do) or a real read.
+describe('an OpenLDR v1 source (P8)', () => {
+  const src = copy({ status: 'completed' });
+  const refRow = copy({ id: 'cp2', connectorId: 'ms2', status: 'completed', options: { role: 'reference', requestIdPrefix: 'TZLAB' } });
+  const labels = () => [...byId('copy-form').querySelectorAll('label')].map((l) => l.textContent);
+  const optionState = (trigger: string) => {
+    fireEvent.click(byId(trigger));
+    const out = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => [o.getAttribute('data-value'), o.textContent, o.hasAttribute('data-disabled')]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    return out;
+  };
+  const checked = (id: string) => byId(id).getAttribute('aria-checked');
+  async function pickV1() {
+    await openCopy();
+    await openNew();
+    pickConnector('ms');
+    chooseOption(byId('opt-kind'), 'openldr-v1');
+  }
+  const sentOptions = (start: ReturnType<typeof vi.fn>) => (start.mock.calls[0] as unknown as [{ connectorId: string; options: Record<string, unknown> }])[0];
+
+  it('asks for Database and two switches, and none of the lab-system settings', async () => {
+    setup();
+    await pickV1();
+    expect(labels()).toEqual(['Connector', 'Role', 'Kind', 'Database', 'Patients table', 'ASTResults table']);
+    for (const gone of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb', 'opt-v1Db', 'opt-requestIdPrefix']) expect(query(gone), gone).toBeNull();
+  });
+
+  it('draws Database as text with the placeholder OpenLDRData and its help', async () => {
+    setup();
+    await pickV1();
+    const input = byId('opt-database') as HTMLInputElement;
+    expect(input.tagName).toBe('INPUT');
+    expect(input.type).toBe('text');
+    expect(input.placeholder).toBe('OpenLDRData');
+    expect(input.value).toBe('');
+    expect(byId('copy-form').textContent).toContain('The name of the OpenLDR v1 database. Leave empty to use OpenLDRData.');
+  });
+
+  it('draws each table as a switch that is on, with its help', async () => {
+    setup();
+    await pickV1();
+    for (const id of ['opt-hasPatients', 'opt-hasAst']) {
+      expect(byId(id).getAttribute('role')).toBe('switch');
+      expect(checked(id)).toBe('true');
+    }
+    const text = byId('copy-form').textContent ?? '';
+    expect(text).toContain('Turn off when this database has no Patients table.');
+    expect(text).toContain('Turn off when this database has no ASTResults table.');
+    // The label names the switch.
+    expect(byId('opt-hasPatients').id).toBe('copy-opt-hasPatients');
+    expect(within(byId('copy-form')).getByLabelText('Patients table')).toBe(byId('opt-hasPatients'));
+    expect(within(byId('copy-form')).getByLabelText('ASTResults table')).toBe(byId('opt-hasAst'));
+  });
+
+  it('puts the label left and the input right, as the rest of the sheet does', async () => {
+    setup();
+    await pickV1();
+    expect(byId('copy-form').className).toMatch(/grid-cols-\[/);
+    for (const [label, control] of [['Database', 'opt-database'], ['Patients table', 'opt-hasPatients'], ['ASTResults table', 'opt-hasAst']] as const) {
+      const l = [...byId('copy-form').querySelectorAll('label')].find((x) => x.textContent === label)!;
+      expect(l.nextElementSibling!.contains(byId(control)), label).toBe(true);
+    }
+  });
+
+  it('starts with role, kind and both switches on, and no database when none is typed', async () => {
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: { role: 'source', kind: 'openldr-v1' } }) }));
+    setup({ start, status: async () => null });
+    await pickV1();
+    sheetStart();
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    const call = sentOptions(start);
+    expect(call.options).toEqual({ role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true });
+    expect(Object.keys(call.options)).toEqual(['role', 'kind', 'hasPatients', 'hasAst']);
+  });
+
+  const COMBOS: Array<[boolean, boolean]> = [[true, true], [true, false], [false, true], [false, false]];
+  for (const database of ['', ' V1Data ']) {
+    for (const [hasPatients, hasAst] of COMBOS) {
+      it(`sends hasPatients ${hasPatients} and hasAst ${hasAst} ${database ? 'with' : 'without'} a database name`, async () => {
+        const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
+        setup({ start, status: async () => null });
+        await pickV1();
+        if (database) type('opt-database', database);
+        if (!hasPatients) click('opt-hasPatients');
+        if (!hasAst) click('opt-hasAst');
+        expect(checked('opt-hasPatients')).toBe(String(hasPatients));
+        expect(checked('opt-hasAst')).toBe(String(hasAst));
+        sheetStart();
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+        expect(sentOptions(start)).toEqual({
+          connectorId: 'ms',
+          options: { role: 'source', kind: 'openldr-v1', ...(database ? { database: 'V1Data' } : {}), hasPatients, hasAst },
+        });
+      });
+    }
+  }
+
+  it('turns a switch back on with a second press', async () => {
+    setup();
+    await pickV1();
+    click('opt-hasAst');
+    expect(checked('opt-hasAst')).toBe('false');
+    click('opt-hasAst');
+    expect(checked('opt-hasAst')).toBe('true');
+  });
+
+  it('does not start on a database name the plugin would refuse', async () => {
+    setup();
+    await pickV1();
+    type('opt-database', 'not a name');
+    expect(byId('problem-database').textContent).toMatch(/letters, digits/i);
+    pressMenu(byId('copy-sheet-actions'));
+    expect(menuItems()).not.toContain('copy-start');
+  });
+
+  it('is not choosable with a reference on the site, with the sentence already there', async () => {
+    setup({ list: async () => [src, refRow] }, [ms, other, { id: 'ms3', name: 'Third server', type: 'microsoft-sql' }]);
+    await openCopy();
+    await openNew();
+    pickConnector('ms3');
+    expect(optionState('opt-kind')).toEqual([['lab-system', 'Lab system', false], ['openldr-v1', 'OpenLDR v1', true]]);
+    expect(byId('opt-kind-why').textContent).toBe('A reference exists, so a source cannot be OpenLDR v1.');
+  });
+
+  it('the rules still hold against a fresh list: a reference another tab added stops an OpenLDR v1 source', async () => {
+    let calls = 0;
+    const list = vi.fn(async () => { calls += 1; return calls === 1 ? [] : [refRow]; });
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
+    setup({ list, start, status: async () => null }, [ms, other]);
+    await pickV1();
+    sheetStart();
+    await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('A reference exists, so a source cannot be OpenLDR v1.'));
+    expect(start).not.toHaveBeenCalled();
+    // The table behind the sheet was read again.
+    expect(byId('copy-row-cp2')).toBeTruthy();
+  });
+
+  it('the rules still hold the other way: no reference can be added beside an OpenLDR v1 source another tab added', async () => {
+    const v1Source = copy({ id: 'cp7', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true } as never });
+    let calls = 0;
+    const list = vi.fn(async () => { calls += 1; return calls === 1 ? [] : [v1Source]; });
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
+    setup({ list, start, status: async () => null }, [ms, other]);
+    await openCopy();
+    await openNew();
+    pickConnector('ms');
+    chooseOption(byId('opt-role'), 'reference');
+    type('opt-requestIdPrefix', 'TZLAB');
+    sheetStart();
+    await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('A source is OpenLDR v1, so the site can have no reference.'));
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('reads the list again before it starts an OpenLDR v1 source, and starts when the list allows it', async () => {
+    const list = vi.fn(async () => [src]);
+    const start = vi.fn(async () => ({ run: copy({ id: 'cp9', connectorId: 'ms2', status: 'queued', options: { role: 'source', kind: 'openldr-v1' } }) }));
+    setup({ list, start, status: async () => null }, [ms, other]);
+    await openCopy();
+    await openNew();
+    pickConnector('ms2');
+    chooseOption(byId('opt-kind'), 'openldr-v1');
+    sheetStart();
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(list.mock.invocationCallOrder[1]!).toBeLessThan(start.mock.invocationCallOrder[0]!);
+  });
+
+  it('shows Kind OpenLDR v1 in the Sources table for it, and Lab system for the other', async () => {
+    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', hasPatients: false, hasAst: true } as never });
+    setup({ list: async () => [src, v1] }, [ms, other]);
+    await openCopy();
+    expect([byId('copy-role-cp5').textContent, byId('copy-kind-cp5').textContent]).toEqual(['Source', 'OpenLDR v1']);
+    expect(byId('copy-kind-cp1').textContent).toBe('Lab system');
+  });
+
+  it('opens a stored OpenLDR v1 source read-only, with its database and its switches as stored', async () => {
+    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: false, hasAst: true } as never });
+    setup({ list: async () => [v1] }, [ms, other]);
+    await openCopy();
+    rowMenu('cp5');
+    click('copy-open');
+    await screen.findByTestId('copy-sheet');
+    expect((byId('opt-database') as HTMLInputElement).value).toBe('V1Data');
+    expect((byId('opt-database') as HTMLInputElement).readOnly).toBe(true);
+    expect(checked('opt-hasPatients')).toBe('false');
+    expect(checked('opt-hasAst')).toBe('true');
+    // A locked form takes no press.
+    expect(byId('opt-hasPatients').hasAttribute('disabled')).toBe(true);
+    click('opt-hasPatients');
+    expect(checked('opt-hasPatients')).toBe('false');
+  });
+
+  it('reads an OpenLDR v1 source again with the options it was stored with, switches as booleans', async () => {
+    const stored = { role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: false, hasAst: true };
+    const v1 = copy({ id: 'cp5', connectorId: 'ms2', status: 'failed', options: stored as never });
+    const start = vi.fn(async () => ({ run: copy({ id: 'cp5', connectorId: 'ms2', status: 'queued', options: stored as never }) }));
+    setup({ list: async () => [v1], start, status: async () => null }, [ms, other]);
+    await openCopy();
+    rowMenu('cp5');
+    click('copy-readagain');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(sentOptions(start)).toEqual({ connectorId: 'ms2', options: stored });
+  });
+
+  describe('the hint after a failed read', () => {
+    const HINT = 'If this database has no Patients or ASTResults table, turn that switch off and read it again.';
+    const hint = () => query('copy-v1-hint');
+
+    it('shows under the status of an OpenLDR v1 source that failed, beside the error', async () => {
+      const failed = copy({ id: 'cp5', connectorId: 'ms2', status: 'failed', lastError: 'Invalid object name Patients', options: { role: 'source', kind: 'openldr-v1' } });
+      setup({ list: async () => [failed] }, [ms, other]);
+      await openCopy();
+      const cell = byId('copy-status-cp5').parentElement!;
+      expect(byId('copy-last-error-cp5').textContent).toContain('Invalid object name Patients');
+      expect(hint()!.textContent).toBe(HINT);
+      expect(cell.contains(hint()!)).toBe(true);
+    });
+
+    it('shows while it waits to try again, as the error does', async () => {
+      const waiting = copy({ id: 'cp5', connectorId: 'ms2', status: 'waiting', waiting: { since: '2026-11-11T10:00:00.000Z', attempt: 2, error: 'Invalid object name ASTResults' }, options: { role: 'source', kind: 'openldr-v1' } });
+      setup({ list: async () => [waiting], status: async () => waiting }, [ms, other]);
+      await openCopy();
+      expect(hint()!.textContent).toBe(HINT);
+    });
+
+    it('does not show for a lab-system source that failed', async () => {
+      const failed = copy({ status: 'failed', lastError: 'boom', options: { role: 'source', kind: 'lab-system' } });
+      setup({ list: async () => [failed] });
+      await openCopy();
+      expect(byId('copy-last-error-cp1').textContent).toContain('boom');
+      expect(hint()).toBeNull();
+    });
+
+    it('does not show for a source of no kind, or for the reference', async () => {
+      const old = copy({ status: 'failed', lastError: 'boom' });
+      const ref = copy({ id: 'cp2', connectorId: 'ms2', status: 'failed', lastError: 'boom', options: { role: 'reference', requestIdPrefix: 'TZ' } });
+      setup({ list: async () => [old, ref] }, [ms, other]);
+      await openCopy();
+      expect(hint()).toBeNull();
+    });
+
+    it('does not show for an OpenLDR v1 source that is reading or finished', async () => {
+      const running = copy({ id: 'cp5', connectorId: 'ms2', status: 'running', options: { role: 'source', kind: 'openldr-v1' } });
+      const done = copy({ status: 'completed', options: { role: 'source', kind: 'openldr-v1' } });
+      setup({ list: async () => [done, running], status: async () => running }, [ms, other]);
+      await openCopy();
+      expect(hint()).toBeNull();
+    });
+
+    it('says it in French and Portuguese', async () => {
+      const { bundles } = await import('./i18n');
+      expect(bundles.fr['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*interrupteur/);
+      expect(bundles.pt['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*interruptor/);
+    });
   });
 });

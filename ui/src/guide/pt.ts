@@ -16,7 +16,7 @@ export const pt: Guide = {
       blocks: [
         { para: ['Este plugin lê um único tipo de base de dados de origem de laboratório, e só descodifica os locais para os quais tem um perfil. Hoje tem um perfil: ', { ui: 'check.site.tanzania' }, '. Um local sem perfil não pode ser verificado até ser acrescentado um perfil ao plugin.'] },
         { steps: [
-          ['Adicione um conector SQL Server para a base de dados de cada sistema de laboratório. Cada um passa a ser uma origem.'],
+          ['Adicione um conector SQL Server para a base de dados de cada sistema de laboratório, e um para uma base de dados OpenLDR v1 que queira importar. Cada um passa a ser uma origem.'],
           ['Se o local tiver um repositório antigo, adicione também um conector SQL Server para ele. Passa a ser a referência.'],
           ['Abra ', { studio: 'Definições' }, ' e depois ', { studio: 'Conectores' }, '.'],
           ['No menu da linha de cada conector, escolha ', { studio: 'Acesso de plugins' }, ' e autorize este plugin.'],
@@ -45,6 +45,25 @@ export const pt: Guide = {
       ],
     },
     {
+      id: 'copy-v1',
+      title: 'Adicionar uma origem OpenLDR v1',
+      lead: 'Use isto para importar da própria base de dados OpenLDR v1. Uma origem OpenLDR v1 não é comparada com nada. Um local com referência não pode ter uma. Salte esta tarefa se o local tiver referência.',
+      blocks: [
+        { steps: [
+          ['Abra o separador ', { ui: 'tab.copy' }, '.'],
+          ['Abra o menu de três pontos no fim da linha dos separadores e escolha ', { ui: 'copy.new' }, '.'],
+          ['Em ', { ui: 'source.label' }, ', escolha o conector da base de dados OpenLDR v1.'],
+          ['Em ', { ui: 'options.role' }, ', escolha ', { ui: 'options.role.source' }, '. Em ', { ui: 'options.kind' }, ', escolha ', { ui: 'options.kind.openldrV1' }, '. Se não puder ser escolhido, a linha por baixo diz porquê.'],
+          ['Deixe ', { ui: 'options.database' }, ' vazio para usar ', { code: 'OpenLDRData' }, ', ou escreva o nome da base de dados.'],
+          ['As duas tabelas são lidas por predefinição. Desligue ', { ui: 'options.hasPatients' }, ' ou ', { ui: 'options.hasAst' }, ' quando a base de dados não tiver essa tabela.'],
+          ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'copy.start' }, '.'],
+        ] },
+        { result: ['o painel fecha e a origem aparece como uma linha da tabela. A coluna ', { ui: 'copy.col.kind' }, ' mostra ', { ui: 'options.kind.openldrV1' }, ', e o ', { ui: 'copy.col.status' }, ' passa a ', { ui: 'copy.status.running' }, ' e depois a ', { ui: 'copy.status.completed' }, '.'] },
+        { para: ['Se a leitura falhar porque falta uma tabela, a linha mostra o erro e esta frase: ', { ui: 'copy.v1ReadHint' }, ' Uma origem não pode ser alterada depois de adicionada. Abra o menu de três pontos da linha e escolha ', { ui: 'copy.delete' }, ', e depois adicione a origem de novo com o interruptor desligado.'] },
+        { para: ['Uma verificação desta origem não a compara, por isso um pedido que passa recebe a etiqueta ', { ui: 'label.unchecked' }, '. Um pedido com as datas fora de ordem fica retido. Aparece no separador ', { ui: 'tab.held' }, ', com uma constatação que indica as datas.'] },
+      ],
+    },
+    {
       id: 'copy-reference',
       title: 'Adicionar a referência',
       lead: 'A referência é o OpenLDR v1, o repositório antigo. Contém os mesmos pedidos, e a verificação compara com ela os pedidos de cada origem. Salte esta tarefa se o local não tiver repositório antigo.',
@@ -58,7 +77,7 @@ export const pt: Guide = {
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['uma nova linha mostra ', { ui: 'check.reference' }, ' na coluna ', { ui: 'copy.col.role' }, '.'] },
-        { para: ['Um local tem no máximo uma referência. Se ', { ui: 'options.role.reference' }, ' não puder ser escolhida, a linha por baixo diz porquê. Sem referência, nada é comparado, e um pedido que não fica retido recebe a etiqueta ', { ui: 'label.unchecked' }, '.'] },
+        { para: ['Um local tem no máximo uma referência. Se ', { ui: 'options.role.reference' }, ' não puder ser escolhida, a linha por baixo diz porquê. Sem referência, nada é comparado, e um pedido que não fica retido recebe a etiqueta ', { ui: 'label.unchecked' }, '. Um local com uma origem OpenLDR v1 não pode ter referência.'] },
       ],
     },
     {
@@ -78,6 +97,7 @@ export const pt: Guide = {
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['a linha de estado mostra ', { ui: 'check.status.running' }, ' e quantos pedidos foram lidos, e depois ', { ui: 'check.status.completed' }, '.'] },
+        { para: ['Para uma origem OpenLDR v1, a página mostra ', { ui: 'check.v1NotCompared' }, ' no lugar da referência, e as definições pedem apenas o ', { ui: 'check.opt.tz' }, '.'] },
         { para: ['Se o repositório antigo escrever o local de atendimento a começar pelo distrito, escolha ', { ui: 'check.poc.district_facility_ward' }, ' em ', { ui: 'check.opt.pocFormat' }, ' antes de iniciar.'] },
         { para: ['Para parar uma verificação, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.stop' }, '. A verificação acaba a página de pedidos em curso e depois fica parada.'] },
         { para: ['Quando uma verificação parou, terminou ou falhou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma origem, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },
@@ -156,7 +176,7 @@ export const pt: Guide = {
           { term: [{ ui: 'run.actionError' }], text: ['Uma origem ou a referência não pode ser lida de novo nem removida enquanto corre uma verificação que a usa. Espere que a verificação termine, ou pare-a no separador ', { ui: 'tab.check' }, '.'] },
           { term: [{ ui: 'check.referencesMany' }], text: ['Isto só acontece onde foram adicionadas referências antes de um local poder ter só uma. O separador não escolhe entre elas.'] },
           { term: [{ ui: 'check.noOps' }], text: ['Peça a um administrador para atualizar o OpenLDR.'] },
-          { term: [{ ui: 'copy.allTaken' }], text: ['O menu deixa então de mostrar ', { ui: 'copy.new' }, '. Remova uma, ou peça a um administrador para autorizar outro conector.'] },
+          { term: [{ ui: 'copy.allTaken' }], text: ['O menu continua a mostrar ', { ui: 'copy.new' }, ', mas o painel não lista nenhum conector. Diz que cada conector autorizado está em uso. Remova uma, ou peça a um administrador para autorizar outro conector.'] },
         ] },
       ],
     },

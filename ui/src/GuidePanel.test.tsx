@@ -50,7 +50,7 @@ describe('GuidePanel', () => {
     Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
     render(<GuidePanel />);
     const nav = screen.getByTestId('guide-tasks');
-    act(() => { fireEvent.click(within(nav).getByRole('button', { name: guides.en.sections[7]!.title })); });
+    act(() => { fireEvent.click(within(nav).getByRole('button', { name: guides.en.sections.find((x) => x.id === 'stops')!.title })); });
     const heading = within(screen.getByTestId('guide-stops')).getByRole('heading', { level: 2 });
     expect(document.activeElement).toBe(heading);
     expect(scrolled).toContain(heading);

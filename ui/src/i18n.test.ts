@@ -48,7 +48,7 @@ describe('page strings', () => {
     const built = new Set<string>([
       ...COPY_STATUS_KEYS,
       ...SET_STATES.map((s) => `copy.set.${s}`),
-      ...['dataDb', 'globalDb', 'dictDb', 'v1Db', 'requestIdPrefix'].flatMap((f) => [`options.${f}`, `options.${f}Help`]),
+      ...['dataDb', 'globalDb', 'dictDb', 'v1Db', 'requestIdPrefix', 'database', 'hasPatients', 'hasAst'].flatMap((f) => [`options.${f}`, `options.${f}Help`]),
       'problem.dbName', 'problem.refPrefix',
       ...['site', 'labCode', 'tz', 'decodePrefix', 'pocFormat'].map((p) => `problem.${p}`),
       ...BUILT_KEYS,
@@ -246,7 +246,7 @@ describe('page strings', () => {
   });
 
   it('has every string of the role, the kind and the one reference in its own words (P6)', () => {
-    const keys = ['options.role', 'options.kind', 'options.kind.labSystem', 'options.kind.comingNext', 'options.why.hasReference', 'options.why.v1Source',
+    const keys = ['options.role', 'options.kind', 'options.kind.labSystem', 'options.why.hasReference', 'options.why.v1Source',
       'options.why.referenceExists', 'check.referenceNone', 'check.referencesMany', 'check.referenceWaiting', 'copy.col.role', 'copy.col.kind', 'copy.new', 'copy.menu'];
     for (const locale of ['fr', 'pt'] as const) {
       expect(keys.filter((k) => !bundles[locale][k] || bundles[locale][k] === bundles.en[k]), locale).toEqual([]);
@@ -267,5 +267,42 @@ describe('page strings', () => {
     const keys = ['check.referenceStopped', 'check.referenceFailed', 'check.referenceRemoving', 'copy.listUnreadable'];
     for (const locale of ['en', 'fr', 'pt'] as const) expect(keys.filter((k) => !bundles[locale][k]), locale).toEqual([]);
     for (const locale of ['fr', 'pt'] as const) expect(keys.filter((k) => bundles[locale][k] === bundles.en[k]), locale).toEqual([]);
+  });
+});
+
+// P8: OpenLDR v1 as a source kind. Every new string has its own words in French and Portuguese.
+describe('OpenLDR v1 as a source (P8)', () => {
+  const KEYS = ['options.database', 'options.databaseHelp', 'options.hasPatients', 'options.hasPatientsHelp', 'options.hasAst', 'options.hasAstHelp',
+    'copy.v1ReadHint', 'check.v1NotCompared', 'copy.noFreeConnector'];
+
+  it('has each new key in all three languages', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) expect(KEYS.filter((k) => !bundles[locale][k]), locale).toEqual([]);
+  });
+
+  it('has the French and Portuguese in their own words, and keeps the table names as they are', () => {
+    for (const locale of ['fr', 'pt'] as const) {
+      expect(KEYS.filter((k) => bundles[locale][k] === bundles.en[k]), locale).toEqual([]);
+      expect(bundles[locale]['options.hasPatients']).toContain('Patients');
+      expect(bundles[locale]['options.hasAst']).toContain('ASTResults');
+    }
+  });
+
+  it('says the English the brief gives', () => {
+    expect(bundles.en['options.database']).toBe('Database');
+    expect(bundles.en['options.databaseHelp']).toBe('The name of the OpenLDR v1 database. Leave empty to use OpenLDRData.');
+    expect(bundles.en['options.hasPatients']).toBe('Patients table');
+    expect(bundles.en['options.hasPatientsHelp']).toBe('Turn off when this database has no Patients table.');
+    expect(bundles.en['options.hasAst']).toBe('ASTResults table');
+    expect(bundles.en['options.hasAstHelp']).toBe('Turn off when this database has no ASTResults table.');
+    expect(bundles.en['copy.v1ReadHint']).toBe('If this database has no Patients or ASTResults table, turn that switch off and read it again.');
+    expect(bundles.en['check.v1NotCompared']).toBe('An OpenLDR v1 source is not compared.');
+    expect(bundles.en['copy.noFreeConnector']).toBe('Every allowed connector already holds a source or the reference. Remove one, or allow another connector: open Settings, then Connectors, and in its row menu choose Plugin access.');
+  });
+
+  it('drops the coming-next line, and uses no copy-word in the new strings', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(bundles[locale]).not.toHaveProperty(['options.kind.comingNext']);
+      for (const k of KEYS) expect(bundles[locale][k], `${locale} ${k}`).not.toMatch(/\bcop(y|ies)\b|\bcopi|\bc[oó]pi/i);
+    }
   });
 });

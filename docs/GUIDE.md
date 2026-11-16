@@ -9,23 +9,24 @@ The server does the work. You can leave the page while a source is read or a che
 ## What you need
 
 - OpenLDR CE that can run plugin reads and checks. If the Processing tab says this OpenLDR cannot run checks yet, upgrade OpenLDR.
-- A SQL Server connector for each lab system's database. If the site has an old OpenLDR v1 repository, one more SQL Server connector for it.
+- A SQL Server connector for each lab system's database, and one for an OpenLDR v1 database you want to import. If the site has an old OpenLDR v1 repository to compare with, one more SQL Server connector for it.
 - Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
 - The `lab_admin` role, to open the plugin's page.
 
-Each connector is a **Source** or the **Reference**. A source holds a lab system's records, which are imported. Its kind is **Lab system**. The reference holds the records of **OpenLDR v1**, the old repository, and each source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
+Each connector is a **Source** or the **Reference**. A source holds a lab system's records, which are imported. Its kind is **Lab system** or **OpenLDR v1**. The reference holds the records of **OpenLDR v1**, the old repository, and each source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. An OpenLDR v1 source is not compared, and a site with a reference cannot have one. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
 
 ## First steps
 
 1. **Before you start.** An admin adds the connectors and allows this plugin to read each one.
 2. **Add a source.** On the Sources tab, open the dots menu on the tab line and select **Add source or reference**. Choose the lab system's connector, **Source** and **Lab system**, then select **Start reading** in the sheet's menu.
-3. **Add the reference.** Do the same with the old repository's connector and **Reference**, whose kind is **OpenLDR v1**, and type the **Request id prefix**. Skip this when the site has none.
-4. **Run a check.** On the Processing tab, choose the source under **Source**. **Reference** shows the site's one reference, or says the site has none. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu.
-5. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
-6. **Work through held requests.** On the Feedback tab, choose a reason, and a **Laboratory** when OpenLDR counts by laboratory, open a request, and read its findings and how it compares with the reference. Differences come first.
-7. **Share what was held.** Each export in the dots menu saves a CSV file, and follows the lists above the table. With a laboratory chosen, the file name holds its code. These files hold patient values.
-8. **When something stops.** A reading that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
-9. **After a fix to the plugin.** If the fix changes how requests are decoded or which rules hold them, select **Start again** on the Processing tab. The check runs over the same source, and its database is not read. If the fix changes what the plugin reads, a check refuses the source until it is read again. Select **Read again** in the source's row menu. The page asks which sets will be read again from the start; select **Read again** to confirm. Only the sets whose statements changed are emptied and read from the source again, which for a large database can take hours or days.
+3. **Add an OpenLDR v1 source.** Skip this when the site has a reference. In the same sheet, choose the OpenLDR v1 database's connector, **Source** and **OpenLDR v1**. Leave **Database** empty to use OpenLDRData. Turn off **Patients table** or **ASTResults table** when the database has no such table, then select **Start reading** in the sheet's menu. If a read fails because a table is missing, remove the source from its row menu and add it again with that switch off.
+4. **Add the reference.** Do the same with the old repository's connector and **Reference**, whose kind is **OpenLDR v1**, and type the **Request id prefix**. Skip this when the site has none.
+5. **Run a check.** On the Processing tab, choose the source under **Source**. **Reference** shows the site's one reference, or says the site has none. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu. For an OpenLDR v1 source the page says it is not compared, and the settings ask for the **Time zone** only.
+6. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
+7. **Work through held requests.** On the Feedback tab, choose a reason, and a **Laboratory** when OpenLDR counts by laboratory, open a request, and read its findings and how it compares with the reference. Differences come first. For an OpenLDR v1 source, a request whose dates are out of order is held back, and it shows here with a finding that names the dates.
+8. **Share what was held.** Each export in the dots menu saves a CSV file, and follows the lists above the table. With a laboratory chosen, the file name holds its code. These files hold patient values.
+9. **When something stops.** A reading that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
+10. **After a fix to the plugin.** If the fix changes how requests are decoded or which rules hold them, select **Start again** on the Processing tab. The check runs over the same source, and its database is not read. If the fix changes what the plugin reads, a check refuses the source until it is read again. Select **Read again** in the source's row menu. The page asks which sets will be read again from the start; select **Read again** to confirm. Only the sets whose statements changed are emptied and read from the source again, which for a large database can take hours or days.
 
 ## What the counts mean
 

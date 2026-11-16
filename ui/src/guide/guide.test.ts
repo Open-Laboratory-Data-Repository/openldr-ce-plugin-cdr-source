@@ -6,7 +6,7 @@ import { SITES } from '../options';
 // Layer proven here: the guide's words, as data. Not proven: how they read on screen.
 
 const LOCALES: Locale[] = ['en', 'fr', 'pt'];
-const SECTIONS = ['before', 'copy-source', 'copy-reference', 'run-check', 'read-counts', 'held', 'share', 'stops', 'after-fix'];
+const SECTIONS = ['before', 'copy-source', 'copy-v1', 'copy-reference', 'run-check', 'read-counts', 'held', 'share', 'stops', 'after-fix'];
 
 const kind = (b: Block) => Object.keys(b)[0]!;
 const lines = (b: Block): Line[] => ('steps' in b ? b.steps : 'terms' in b ? b.terms.flatMap((x) => [x.term, x.text]) : 'para' in b ? [b.para] : [b.result]);
@@ -18,7 +18,7 @@ const plain = (g: Guide): string[] => [
 ];
 
 describe('the guide', () => {
-  it('has the nine tasks, in order, in every language', () => {
+  it('has the ten tasks, in order, in every language', () => {
     for (const l of LOCALES) expect(guides[l].sections.map((s) => s.id)).toEqual(SECTIONS);
   });
 
@@ -28,7 +28,7 @@ describe('the guide', () => {
     expect(shape(guides.pt)).toEqual(shape(guides.en));
     // The step counts the report lists.
     const steps = (g: Guide) => g.sections.map((s) => s.blocks.reduce((n, b) => n + ('steps' in b ? b.steps.length : 0), 0));
-    expect(steps(guides.en)).toEqual([4, 7, 6, 9, 0, 7, 0, 0, 4]);
+    expect(steps(guides.en)).toEqual([4, 7, 7, 6, 9, 0, 7, 0, 0, 4]);
   });
 
   it('gives every section a title and every language a summary', () => {
@@ -235,5 +235,58 @@ describe('fix round 1', () => {
 
   it('says in Portuguese that the check stops, not "for after" (I4)', () => {
     expect(plain(guides.pt).join('\n')).not.toMatch(/(^|\. )Para depois/m);
+  });
+});
+
+// P8: the guide walks an OpenLDR v1 source, and says what it is not.
+describe('an OpenLDR v1 source (P8)', () => {
+  const section = (g: Guide, id: string) => g.sections.find((x) => x.id === id)!;
+  const keysOf = (g: Guide, id: string) => section(g, id).blocks.flatMap(lines).flat().flatMap((p) => (typeof p !== 'string' && 'ui' in p ? [p.ui] : []));
+  const textOf = (g: Guide, id: string) => [section(g, id).lead ?? '', ...section(g, id).blocks.flatMap(lines).flat().map((p) => (typeof p === 'string' ? p : 'ui' in p ? quote('en', p.ui) : ''))].join(' ');
+
+  it('adds one through Add source or reference, naming each control the sheet shows', () => {
+    const keys = keysOf(guides.en, 'copy-v1');
+    for (const k of ['tab.copy', 'copy.new', 'source.label', 'options.role', 'options.role.source', 'options.kind', 'options.kind.openldrV1',
+      'options.database', 'options.hasPatients', 'options.hasAst', 'copy.start']) expect(keys, k).toContain(k);
+  });
+
+  it('says what it needs, that it is not compared, that dates out of order are held and show in Feedback, and that a reference rules it out', () => {
+    const text = textOf(guides.en, 'copy-v1');
+    expect(text).toMatch(/not compared/);
+    expect(text).toMatch(/out of order/);
+    expect(text).toMatch(/held back/);
+    expect(keysOf(guides.en, 'copy-v1')).toContain('tab.held');
+    expect(text).toMatch(/site with a reference cannot have one/);
+    expect(text).toMatch(/Patients/);
+    expect(text).toMatch(/ASTResults/);
+  });
+
+  it('names the hint and the way to apply it: remove the source, add it again with the switch off', () => {
+    const keys = keysOf(guides.en, 'copy-v1');
+    expect(keys).toContain('copy.v1ReadHint');
+    expect(keys).toContain('copy.delete');
+  });
+
+  it('says a check on one asks for the time zone only and names no reference', () => {
+    const keys = keysOf(guides.en, 'run-check');
+    expect(keys).toContain('check.v1NotCompared');
+    expect(textOf(guides.en, 'run-check')).toMatch(/time zone/i);
+  });
+
+  it('says a site with an OpenLDR v1 source cannot have a reference, in the reference task', () => {
+    expect(textOf(guides.en, 'copy-reference')).toMatch(/OpenLDR v1 source cannot have a reference|cannot have a reference/);
+  });
+
+  it('never says an OpenLDR v1 source is coming later, in any language', () => {
+    const LATER = /coming|later|next piece|bientôt|prochainement|em breve|brevemente/i;
+    for (const l of LOCALES) expect(plain(guides[l]).filter((x) => LATER.test(x)), l).toEqual([]);
+  });
+
+  it('describes the menu as always on when every connector is taken, in each language', () => {
+    for (const l of LOCALES) {
+      const stops = section(guides[l], 'stops').blocks.flatMap((b) => ('terms' in b ? b.terms : []));
+      const taken = stops.find((x) => x.term.some((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'copy.allTaken'))!;
+      expect(taken.text.some((p) => typeof p === 'string' && /no\b.*menu|menu.*offers no|ne propose alors pas|deixa então de mostrar/i.test(p)), l).toBe(false);
+    }
   });
 });

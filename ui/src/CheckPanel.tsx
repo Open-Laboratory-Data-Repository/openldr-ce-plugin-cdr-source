@@ -10,7 +10,7 @@ import { LoadingState } from '@/components/ui/spinner';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { cn } from '@/lib/cn';
 import { api, canRestartCheck, canStopCheck, checkApi, copyApi, filesApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun, type CopyStatus } from './api';
-import { decodeProblems, fromDecodeOptions, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
+import { decodeFieldsOf, decodeProblems, fromDecodeOptions, kindOf, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
 import { checkStatusName, errorText } from './names';
 import { DotsMenu, MenuItem, Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
@@ -75,11 +75,14 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const siteReference = references.length === 1 ? references[0]! : null;
   const manyReferences = references.length > 1;
   // A check starts with the one reference once it has finished, or with none.
-  const referenceReady = !manyReferences && (siteReference === null || siteReference.status === 'completed');
+  // An OpenLDR v1 source is not compared: it needs no reference, and asks for the time zone only.
+  const kind = kindOf(copies.find((c) => c.id === sourceId)?.options ?? {});
+  const v1 = kind === 'openldr-v1';
+  const referenceReady = v1 || (!manyReferences && (siteReference === null || siteReference.status === 'completed'));
   const run = runs.find((r) => r.copyId === sourceId) ?? null;
   const live = run !== null && isCheckLive(run.status);
   const locked = live || starting;
-  const valid = Object.keys(decodeProblems(form)).length === 0;
+  const valid = Object.keys(decodeProblems(form, kind)).length === 0;
   const canStart = sourceId !== '' && run === null && !busy && !locked && valid && referenceReady;
   const canRestart = run !== null && canRestartCheck(run.status) && !busy && !locked && valid && referenceReady;
   const canStop = run !== null && canStopCheck(run.status) && !busy;
@@ -222,7 +225,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     actions.current += 1;
     const copyId = sourceId;
     try {
-      const next = await checkApi.start({ copyId, referenceCopyId: siteReference?.id ?? null, options: toDecodeOptions(form) });
+      const next = await checkApi.start({ copyId, referenceCopyId: v1 ? null : siteReference?.id ?? null, options: toDecodeOptions(form, kind) });
       actions.current += 1;
       put(next);
       setSettingsOpen(false);
@@ -302,7 +305,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   if (!loaded) return <div data-testid="check-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>;
 
   const formShown = live && run ? fromDecodeOptions(run.options ?? {}) : form;
-  const problemsNow = locked ? {} : decodeProblems(form);
+  const problemsNow = locked ? {} : decodeProblems(form, kind);
   const wrong: Partial<Record<DecodeField, string>> = Object.fromEntries(Object.entries(problemsNow).filter(([k]) => touched.has(k as DecodeField)));
   const counts = run?.counts ?? null;
   // How many requests the source copy holds, when its run says so.
@@ -334,16 +337,22 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                   </SelectContent>
                 </Select>
               </FieldCell>
-              {/* The site's one reference, read only: the check uses it, nobody picks it. */}
-              <FieldLabel htmlFor="check-reference-line">{t('check.reference')}</FieldLabel>
-              <FieldCell>
-                <span id="check-reference-line" data-testid="check-reference-line" className="flex min-h-9 items-center [overflow-wrap:anywhere]">
-                  {manyReferences
-                    ? <span className="text-warning" data-testid="check-references-many">{t('check.referencesMany')}</span>
-                    : siteReference ? <span className="font-medium">{nameOf(siteReference.connectorId)}</span> : <span className="text-muted-foreground">{t('check.referenceNone')}</span>}
-                </span>
-                {siteReference && siteReference.status !== 'completed' ? <Help><span data-testid="check-reference-waiting">{t(REFERENCE_NOT_READY[siteReference.status] ?? 'check.referenceWaiting')}</span></Help> : null}
-              </FieldCell>
+              {/* The site's one reference, read only: the check uses it, nobody picks it. An OpenLDR v1 source is not compared, so the sentence takes its place. */}
+              {v1 ? (
+                <p className="col-span-full m-0 text-sm text-muted-foreground" data-testid="check-v1-not-compared">{t('check.v1NotCompared')}</p>
+              ) : (
+                <>
+                  <FieldLabel htmlFor="check-reference-line">{t('check.reference')}</FieldLabel>
+                  <FieldCell>
+                    <span id="check-reference-line" data-testid="check-reference-line" className="flex min-h-9 items-center [overflow-wrap:anywhere]">
+                      {manyReferences
+                        ? <span className="text-warning" data-testid="check-references-many">{t('check.referencesMany')}</span>
+                        : siteReference ? <span className="font-medium">{nameOf(siteReference.connectorId)}</span> : <span className="text-muted-foreground">{t('check.referenceNone')}</span>}
+                    </span>
+                    {siteReference && siteReference.status !== 'completed' ? <Help><span data-testid="check-reference-waiting">{t(REFERENCE_NOT_READY[siteReference.status] ?? 'check.referenceWaiting')}</span></Help> : null}
+                  </FieldCell>
+                </>
+              )}
             </FormGrid>
             <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="check-starting">{starting ? t('check.starting') : null}</div>
             {live ? <Note tone="muted" testId="check-locked">{t('check.locked')}</Note> : null}
@@ -439,7 +448,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             <Note tone="muted">{t('check.help')}</Note>
             <Note tone="muted">{t(live ? 'check.locked' : 'check.settingsHelp')}</Note>
             <FormGrid testId="check-form" className="lg:grid-cols-[auto_1fr]">
-              {FIELDS.map((f) => {
+              {FIELDS.filter((f) => decodeFieldsOf(kind).includes(f.key)).map((f) => {
                 const problem = wrong[f.key];
                 const id = `check-opt-${f.key}`;
                 const set = (value: string) => {

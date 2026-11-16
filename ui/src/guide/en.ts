@@ -16,7 +16,7 @@ export const en: Guide = {
       blocks: [
         { para: ['This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: ', { ui: 'check.site.tanzania' }, '. A site with no profile cannot be checked until one is added to the plugin.'] },
         { steps: [
-          ['Add a SQL Server connector for each lab system’s database. Each becomes a source.'],
+          ['Add a SQL Server connector for each lab system’s database, and one for an OpenLDR v1 database you want to import. Each becomes a source.'],
           ['If the site has an old repository, add a SQL Server connector for it too. It becomes the reference.'],
           ['Open ', { studio: 'Settings' }, ', then ', { studio: 'Connectors' }, '.'],
           ['In the row menu of each connector, choose ', { studio: 'Plugin access' }, ' and allow this plugin.'],
@@ -45,6 +45,25 @@ export const en: Guide = {
       ],
     },
     {
+      id: 'copy-v1',
+      title: 'Add an OpenLDR v1 source',
+      lead: 'Use this to import from an OpenLDR v1 database itself. An OpenLDR v1 source is not compared with anything. A site with a reference cannot have one. Skip this task if the site has a reference.',
+      blocks: [
+        { steps: [
+          ['Open the ', { ui: 'tab.copy' }, ' tab.'],
+          ['Open the dots menu at the right end of the tab line and select ', { ui: 'copy.new' }, '.'],
+          ['Under ', { ui: 'source.label' }, ', choose the connector for the OpenLDR v1 database.'],
+          ['Under ', { ui: 'options.role' }, ', choose ', { ui: 'options.role.source' }, '. Under ', { ui: 'options.kind' }, ', choose ', { ui: 'options.kind.openldrV1' }, '. If it cannot be chosen, the line under it says why.'],
+          ['Leave ', { ui: 'options.database' }, ' empty to use ', { code: 'OpenLDRData' }, ', or type the name of the database.'],
+          ['Both tables are read by default. Turn off ', { ui: 'options.hasPatients' }, ' or ', { ui: 'options.hasAst' }, ' when the database has no such table.'],
+          ['Open the dots menu at the top of the sheet and select ', { ui: 'copy.start' }, '.'],
+        ] },
+        { result: ['the sheet closes and the source is a row in the table. Its ', { ui: 'copy.col.kind' }, ' shows ', { ui: 'options.kind.openldrV1' }, ', and its ', { ui: 'copy.col.status' }, ' goes to ', { ui: 'copy.status.running' }, ', then to ', { ui: 'copy.status.completed' }, '.'] },
+        { para: ['If the read fails because a table is missing, the row shows the error and this line: ', { ui: 'copy.v1ReadHint' }, ' A source cannot be changed once it is added. Open the row’s dots menu and select ', { ui: 'copy.delete' }, ', then add the source again with the switch off.'] },
+        { para: ['A check on this source does not compare it, so a request that passes is labelled ', { ui: 'label.unchecked' }, '. A request with its dates out of order is held back. It is listed on the ', { ui: 'tab.held' }, ' tab, with a finding that names the dates.'] },
+      ],
+    },
+    {
       id: 'copy-reference',
       title: 'Add the reference',
       lead: 'The reference is OpenLDR v1, the old repository. It holds the same requests, and the check compares each source’s requests with it. Skip this task if the site has no old repository.',
@@ -58,7 +77,7 @@ export const en: Guide = {
           ['Open the dots menu at the top of the sheet and select ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['a new row shows ', { ui: 'check.reference' }, ' under ', { ui: 'copy.col.role' }, '.'] },
-        { para: ['A site has at most one reference. If ', { ui: 'options.role.reference' }, ' cannot be chosen, the line under it says why. Without a reference, nothing is compared, and a request that is not held back is labelled ', { ui: 'label.unchecked' }, '.'] },
+        { para: ['A site has at most one reference. If ', { ui: 'options.role.reference' }, ' cannot be chosen, the line under it says why. Without a reference, nothing is compared, and a request that is not held back is labelled ', { ui: 'label.unchecked' }, '. A site with an OpenLDR v1 source cannot have a reference.'] },
       ],
     },
     {
@@ -78,6 +97,7 @@ export const en: Guide = {
           ['Open the dots menu at the top of the sheet and select ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['the status line shows ', { ui: 'check.status.running' }, ' and how many requests are read, then ', { ui: 'check.status.completed' }, '.'] },
+        { para: ['For an OpenLDR v1 source, the page says ', { ui: 'check.v1NotCompared' }, ' where the reference would be, and the settings ask for the ', { ui: 'check.opt.tz' }, ' only.'] },
         { para: ['If the old repository writes the place of care with the district first, choose ', { ui: 'check.poc.district_facility_ward' }, ' under ', { ui: 'check.opt.pocFormat' }, ' before you start.'] },
         { para: ['To stop a check, open the dots menu on the tab line and select ', { ui: 'check.stop' }, '. It stops after the page of requests it is reading.'] },
         { para: ['Once a check has stopped, finished or failed, the menu offers ', { ui: 'check.restart' }, ' in place of ', { ui: 'check.start' }, '. It runs the check again over the same source, with the options in the form. The source database is not read again. A request that passes this time is saved and leaves the held list.'] },
@@ -156,7 +176,7 @@ export const en: Guide = {
           { term: [{ ui: 'run.actionError' }], text: ['A source or the reference cannot be read again or removed while a check that uses it runs. Wait for the check to end, or stop it on the ', { ui: 'tab.check' }, ' tab.'] },
           { term: [{ ui: 'check.referencesMany' }], text: ['This happens only where references were added before a site could hold just one. The tab does not choose between them.'] },
           { term: [{ ui: 'check.noOps' }], text: ['Ask an admin to upgrade OpenLDR.'] },
-          { term: [{ ui: 'copy.allTaken' }], text: ['The menu then offers no ', { ui: 'copy.new' }, '. Remove one, or ask an admin to allow another connector.'] },
+          { term: [{ ui: 'copy.allTaken' }], text: ['The menu still offers ', { ui: 'copy.new' }, ', but its sheet lists no connector. It says every allowed connector is in use. Remove one, or ask an admin to allow another connector.'] },
         ] },
       ],
     },

@@ -27,11 +27,11 @@ describe('the marketplace readme', () => {
     expect(tables.length).toBeLessThanOrEqual(1);
   });
 
-  it('says what it needs and lists the nine first steps', () => {
+  it('says what it needs and lists the ten first steps', () => {
     expect(guide).toMatch(/lab_admin/);
     expect(guide).toMatch(/SQL Server connector/);
     const steps = guide.split('## First steps')[1]?.split('\n## ')[0] ?? '';
-    expect(steps.split('\n').filter((l) => /^\d+\. /.test(l)).length).toBe(9);
+    expect(steps.split('\n').filter((l) => /^\d+\. /.test(l)).length).toBe(10);
     expect(guide).toMatch(/Guide tab/);
   });
 
@@ -89,10 +89,30 @@ describe('the marketplace readme, fix round 1', () => {
   });
 
   it('says when the source is read again after a fix (I2)', () => {
-    const step9 = guide.split('\n').find((l) => l.startsWith('9. ')) ?? '';
-    expect(step9).toMatch(/Start again/);
-    expect(step9).toMatch(/Read again/);
-    expect(step9).toMatch(/hours or days/);
+    const step10 = guide.split('\n').find((l) => l.startsWith('10. ')) ?? '';
+    expect(step10).toMatch(/Start again/);
+    expect(step10).toMatch(/Read again/);
+    expect(step10).toMatch(/hours or days/);
     expect(guide).not.toMatch(/the source is not read again\./);
+  });
+});
+
+// P8: the readme says how to add an OpenLDR v1 source, with each control as the page names it.
+describe('an OpenLDR v1 source in the readme (P8)', () => {
+  it('names Add source or reference, the Kind, the three settings and Start reading as the page does', () => {
+    for (const k of ['copy.new', 'options.kind.openldrV1', 'options.database', 'options.hasPatients', 'options.hasAst', 'copy.start']) {
+      expect(guide, k).toContain(`**${bundles.en[k]}**`);
+    }
+  });
+
+  it('says it is not compared, that dates out of order are held and listed in Feedback, and that a site with a reference cannot have one', () => {
+    expect(guide).toMatch(/OpenLDR v1 source is not compared/);
+    expect(guide).toMatch(/out of order/);
+    expect(guide).toMatch(/Feedback tab/);
+    expect(guide).toMatch(/site with a reference cannot have one/);
+  });
+
+  it('does not say an OpenLDR v1 source is coming later', () => {
+    expect(guide).not.toMatch(/coming|comes later|next piece|not yet read/i);
   });
 });

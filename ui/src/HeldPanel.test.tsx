@@ -816,3 +816,35 @@ describe('the Held back tab: laboratories (P6)', () => {
     expect(lines.slice(1).map((l) => [l[0], l[1]])).toEqual([['A1', 'TDS'], ['B1', 'MBY'], ['C1', '']]);
   });
 });
+
+// P8: the Feedback tab for an OpenLDR v1 source. Its held requests carry findings and no
+// comparison, since nothing was compared. Layer proven here: the tab against a fake SDK.
+describe('the Feedback tab for an OpenLDR v1 source (P8)', () => {
+  const v1Copy = copyRun({ id: 'cp1', connectorId: 'ms', options: { role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true } as never });
+  const v1Run = checkRun({ status: 'completed', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
+  const held = [heldRow({ key: 'V1-0001', label: 'held_rules' }), heldRow({ key: 'V1-0002', label: 'held_rules' }), heldRow({ key: 'V1-0003', reason: 'error', label: null, error: 'NO_REGISTRATION' })];
+
+  async function openV1() {
+    setupFake({ copies: [v1Copy], check: { list: async () => [v1Run], status: async () => v1Run, held: heldOver(held), heldItem: async () => item({ key: 'V1-0001', label: 'held_rules', check: null, findings: [{ class: 'dates_out_of_order', severity: 'error', message: 'Dates are out of order.', details: { pairs: ['received before taken'] } }] }) } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await screen.findByTestId('held-panel');
+  }
+
+  it('lists its held requests and filters by Held by rules', async () => {
+    await openV1();
+    await waitFor(() => expect(keysShown()).toEqual(['V1-0001', 'V1-0002', 'V1-0003']));
+    choose('held-filter', 'held_rules');
+    await waitFor(() => expect(keysShown()).toEqual(['V1-0001', 'V1-0002']));
+  });
+
+  it('opens a held request that has findings and no comparison', async () => {
+    await openV1();
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    fireEvent.click(byId('held-row-V1-0001').querySelector('button, a, [role="button"]') ?? byId('held-row-V1-0001'));
+    const detail = await screen.findByTestId('held-detail');
+    expect(within(detail).getByTestId('held-detail-why').textContent).toBe('Held by rules');
+    expect(detail.textContent).toContain('Dates are out of order.');
+  });
+});

@@ -1,6 +1,6 @@
-import { addRules, decodeProblems, fromDecodeOptions, fromOptions, KINDS, kindOf, problems, toDecodeOptions, toOptions, type DecodeForm, type OptionsForm } from './options';
+import { addRules, decodeProblems, fromDecodeOptions, fromOptions, KINDS, kindOf, problems, toDecodeOptions, toOptions, withRole, type DecodeForm, type OptionsForm } from './options';
 
-const empty: OptionsForm = { role: 'source', kind: 'lab-system', dataDb: '', globalDb: '', dictDb: '', v1Db: '', requestIdPrefix: '' };
+const empty: OptionsForm = { role: 'source', kind: 'lab-system', dataDb: '', globalDb: '', dictDb: '', v1Db: '', requestIdPrefix: '', database: '', hasPatients: true, hasAst: true };
 const ref = (over: Partial<OptionsForm> = {}): OptionsForm => ({ ...empty, role: 'reference', kind: 'openldr-v1', ...over });
 
 describe('database name options', () => {
@@ -86,8 +86,10 @@ describe('sources and one reference (P6)', () => {
     expect(KINDS.reference).toEqual(['openldr-v1']);
   });
 
-  it('on an empty site, allows a reference and says an OpenLDR v1 source is coming next', () => {
-    expect(addRules([])).toEqual({ reference: null, v1Source: 'options.kind.comingNext' });
+  it('on an empty site, allows a reference and an OpenLDR v1 source (P8)', () => {
+    expect(addRules([])).toEqual({ reference: null, v1Source: null });
+    // A lab-system source on the site does not stop an OpenLDR v1 one.
+    expect(addRules([{ options: { role: 'source', kind: 'lab-system' } }]).v1Source).toBeNull();
   });
 
   it('with a reference, refuses a second one and an OpenLDR v1 source, and says why', () => {
@@ -99,6 +101,74 @@ describe('sources and one reference (P6)', () => {
     expect(addRules([{ options: { role: 'source', kind: 'openldr-v1' } }]).reference).toBe('options.why.v1Source');
     // A source of no kind is a lab system, so it refuses nothing.
     expect(addRules([{ options: { role: 'source' } }]).reference).toBeNull();
+  });
+});
+
+// P8: OpenLDR v1 as a source kind. The plugin reads `database`, `hasPatients` and `hasAst` as the
+// JSON values they are (`src/options.rs`, `switch`): a switch goes as a boolean, never as text.
+describe('an OpenLDR v1 source (P8)', () => {
+  const v1 = (over: Partial<OptionsForm> = {}): OptionsForm => ({ ...empty, kind: 'openldr-v1', ...over });
+
+  it('sends role, kind, the database only when filled, then both switches as booleans', () => {
+    const sent = toOptions(v1({ database: ' V1Data ' }));
+    expect(sent).toEqual({ role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: true, hasAst: true });
+    expect(Object.keys(sent)).toEqual(['role', 'kind', 'database', 'hasPatients', 'hasAst']);
+    expect(Object.keys(toOptions(v1()))).toEqual(['role', 'kind', 'hasPatients', 'hasAst']);
+  });
+
+  it('sends each of the four switch combinations, with and without a database name', () => {
+    for (const database of ['', 'V1Data']) {
+      for (const hasPatients of [true, false]) {
+        for (const hasAst of [true, false]) {
+          expect(toOptions(v1({ database, hasPatients, hasAst }))).toEqual({
+            role: 'source', kind: 'openldr-v1', ...(database ? { database } : {}), hasPatients, hasAst,
+          });
+        }
+      }
+    }
+  });
+
+  it('sends none of the lab-system names or the reference fields', () => {
+    expect(toOptions(v1({ dataDb: 'D', globalDb: 'G', dictDb: 'K', v1Db: 'V', requestIdPrefix: 'TZ' }))).toEqual({ role: 'source', kind: 'openldr-v1', hasPatients: true, hasAst: true });
+  });
+
+  it('sends none of the OpenLDR v1 fields for a lab system', () => {
+    expect(toOptions({ ...empty, database: 'V1Data', hasPatients: false, hasAst: false })).toEqual({ role: 'source', kind: 'lab-system' });
+  });
+
+  it('checks the database name as the plugin does, and checks nothing else for this kind', () => {
+    expect(problems(v1())).toEqual({});
+    expect(problems(v1({ database: 'OpenLDR_Data1' }))).toEqual({});
+    expect(problems(v1({ database: 'a b' }))).toEqual({ database: 'problem.dbName' });
+    expect(problems(v1({ database: 'a'.repeat(65) }))).toEqual({ database: 'problem.dbName' });
+    expect(problems(v1({ dataDb: 'a b' }))).toEqual({});
+  });
+
+  it('reads a stored source back, with both switches on unless they are false', () => {
+    expect(fromOptions({ role: 'source', kind: 'openldr-v1', database: 'V1Data', hasPatients: false } as never))
+      .toEqual(v1({ database: 'V1Data', hasPatients: false }));
+    expect(fromOptions({ role: 'source', kind: 'openldr-v1' })).toEqual(v1());
+    // A host that keeps option values as text gives the same form.
+    expect(fromOptions({ role: 'source', kind: 'openldr-v1', hasAst: 'false' })).toEqual(v1({ hasAst: false }));
+  });
+
+  it('a change to the role or the kind keeps what was typed for the other', () => {
+    expect(withRole(v1({ database: 'V1Data' }), 'reference').database).toBe('V1Data');
+  });
+
+  it('sends the time zone only, with the kind, for a check on it', () => {
+    expect(toDecodeOptions(good, 'openldr-v1')).toEqual({ kind: 'openldr-v1', tz: '+03:00' });
+    expect(Object.keys(toDecodeOptions(good, 'openldr-v1'))).toEqual(['kind', 'tz']);
+    // A lab-system source sends what it did, and no kind.
+    expect(toDecodeOptions(good, 'lab-system')).toEqual(toDecodeOptions(good));
+    expect(toDecodeOptions(good)).not.toHaveProperty('kind');
+  });
+
+  it('checks only the time zone for a check on it', () => {
+    const bare: DecodeForm = { site: 'nowhere', labCode: '', labName: '', tz: '+03:00', requestIdPrefix: 'é', pocFormat: 'x' };
+    expect(decodeProblems(bare, 'openldr-v1')).toEqual({});
+    expect(decodeProblems({ ...bare, tz: '' }, 'openldr-v1')).toEqual({ tz: 'problem.tz' });
+    expect(Object.keys(decodeProblems(bare))).toEqual(['site', 'labCode', 'requestIdPrefix', 'pocFormat']);
   });
 });
 

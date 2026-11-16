@@ -13,7 +13,7 @@ import { LoadingState } from '@/components/ui/spinner';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, canStopCopy, copyApi, isCopyLive, isReferenceCopy, type AllowedConnector, type CopyRun, type CopyStatus } from './api';
-import { addRules, fromOptions, KIND_NAMES, kindOf, problems, ruleFailure, toOptions, type OptionsForm } from './options';
+import { addRules, fromOptions, KIND_NAMES, kindOf, problems, ruleFailure, toOptions, type OptionMap, type OptionsForm } from './options';
 import { formatBytes, formatNumber, formatTime, t } from './i18n';
 import { ConnectorRow, DiagnoseView, NoConnector, OptionsStep, useDiagnose } from './steps';
 import { DotsMenu, FieldCell, FieldLabel, MenuItem, Note, STICKY_END, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
@@ -68,11 +68,13 @@ function setState(run: CopyRun, name: string, current: string | undefined): SetS
   return p.keys > 0 ? 'partial' : 'notStarted';
 }
 
+/** A source of kind OpenLDR v1. The reference is OpenLDR v1 too, but it has no switches to turn off. */
+const isV1Source = (run: CopyRun) => !isReferenceCopy(run) && kindOf(run.options) === 'openldr-v1';
 const isFinal = (s: CopyStatus) => s === 'stopped' || s === 'completed' || s === 'failed';
 const statusText = (run: CopyRun) => t(run.status === 'completed' && totals(run).skipped > 0 ? 'copy.status.completedSkipped' : `copy.status.${run.status}`);
 
 /** The request a start call sent, kept with the sets it named, so a yes resends exactly that (R35). */
-interface Asked { connectorId: string; options: Record<string, string>; changedSets: string[] }
+interface Asked { connectorId: string; options: OptionMap; changedSets: string[] }
 
 /** Where focus goes when a step closes: its opener, or the fallback when the opener is disabled. */
 export function focusBack(opener: HTMLElement | null, fallback: HTMLElement | null) {
@@ -212,7 +214,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
     setSheet({ mode: 'new' });
   }
 
-  async function start(request: { connectorId: string; options: Record<string, string> }, reread: boolean) {
+  async function start(request: { connectorId: string; options: OptionMap }, reread: boolean) {
     setBusy(true);
     setStarting(true);
     setStartError(null);
@@ -275,9 +277,9 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   const pagedSets = usePaged(openSets);
   const pagedCopies = usePaged(copies);
 
-  // The tab's one item. With every connector taken, there is nothing to add.
+  // The tab's one item is always on. With every connector taken, its sheet says so and starts nothing.
   const items: PageAction[] = [];
-  if (loaded && free.length > 0 && !starting && !stepOpen) items.push({ id: 'copy-new', label: t('copy.new'), onSelect: openNew });
+  if (loaded && !starting && !stepOpen) items.push({ id: 'copy-new', label: t('copy.new'), onSelect: openNew });
   const rules = addRules(copies);
   const menuButton = usePageActions('copy', items, () => intro.current);
 
@@ -354,6 +356,10 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                           <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]" data-tone="muted" data-testid={`copy-last-error-${run.id}`}>{t('copy.lastError', { error: waitingError })}</span>
                         ) : run.lastError ? (
                           <span className="block text-xs text-destructive [overflow-wrap:anywhere]" data-tone="error" data-testid={`copy-last-error-${run.id}`}>{t('copy.lastError', { error: run.lastError })}</span>
+                        ) : null}
+                        {/* A read of an OpenLDR v1 source that fails may be a missing table: say which switch to turn off. */}
+                        {isV1Source(run) && (run.status === 'failed' || waitingError) ? (
+                          <span className="block text-xs text-muted-foreground" data-testid="copy-v1-hint">{t('copy.v1ReadHint')}</span>
                         ) : null}
                       </TableCell>
                       <TableCell className="text-right tabular-nums" data-testid={`copy-requests-${run.id}`}>{requests === null ? '' : formatNumber(requests)}</TableCell>
@@ -442,7 +448,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                   fields={connectorId !== null}
                   className="lg:grid-cols-[auto_1fr]"
                   rules={rules}
-                  lead={<ConnectorRow connectors={free} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); setStartError(null); } }} disabled={formLocked} />}
+                  lead={<ConnectorRow connectors={free} noneFree={free.length === 0 ? t(connectors.length === 0 ? 'source.none' : 'copy.noFreeConnector') : undefined} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); setStartError(null); } }} disabled={formLocked} />}
                 />
                 {/* The menu offers no Start while a start call is out, so this line says it is under way. */}
                 <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="copy-starting">{starting ? t('copy.starting') : null}</div>
