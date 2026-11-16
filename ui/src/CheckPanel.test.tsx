@@ -1,0 +1,185 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { App } from './App';
+import { resetLocale } from './i18n';
+import type { CheckRun } from './api';
+import { checkRun, copyRun, setupFake, type FakeCheck } from './testing/fake';
+
+// Layer proven here: the Check tab's own logic against a fake SDK, in jsdom. Not proven: CE's
+// check operations, the iframe, layout at phone width. The browser check on a live CE covers those.
+
+const source = copyRun({ id: 'cp1', connectorId: 'ms' });
+const reference = copyRun({ id: 'cp2', connectorId: 'ref', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
+const unfinished = copyRun({ id: 'cp3', connectorId: 'ms2', status: 'running' });
+const unfinishedRef = copyRun({ id: 'cp4', connectorId: 'ms2', status: 'stopped', options: { role: 'reference', requestIdPrefix: 'X' } });
+const allCopies = [source, reference, unfinished, unfinishedRef];
+
+const pane = () => within(screen.getByTestId('check-panel'));
+const byId = (id: string) => pane().getByTestId(id);
+const click = (id: string) => fireEvent.click(byId(id));
+const type = (id: string, value: string) => fireEvent.input(byId(id), { target: { value } });
+const choose = (id: string, value: string) => fireEvent.change(byId(id), { target: { value } });
+const optionTexts = (id: string) => [...(byId(id) as HTMLSelectElement).options].map((o) => o.textContent);
+const optionValues = (id: string) => [...(byId(id) as HTMLSelectElement).options].map((o) => o.value);
+const menuItems = () => pane().queryAllByRole('menuitem').map((i) => i.getAttribute('data-testid'));
+
+async function openCheck(check: Partial<FakeCheck> = {}, copies = allCopies) {
+  setupFake({ copies, check });
+  render(<App pollMs={5} />);
+  await screen.findByTestId('copy-panel');
+  fireEvent.click(screen.getByTestId('tab-check'));
+  await screen.findByTestId('check-panel');
+  await waitFor(() => expect(pane().queryByTestId('check-loading')).toBeNull());
+}
+
+function fillGood() {
+  type('check-opt-labCode', 'TDS');
+  type('check-opt-tz', '+03:00');
+  type('check-opt-requestIdPrefix', 'TZDISA');
+}
+
+beforeEach(() => resetLocale());
+
+describe('the Check tab', () => {
+  it('offers only finished source copies as the source and only finished reference copies as the reference', async () => {
+    await openCheck();
+    expect(optionValues('check-source')).toEqual(['cp1']);
+    expect(optionTexts('check-source')).toEqual(['Main source']);
+    expect(optionValues('check-reference')).toEqual(['', 'cp2']);
+    expect(optionTexts('check-reference')).toEqual(['This site has no reference', 'Old warehouse']);
+  });
+
+  it('says what to do when no copy has finished', async () => {
+    await openCheck({}, [unfinished]);
+    expect(byId('check-none').textContent).toMatch(/Copy tab/);
+    expect(pane().queryByTestId('check-source')).toBeNull();
+    expect(pane().queryByTestId('check-actions')).toBeNull();
+  });
+
+  it('Start sends the chosen copies and the decode options', async () => {
+    const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+    await openCheck({ start });
+    choose('check-reference', 'cp2');
+    fillGood();
+    type('check-opt-labName', ' Main lab ');
+    click('check-actions');
+    expect(menuItems()).toEqual(['check-start']);
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start).toHaveBeenCalledWith({
+      copyId: 'cp1',
+      referenceCopyId: 'cp2',
+      options: { site: 'tanzania', labCode: 'TDS', labName: 'Main lab', tz: '+03:00', requestIdPrefix: 'TZDISA', poc_format: 'facility_ward' },
+    });
+    await waitFor(() => expect(byId('check-status').textContent).toMatch(/Queued/));
+  });
+
+  it('sends a null reference when the site has none, and the second point of care form when chosen', async () => {
+    const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+    await openCheck({ start });
+    fillGood();
+    choose('check-opt-pocFormat', 'district_facility_ward');
+    click('check-actions');
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start.mock.calls[0]![0]).toMatchObject({ copyId: 'cp1', referenceCopyId: null, options: { poc_format: 'district_facility_ward' } });
+    expect(start.mock.calls[0]![0].options).not.toHaveProperty('labName');
+  });
+
+  it('names a wrong field under it and offers no Start until it is fixed', async () => {
+    await openCheck();
+    type('check-opt-labCode', 'TDS');
+    type('check-opt-tz', '3 hours');
+    expect(byId('check-problem-tz').textContent).toMatch(/\+03:00/);
+    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(true);
+    type('check-opt-tz', 'Z');
+    expect(pane().queryByTestId('check-problem-tz')).toBeNull();
+    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('has no Start while a run is live; Stop calls stop and the form is read-only', async () => {
+    const live = checkRun({ status: 'running' });
+    let current: CheckRun = live;
+    const stop = vi.fn(async () => (current = { ...live, status: 'stopping' }));
+    await openCheck({ list: async () => [live], status: async () => current, stop });
+    expect((byId('check-opt-labCode') as HTMLInputElement).value).toBe('TDS');
+    expect((byId('check-opt-labCode') as HTMLInputElement).readOnly).toBe(true);
+    expect((byId('check-reference') as HTMLSelectElement).value).toBe('cp2');
+    expect((byId('check-reference') as HTMLSelectElement).disabled).toBe(true);
+    click('check-actions');
+    expect(menuItems()).toEqual(['check-stop']);
+    click('check-stop');
+    await waitFor(() => expect(stop).toHaveBeenCalledWith('ck1'));
+    await waitFor(() => expect(byId('check-status').textContent).toMatch(/Stopping/));
+    // Stopping: nothing can be done, so the menu does not open.
+    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('offers Start again, not Start, once a run has finished', async () => {
+    const done = checkRun({ status: 'completed', finishedAt: '2026-11-16T09:00:00.000Z' });
+    const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+    await openCheck({ list: async () => [done], status: async () => done, start });
+    click('check-actions');
+    expect(menuItems()).toEqual(['check-restart']);
+    expect(byId('check-restart').textContent).toBe('Start again');
+    click('check-restart');
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: 'cp2', options: done.options }));
+  });
+
+  it('draws the status, the four counts and the label counts with plain names', async () => {
+    const live = checkRun({ counts: { read: 18500, saved: 17204, held: 1271, failed: 25, resources: 1, labels: { held_check: 429, passed: 12410, zz_new: 3, other: 2, unchecked: 4794, held_rules: 842, held_both: 7 } } });
+    await openCheck({ list: async () => [live], status: async () => live });
+    expect(byId('check-status').textContent).toBe('Checking');
+    expect(byId('check-count-read').textContent).toContain('18,500');
+    expect(byId('check-count-saved').textContent).toContain('17,204');
+    expect(byId('check-count-held').textContent).toContain('1,271');
+    expect(byId('check-count-failed').textContent).toContain('25');
+    const labels = within(byId('check-labels')).getAllByRole('listitem').map((li) => li.textContent);
+    expect(labels).toEqual([
+      'Passed: 12,410', 'Not checked: 4,794', 'Held by rules: 842', 'Held by check: 429', 'Held by rules and check: 7', 'Other: 2', 'zz_new: 3',
+    ]);
+  });
+
+  it('shows a status it does not know as its own text', async () => {
+    const odd = { ...checkRun(), status: 'pondering' } as unknown as CheckRun;
+    await openCheck({ list: async () => [odd], status: async () => odd });
+    expect(byId('check-status').textContent).toBe('pondering');
+  });
+
+  it('reads the run again while it is live and stops once it has finished', async () => {
+    let calls = 0;
+    const status = vi.fn(async () => {
+      calls += 1;
+      return calls >= 2 ? checkRun({ status: 'completed', counts: { ...checkRun().counts, read: 20000 } }) : checkRun();
+    });
+    await openCheck({ list: async () => [checkRun()], status });
+    await waitFor(() => expect(byId('check-status').textContent).toBe('Finished'));
+    expect(byId('check-count-read').textContent).toContain('20,000');
+    const after = status.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 40));
+    expect(status.mock.calls.length).toBe(after);
+  });
+
+  it('shows the waiting line and the last error, and why a start failed', async () => {
+    const waiting = checkRun({ status: 'waiting', waiting: { since: '2026-11-16T08:20:00.000Z', attempt: 3, error: 'DB_DOWN' } });
+    await openCheck({ list: async () => [waiting], status: async () => waiting });
+    expect(byId('check-waiting').textContent).toContain('3');
+    expect(byId('check-last-error').textContent).toContain('DB_DOWN');
+  });
+
+  it('shows why a start was refused', async () => {
+    await openCheck({ start: async () => { throw new Error('COPY_NOT_COMPLETED'); } });
+    fillGood();
+    click('check-actions');
+    click('check-start');
+    expect((await pane().findByTestId('check-start-error')).textContent).toContain('COPY_NOT_COMPLETED');
+  });
+
+  it('says so when this CE has no check operations', async () => {
+    setupFake({ copies: allCopies });
+    delete (window as unknown as { openldr: { imports: { check?: unknown } } }).openldr.imports.check;
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-check'));
+    expect((await screen.findByTestId('check-load-error')).textContent).toMatch(/could not load/);
+  });
+});

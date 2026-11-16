@@ -818,3 +818,46 @@ describe('the three database names', () => {
     expect(byId('copy-actions').getAttribute('aria-label')).toBe('Actions de la page');
   });
 });
+
+describe('what this copy is', () => {
+  it('is a source copy by default and sends no role', async () => {
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: {} }) }));
+    setup({ start, status: async () => copy({ status: 'queued', options: {} }) });
+    await openCopy();
+    fireEvent.click(await pane().findByTestId('connector-ms'));
+    expect((byId('opt-role') as HTMLSelectElement).value).toBe('source');
+    expect(pane().queryByTestId('opt-v1Db')).toBeNull();
+    expect(pane().queryByTestId('opt-requestIdPrefix')).toBeNull();
+    chooseStart();
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
+  });
+
+  it('a reference copy hides the three source names and sends role, the prefix and v1Db', async () => {
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: { role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }) }));
+    setup({ start, status: async () => null });
+    await openCopy();
+    fireEvent.click(await pane().findByTestId('connector-ms'));
+    type('opt-dataDb', 'Typed_before');
+    fireEvent.change(byId('opt-role'), { target: { value: 'reference' } });
+    for (const id of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb']) expect(pane().queryByTestId(id)).toBeNull();
+    // The prefix is required: Start stays off until it is filled in.
+    expect(disabled('copy-actions')).toBe(true);
+    expect(byId('problem-requestIdPrefix').textContent).toMatch(/1 to 32 letters or digits/);
+    type('opt-requestIdPrefix', 'TZDISA');
+    type('opt-v1Db', 'OldData');
+    expect(disabled('copy-actions')).toBe(false);
+    chooseStart();
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }));
+  });
+
+  it('shows a stored reference copy as one, read-only while it is live', async () => {
+    const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
+    setup({ list: async () => [live], status: async () => live });
+    await openCopy();
+    expect((byId('opt-role') as HTMLSelectElement).value).toBe('reference');
+    expect((byId('opt-role') as HTMLSelectElement).disabled).toBe(true);
+    expect((byId('opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
+    expect((byId('opt-requestIdPrefix') as HTMLInputElement).readOnly).toBe(true);
+    expect(pane().queryByTestId('opt-dataDb')).toBeNull();
+  });
+});

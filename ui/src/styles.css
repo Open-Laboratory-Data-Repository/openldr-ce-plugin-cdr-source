@@ -296,7 +296,111 @@ body {
 .cs-dialog .cs-input { max-width: none; }
 .cs-dialog-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
+/* The page head and its tabs, drawn as the v1 plugin's page draws them. */
+.cs-head { flex: 0 0 auto; padding: 16px 20px 4px; }
+.cs-head .cs-title { margin: 0; }
+.cs-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  padding: 0 12px;
+  overflow-x: auto;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.cs-tab {
+  font: inherit;
+  font-weight: 500;
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 10px 14px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cs-tab:hover { color: var(--text); }
+.cs-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cs-tab-on { color: var(--text); border-bottom-color: var(--accent); }
+.cs-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* A class with display out-ranks the hidden attribute, so a hidden tab's panel would still take room. */
+.cs-pane[hidden] { display: none; }
+
+/* A select looks like a text field. */
+select.cs-input { cursor: pointer; }
+select.cs-input:disabled { background: var(--surface-2); color: var(--text-muted); border-style: dashed; cursor: not-allowed; opacity: 1; }
+
+/* The check run: the four counts, then the label counts. */
+.cs-subhead { font-size: 14px; margin: 16px 0 6px; }
+.cs-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0 0; }
+.cs-count { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); min-width: 0; }
+.cs-count dt { font-size: 12px; }
+.cs-count dd { margin: 2px 0 0; font-size: 16px; overflow-wrap: anywhere; }
+.cs-labels { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--text-muted); }
+
+/* The held list: a request opens its detail; the page controls sit under the table. */
+.cs-link {
+  font: inherit;
+  min-height: 32px;
+  padding: 4px 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  text-align: left;
+}
+.cs-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.cs-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; margin-top: 10px; }
+.cs-pager .cs-muted { margin-right: auto; }
+.cs-block.cs-empty { margin-top: 16px; }
+.cs-table td.cs-cell-wrap { white-space: normal; overflow-wrap: anywhere; min-width: 10em; }
+.cs-sev-error { color: var(--danger); font-weight: 600; }
+.cs-sev-warn { color: var(--warn); font-weight: 600; }
+
+/* The detail panel: at the right edge on a wide screen, the whole screen on a phone. It scrolls
+   inside itself, and its tables scroll sideways inside their own wrappers. */
+.cs-backdrop-sheet { justify-content: flex-end; align-items: stretch; padding: 0; }
+.cs-sheet {
+  max-width: min(780px, 100%);
+  height: 100%;
+  max-height: 100%;
+  border-radius: 0;
+  border-width: 0 0 0 1px;
+  padding: 0 20px 20px;
+  overflow-x: hidden;
+  overflow-wrap: normal;
+}
+.cs-sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 -20px 8px;
+  padding: 12px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.cs-sheet-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; }
+.cs-sheet-head .cs-btn { flex: 0 0 auto; }
+
 @media (max-width: 560px) {
   .cs-body { padding: 16px; }
+  .cs-head { padding: 12px 16px 4px; }
+  .cs-tabs { padding: 0 8px; }
   .cs-table th, .cs-table td { padding: 7px 10px; }
+  /* A label may wrap, so the field beside it keeps room on a phone. */
+  .cs-form { grid-template-columns: minmax(80px, 38%) minmax(0, 1fr); gap: 12px; }
+  .cs-input { max-width: none; }
+  .cs-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cs-sheet { max-width: 100%; border-width: 0; padding: 0 16px 16px; }
+  .cs-sheet-head { margin: 0 -16px 8px; padding: 10px 16px; }
+  /* Touch targets of at least 40 pixels. */
+  .cs-btn, .cs-input, .cs-menu-item, .cs-link, .cs-choice { min-height: 40px; }
+  .cs-btn-icon { min-width: 40px; }
 }

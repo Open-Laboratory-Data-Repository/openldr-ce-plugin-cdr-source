@@ -1,7 +1,7 @@
 import { Fragment } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AllowedConnector, type DiagnoseResult } from './api';
-import { problems, type OptionsForm } from './options';
+import { problems, ROLE_FIELDS, type CopyRole, type OptionsField, type OptionsForm } from './options';
 import { has, t } from './i18n';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -98,14 +98,18 @@ export function SourceStep({ connectors, connectorId, onPick, disabled = false }
   );
 }
 
-const FIELDS: Array<{ key: keyof OptionsForm; help: string }> = [
-  { key: 'dataDb', help: 'options.dataDbHelp' },
-  { key: 'globalDb', help: 'options.globalDbHelp' },
-  { key: 'dictDb', help: 'options.dictDbHelp' },
-];
+const HELP: Record<OptionsField, string> = {
+  dataDb: 'options.dataDbHelp',
+  globalDb: 'options.globalDbHelp',
+  dictDb: 'options.dictDbHelp',
+  v1Db: 'options.v1DbHelp',
+  requestIdPrefix: 'options.requestIdPrefixHelp',
+};
+const ROLE_NAMES: Record<CopyRole, string> = { source: 'options.role.source', reference: 'options.role.reference' };
 
-/** The three database names. Each is plain text, empty by default. There is no free SQL. It is
- *  read-only while a copy is under way. */
+/** What this copy is, then its fields: three database names for a source copy, the reference
+ *  database and the request id prefix for a reference copy. Each is plain text. There is no free
+ *  SQL. It is read-only while a copy is under way. */
 export function OptionsStep({ form, onChange, heading, readOnly = false, idPrefix = 'opt' }: {
   form: OptionsForm;
   onChange: (next: OptionsForm) => void;
@@ -118,26 +122,41 @@ export function OptionsStep({ form, onChange, heading, readOnly = false, idPrefi
     <section class="cs-section">
       <h2>{heading}</h2>
       <div class="cs-form">
-        {FIELDS.map((f) => {
-          const problem = wrong[f.key];
+        <label for={`${idPrefix}-role`}>{t('options.role')}</label>
+        <div class="cs-field">
+          <select
+            id={`${idPrefix}-role`}
+            class="cs-input"
+            value={form.role}
+            data-testid="opt-role"
+            // A select has no read-only state, so a locked form disables it.
+            disabled={readOnly}
+            onChange={(e) => { if (!readOnly) onChange({ ...form, role: (e.currentTarget as HTMLSelectElement).value === 'reference' ? 'reference' : 'source' }); }}
+          >
+            {(['source', 'reference'] as const).map((r) => <option key={r} value={r}>{t(ROLE_NAMES[r])}</option>)}
+          </select>
+          <span class="cs-muted">{t('options.roleHelp')}</span>
+        </div>
+        {ROLE_FIELDS[form.role].map((key) => {
+          const problem = wrong[key];
           return (
-            <Fragment key={f.key}>
-              <label for={`${idPrefix}-${f.key}`}>{t(`options.${f.key}`)}</label>
+            <Fragment key={key}>
+              <label for={`${idPrefix}-${key}`}>{t(`options.${key}`)}</label>
               <div class="cs-field">
                 <input
-                  id={`${idPrefix}-${f.key}`}
+                  id={`${idPrefix}-${key}`}
                   class="cs-input"
                   type="text"
-                  value={form[f.key]}
-                  data-testid={`opt-${f.key}`}
+                  value={form[key]}
+                  data-testid={`opt-${key}`}
                   aria-invalid={problem !== undefined}
                   readOnly={readOnly}
                   autocomplete="off"
                   spellcheck={false}
-                  onInput={(e) => { if (!readOnly) onChange({ ...form, [f.key]: (e.currentTarget as HTMLInputElement).value }); }}
+                  onInput={(e) => { if (!readOnly) onChange({ ...form, [key]: (e.currentTarget as HTMLInputElement).value }); }}
                 />
-                {problem ? <span class="cs-problem" data-testid={`problem-${f.key}`}>{t(problem)}</span> : null}
-                <span class="cs-muted">{t(f.help)}</span>
+                {problem ? <span class="cs-problem" data-testid={`problem-${key}`}>{t(problem)}</span> : null}
+                <span class="cs-muted">{t(HELP[key])}</span>
               </div>
             </Fragment>
           );

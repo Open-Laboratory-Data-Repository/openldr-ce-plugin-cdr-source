@@ -1,5 +1,6 @@
 import { createMockOpenldr } from '@openldr/plugin-ui-sdk';
 import { COPY_STATUS_KEYS, SET_STATES } from './CopyPanel';
+import { BUILT_KEYS } from './names';
 import { bundles, resetLocale, t } from './i18n';
 
 function setLocale(locale: string) {
@@ -38,14 +39,16 @@ describe('page strings', () => {
     const files = (import.meta as unknown as {
       glob: (pattern: string[], opts: { query: string; import: string; eager: true }) => Record<string, string>;
     }).glob(['./*.ts', './*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./i18n.ts'], { query: '?raw', import: 'default', eager: true });
-    expect(Object.keys(files).sort()).toEqual(['./App.tsx', './CopyPanel.tsx', './api.ts', './main.tsx', './options.ts', './sdk.ts', './steps.tsx']);
+    expect(Object.keys(files).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './HeldPanel.tsx', './api.ts', './main.tsx', './names.ts', './options.ts', './sdk.ts', './steps.tsx']);
     const source = Object.values(files).join('\n');
     const literals = new Set([...source.matchAll(/['"`]([A-Za-z][A-Za-z0-9.]*)['"`]/g)].map((m) => m[1]!));
     const built = new Set<string>([
       ...COPY_STATUS_KEYS,
       ...SET_STATES.map((s) => `copy.set.${s}`),
-      ...['dataDb', 'globalDb', 'dictDb'].flatMap((f) => [`options.${f}`, `options.${f}Help`]),
-      'problem.dbName',
+      ...['dataDb', 'globalDb', 'dictDb', 'v1Db', 'requestIdPrefix'].flatMap((f) => [`options.${f}`, `options.${f}Help`]),
+      'problem.dbName', 'problem.refPrefix',
+      ...['site', 'labCode', 'tz', 'decodePrefix', 'pocFormat'].map((p) => `problem.${p}`),
+      ...BUILT_KEYS,
       ...['config', 'dns', 'browser', 'tcp', 'login', 'version'].map((s) => `diag.${s}`),
       ...['pass', 'warn', 'fail', 'skip'].map((s) => `status.${s}`),
       ...['B', 'KiB', 'MiB', 'GiB', 'TiB'].map((u) => `size.${u}`),
@@ -111,5 +114,50 @@ describe('page strings', () => {
     expect(bundles.en['copy.deleteBody']).toMatch(/Reading these rows again/);
     // It is OpenLDR that tries again, not the source.
     expect(bundles.fr['copy.status.waiting']).toMatch(/OpenLDR réessaiera/);
+  });
+
+  // Every string the Check and Held back tabs add. Each language has its own words: a French or
+  // Portuguese string that is the English one copied is a missed translation.
+  const NEW_KEYS = [
+    'tabs.label', 'tab.copy', 'tab.check', 'tab.held',
+    'options.role', 'options.roleHelp', 'options.role.source', 'options.role.reference',
+    'options.v1Db', 'options.v1DbHelp', 'options.requestIdPrefix', 'options.requestIdPrefixHelp', 'problem.refPrefix',
+    'check.help', 'check.none', 'check.loadError', 'check.copiesHeading', 'check.source', 'check.reference', 'check.noReference',
+    'check.optionsHeading', 'check.opt.site', 'check.opt.labCode', 'check.opt.labCodeHelp', 'check.opt.labName', 'check.opt.labNameHelp',
+    'check.opt.tz', 'check.opt.tzHelp', 'check.opt.requestIdPrefix', 'check.opt.requestIdPrefixHelp', 'check.opt.pocFormat',
+    'check.site.tanzania', 'check.poc.facility_ward', 'check.poc.district_facility_ward',
+    'problem.site', 'problem.labCode', 'problem.tz', 'problem.decodePrefix', 'problem.pocFormat',
+    'check.actions', 'check.start', 'check.restart', 'check.stop', 'check.starting', 'check.startError', 'check.locked',
+    'check.status.queued', 'check.status.running', 'check.status.waiting', 'check.status.stopping', 'check.status.stopped', 'check.status.completed', 'check.status.failed',
+    'check.count.read', 'check.count.saved', 'check.count.held', 'check.count.failed', 'check.labelsHeading', 'check.labelCount',
+    'check.waiting', 'check.updated',
+    'label.passed', 'label.unchecked', 'label.held_rules', 'label.held_check', 'label.held_both', 'label.other',
+    'held.help', 'held.none', 'held.copy', 'held.filter', 'held.filter.all', 'held.filter.error', 'held.empty', 'held.emptyFiltered',
+    'held.col.request', 'held.col.why', 'held.col.when', 'held.why.held', 'held.why.error', 'held.range', 'held.prev', 'held.next', 'held.pages',
+    'held.detailLoading', 'held.detailError', 'held.gone', 'held.close', 'held.errorLine',
+    'held.findings', 'held.findingsNone', 'held.col.severity', 'held.col.rule', 'held.col.message', 'held.col.values',
+    'severity.error', 'severity.warn', 'severity.info',
+    'held.check', 'held.checkNone', 'held.checkUnchecked', 'held.col.field', 'held.col.source', 'held.col.reference', 'held.col.status', 'held.col.reason',
+    'verdict.passed', 'verdict.failed', 'verdict.unchecked',
+    'cmp.match', 'cmp.mismatch', 'cmp.only_source', 'cmp.only_v1',
+    'held.results', 'held.resultsSummary', 'held.resultsNone', 'held.col.result', 'value.none',
+  ];
+
+  it('has every Check and Held back string in en, fr and pt, each in its own words', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(NEW_KEYS.filter((k) => !bundles[locale][k])).toEqual([]);
+    }
+    // A few are the same word in two languages, or a code. Each such key is named here.
+    const same = new Set(['check.labelCount', 'held.col.message', 'held.col.source']);
+    for (const locale of ['fr', 'pt'] as const) {
+      expect(NEW_KEYS.filter((k) => !same.has(k) && bundles[locale][k] === bundles.en[k])).toEqual([]);
+    }
+    expect(new Set(NEW_KEYS).size).toBe(NEW_KEYS.length);
+  });
+
+  it('never names a source system in a Check or Held back string', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(NEW_KEYS.filter((k) => /disa|\bv1\b/i.test(bundles[locale][k] ?? ''))).toEqual([]);
+    }
   });
 });

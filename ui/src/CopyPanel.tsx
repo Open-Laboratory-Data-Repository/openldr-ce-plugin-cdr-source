@@ -53,19 +53,23 @@ function setState(run: CopyRun, name: string, current: string | undefined): SetS
   return p.keys > 0 ? 'partial' : 'notStarted';
 }
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * A confirm step. It is a dialog because it asks one question. It is
  * modal (R36): focus moves in on open, Tab and Shift+Tab stay inside, Escape closes it, and on
  * close focus goes back to `returnTo`. The caller makes everything behind it `inert`.
  */
-function Confirm({ id, title, onCancel, returnTo, children }: {
+export function Confirm({ id, title, onCancel, returnTo, children, sheet = false, head }: {
   id: string;
   title: string;
   onCancel: () => void;
   returnTo: () => HTMLElement | null;
   children: ComponentChildren;
+  /** A wide panel at the right edge that fills the screen on a phone and scrolls inside itself. */
+  sheet?: boolean;
+  /** Drawn beside the title, such as a Close button. */
+  head?: ComponentChildren;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const back = useRef(returnTo);
@@ -101,9 +105,14 @@ function Confirm({ id, title, onCancel, returnTo, children }: {
   }
 
   return (
-    <div class="cs-backdrop">
-      <div ref={box} class="cs-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-testid={id} onKeyDown={onKeyDown}>
-        <h2 id={`${id}-title`}>{title}</h2>
+    <div class={sheet ? 'cs-backdrop cs-backdrop-sheet' : 'cs-backdrop'}>
+      <div ref={box} class={sheet ? 'cs-dialog cs-sheet' : 'cs-dialog'} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-testid={id} onKeyDown={onKeyDown}>
+        {head ? (
+          <div class="cs-sheet-head">
+            <h2 id={`${id}-title`} class="cs-wrap">{title}</h2>
+            {head}
+          </div>
+        ) : <h2 id={`${id}-title`}>{title}</h2>}
         {children}
       </div>
     </div>
@@ -115,7 +124,7 @@ interface Asked { connectorId: string; options: Record<string, string>; changedS
 
 /** The page's two dots menus: Start at the top, Stop and Delete on the copy card. One is open at most. */
 type MenuName = 'start' | 'card';
-type SetMenu = (next: (open: MenuName | null) => MenuName | null) => void;
+type SetMenu<N extends string> = (next: (open: N | null) => N | null) => void;
 
 /**
  * A dots menu: focus moves to its first usable item, the arrow keys move between items, and a
@@ -123,7 +132,7 @@ type SetMenu = (next: (open: MenuName | null) => MenuName | null) => void;
  * and lets focus move on. Arrows and Escape count only while focus is in the menu or on its
  * button, so a field below keeps its own keys. Escape also counts while focus is on the page body.
  */
-function useMenu(name: MenuName, open: boolean, setOpen: SetMenu, box: { current: HTMLElement | null }, button: { current: HTMLElement | null }) {
+export function useMenu<N extends string>(name: N, open: boolean, setOpen: SetMenu<N>, box: { current: HTMLElement | null }, button: { current: HTMLElement | null }) {
   useEffect(() => {
     if (!open) return;
     // Closes this menu only, so a press that opened the other menu is kept.
@@ -162,7 +171,7 @@ function useMenu(name: MenuName, open: boolean, setOpen: SetMenu, box: { current
 /**
  * Pick a connector and the database names, start a copy, and watch, stop or delete it.
  */
-export function CopyPanel({ pollMs }: { pollMs: number }) {
+export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: boolean }) {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connectors, setConnectors] = useState<AllowedConnector[]>([]);
@@ -235,6 +244,9 @@ export function CopyPanel({ pollMs }: { pollMs: number }) {
   // The interval can fire once between the render that ends the copy and the effect's cleanup.
   const liveRef = useRef(live);
   liveRef.current = live;
+  // Another tab is in front: the panel stops reading the copy, as the v1 plugin's page does.
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   const runId = run?.id ?? null;
 
   useEffect(() => {
@@ -243,7 +255,7 @@ export function CopyPanel({ pollMs }: { pollMs: number }) {
     let inFlight = false;
     const timer = setInterval(() => {
       // Nobody is looking: the browser tab is hidden.
-      if (inFlight || !liveRef.current || document.visibilityState === 'hidden') return;
+      if (inFlight || !liveRef.current || !shownRef.current || document.visibilityState === 'hidden') return;
       inFlight = true;
       const at = actions.current;
       copyApi.status(runId)
