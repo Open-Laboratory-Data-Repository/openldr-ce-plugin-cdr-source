@@ -1,7 +1,7 @@
 // Run with: node --test tools/real-data-check/*.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -2609,4 +2609,228 @@ test('taken-date-by-collected: a request with no twin is not held to a check sou
   assert.match(wrong.stdout, takenNotHeld(1));
   // A twin found and no taken_at row still fails.
   assert.equal(run({ ...twin('2019-03-04'), request: { fields: [], summary: {} } }).status, 1);
+});
+
+// ---- --explain ----
+//
+// With --explain <file>, compare.py writes one JSON line per request, stage and rule that did not
+// hold, and a summary line last. A line names the request by a running number, never by its key,
+// and holds no value of the request. The made-up values below are distinctive so a test can show
+// that none of them reaches the file.
+
+/**
+ * Runs compare.py on `d` without --explain and with it, and reads the explain file. The stage block
+ * lists paths with an equal count in the order of a Python set, which changes from run to run, so
+ * both runs use one hash seed: then the two outputs can be compared byte for byte.
+ */
+function explained(d, allowed = ownAllowed, { first = false } = {}) {
+  const file = join(temp(), 'explain.ndjson');
+  const env = { ...process.env, PYTHONHASHSEED: '0' };
+  const plain = spawnSync('python3', ['-B', program, d, '--allowed', allowed], { encoding: 'utf8', env });
+  const args = first ? ['--explain', file, '--allowed', allowed] : ['--allowed', allowed, '--explain', file];
+  const r = spawnSync('python3', ['-B', program, d, ...args], { encoding: 'utf8', env });
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const lines = text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { plain, r, text, rows: lines.filter((l) => !('summary' in l)), last: lines.at(-1) };
+}
+
+/** The run with --explain printed and exited exactly as the run without it. */
+function sameAsPlain({ plain, r }) {
+  assert.equal(r.stdout, plain.stdout);
+  assert.equal(r.stderr, plain.stderr);
+  assert.equal(r.status, plain.status);
+}
+
+/** One folder of `runs` cases, each { key, c, reg, tests, request }, as runsRun writes one. */
+function runsFolder(cases) {
+  const requests = cases.map(({ key, c, reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows([1, 2]), request }) => ({
+    key, ts: c.tool.observations, rs: c.plugin.observations, reg, tests,
+    also: { ...Object.fromEntries(RUNS_STAGES.slice(1).map((s) => [s, { ts: c.tool[s], rs: c.plugin[s] }])), ...(request ? { request } : {}) },
+  }));
+  return runWithDict(requests, { stage: 'observations' });
+}
+
+const SECRET_KEY = 'ZQXV-LAB-77';
+const SECRET_VALUE = { 1: 'ZQXV-VALUE-1', 2: 987654.321 };
+/** A runs side with every value made distinctive, and the patient's made-up names. */
+function disguised(side) {
+  const s = structuredClone(side);
+  const hide = (o) => ({ ...o, value: SECRET_VALUE[o.panelIndex], valueStr: String(SECRET_VALUE[o.panelIndex]), rawValue: `ZQXV-RAW-${o.panelIndex}` });
+  s.observations.all = s.observations.all.map(hide);
+  s.observations.kept = s.observations.kept.map(hide);
+  s.payload.lab_results = s.payload.lab_results.map((x) => {
+    const v = SECRET_VALUE[x.numeric_value];
+    return { ...x, result_value: String(v), numeric_value: typeof v === 'number' ? v : null, raw_result: { disa_type_code: 1, raw_value: `ZQXV-RAW-${x.numeric_value}` } };
+  });
+  s.payload.patient = { surname: 'Zqxvname', given_name: 'Zqxvgiven' };
+  for (const res of s.fhir.resources) {
+    if (res.resourceType === 'Patient') res.name = [{ family: 'Zqxvname', given: ['Zqxvgiven'] }];
+    if (res.resourceType === 'Observation') {
+      const v = SECRET_VALUE[res.valueQuantity.value];
+      if (typeof v === 'number') res.valueQuantity.value = v;
+      else {
+        delete res.valueQuantity;
+        res.valueString = v;
+      }
+    }
+  }
+  return s;
+}
+const secretRequest = (middle) => ({ LabNumber: SECRET_KEY, Surname: 'Zqxvname', FirstName: 'Zqxvgiven', MiddleName: middle });
+/** No made-up value, name or key of the secret case is in `text`. */
+function holdsNoSecret(text) {
+  assert.doesNotMatch(text, /zqxv/i);
+  assert.doesNotMatch(text, /987654/);
+}
+
+test('explain: a request where the runs rule fails is explained by shape, with no value, name or key', () => {
+  // Ordered once, so the plugin's two kept runs are one too many; run 1's value differs in case
+  // only in `all`, where no rule allows it; and the middle name changed, which middle-name refuses.
+  const plugin = disguised(ONCE.plugin);
+  plugin.observations.kept = disguised({ ...ONCE.plugin, observations: { ...ONCE.plugin.observations, kept: [1, 2].map(runObs) } }).observations.kept;
+  plugin.observations.superseded = [];
+  plugin.observations.all[0].value = 'zqxv-value-1';
+  const c = { tool: disguised(ONCE.tool), plugin, reg: ordersReg(1) };
+  const d = runsFolder([{ key: SECRET_KEY, c, request: { ts: secretRequest('Zqxvmiddle'), rs: secretRequest('Zqxvother') } }]);
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  holdsNoSecret(out.text);
+  holdsNoSecret(out.r.stdout);
+  // The option order does not matter.
+  const swapped = explained(d, ownAllowed, { first: true });
+  sameAsPlain(swapped);
+  assert.equal(swapped.text, out.text);
+
+  // One request, so one number, on every line of every stage.
+  assert.deepEqual([...new Set(out.rows.map((l) => l.n))], [1]);
+  // The runs rule fails in the observations only: the audit and the payload hold the right runs.
+  // Other rules that list a differing path and refuse it get their own line: in the request only
+  // middle-name, in the observations the context and exponent rules, which list the value paths.
+  assert.deepEqual(out.rows.filter((l) => l.rule === 'runs-per-order').map((l) => l.stage), ['observations']);
+  assert.deepEqual(out.rows.filter((l) => l.stage === 'request').map((l) => l.rule), ['middle-name']);
+  assert.deepEqual(out.rows.filter((l) => l.stage === 'observations').map((l) => l.rule), ['context-9-to-13', 'exponent-zeros', 'runs-per-order']);
+  const at = (stage, rule) => out.rows.find((l) => l.stage === stage && l.rule === rule);
+  assert.deepEqual(at('request', 'middle-name').paths, [{ path: '.MiddleName', types: 'string vs string', count: 1, allowed_by: null }]);
+  const obs = at('observations', 'runs-per-order');
+  assert.deepEqual(obs.paths, at('observations', 'context-9-to-13').paths);
+  assert.deepEqual(obs.paths.find((p) => p.path === '.all[].value'), {
+    path: '.all[].value', types: 'string vs string', count: 1, allowed_by: null,
+    type_code: 1, length_differs: false, case_only: true, classes: ['mixed', 'mixed'],
+  });
+  assert.deepEqual(obs.paths.find((p) => p.path === '.kept[#len]'), { path: '.kept[#len]', types: 'number vs number', count: 1, allowed_by: null });
+  // The tool's kept[0] is run 2, a number; the plugin's is run 1, a text.
+  assert.ok(obs.paths.some((p) => p.path === '.kept[].value' && p.types === 'number vs string'), JSON.stringify(obs.paths));
+
+  const runs = obs.runs;
+  assert.deepEqual(runs.orders, ['FXP01']);
+  const run = (index, position, toolPosition, stamp) => ({
+    index, rows: 1, has_result: true, tool_all: 1, plugin_all: 1, rejected: false, position, tool_position: toolPosition,
+    stamp_rank: stamp, row_stamp_rank: stamp, header: { reviewer: true, tester: false, analyzer: false, analysis_at: false, reviewed_at: false },
+  });
+  // Run 2 is a spare run of the one order: it joins it under the plugin's rule, and no order under the tool's.
+  assert.deepEqual(runs.codes, { FXP01: [run(1, 0, 0, 0), run(2, 0, null, 1)] });
+  assert.deepEqual(runs.expected, { kept: [{ code: 'FXP01', index: 2 }], dropped: [{ code: 'FXP01', index: 1, superseded_by: 2, count: 1 }] });
+  assert.deepEqual(runs.plugin, { kept: [{ code: 'FXP01', index: 1 }, { code: 'FXP01', index: 2 }], dropped: [] });
+  assert.deepEqual(runs.tool, { kept: [{ code: 'FXP01', index: 2 }], dropped: [{ code: 'FXP01', index: 1, superseded_by: 2, count: 1 }] });
+  assert.equal(runs.checks.gate, true);
+  assert.equal(runs.checks.tool_lists, 'reproduced');
+  assert.equal(runs.checks.stage_holds, false);
+  assert.equal(runs.checks.kept_runs_match, false);
+  assert.equal(runs.checks.dropped_match, false);
+  assert.deepEqual(runs.checks.kept_unmatched, [0, 1]);
+  assert.deepEqual(runs.checks.moved_orders, [1]);
+  // Other rules carry no runs shape.
+  assert.equal(at('request', 'middle-name').runs, undefined);
+  // The summary counts the lines per stage and rule.
+  const lines = {};
+  for (const l of out.rows) (lines[l.stage] ??= {})[l.rule] = (lines[l.stage][l.rule] ?? 0) + 1;
+  assert.deepEqual(out.last, { summary: { requests: 1, lines } });
+});
+
+test('explain: a request where every rule holds writes no line', () => {
+  const out = explained(runsFolder([{ key: 'ZZFIX00001', c: TWICE }]));
+  sameAsPlain(out);
+  assert.equal(out.r.status, 0, out.r.stdout);
+  assert.deepEqual(out.rows, []);
+  assert.deepEqual(out.last, { summary: { requests: 0, lines: {} } });
+});
+
+test('explain: each request keeps one number across its stages, and two requests get two', () => {
+  const out = explained(runsFolder([{ key: 'ZZFIX00001', c: TWICE, reg: ordersReg(1) }, { key: 'ZZFIX00002', c: TWICE, reg: ordersReg(1) }]));
+  sameAsPlain(out);
+  for (const stage of RUNS_STAGES) {
+    assert.deepEqual(out.rows.filter((l) => l.stage === stage && l.rule === 'runs-per-order').map((l) => l.n), [1, 2], stage);
+  }
+  assert.doesNotMatch(out.text, /ZZFIX/);
+  assert.equal(out.last.summary.requests, 2);
+});
+
+test('explain: a text against a text at a value path gives its classes, never the text', () => {
+  const item = (value) => ({ panelCode: 'FXP01', panelIndex: 1, paramCode: 'FXN01', type: '\u0001', value, valueStr: value });
+  const side = (...values) => ({ all: values.map(item), kept: [] });
+  const d = runWithDict([{ key: 'ZZFIX00001', ts: side('ZQXVTEXT', '  ', 'Zqxvword'), rs: side('123456', '', 'ZQXVWORD') }], { stage: 'observations' });
+  const out = explained(d);
+  sameAsPlain(out);
+  holdsNoSecret(out.text);
+  assert.doesNotMatch(out.text, /123456/);
+  // context-9-to-13 lists both paths and exponent-zeros the valueStr, and neither holds.
+  assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['observations context-9-to-13', 'observations exponent-zeros']);
+  const entry = (path, lengthDiffers, caseOnly, classes) => ({
+    path, types: 'string vs string', count: 1, allowed_by: null, type_code: 1, length_differs: lengthDiffers, case_only: caseOnly, classes,
+  });
+  const want = ['.all[].value', '.all[].valueStr'].flatMap((p) => [
+    entry(p, true, false, ['letters', 'digits']),
+    entry(p, true, false, ['space', 'empty']),
+    entry(p, false, true, ['letters', 'letters']),
+  ]);
+  const key = (e) => JSON.stringify(e);
+  assert.deepEqual(out.rows[0].paths.map(key).sort(), want.map(key).sort());
+});
+
+// The cause the explain option is for, shown on a made-up case and not fixed here. A request in
+// the runs gate where nothing moved, whose coded result the context fix (context-9-to-13) decodes
+// to its description. Outside the gate the same change is allowed. Inside it, the runs rule works
+// the kept list and the results out again from the tool's own values, so the plugin's decoded
+// value is refused there, and the request fails.
+const decodedAs = (side, value) => {
+  const s = structuredClone(side);
+  const coded = (o) => ({ ...o, paramCode: 'FXC10', type: '\u0003', value, valueStr: value, rawValue: 'POS' });
+  s.observations.all = s.observations.all.map(coded);
+  s.observations.kept = s.observations.kept.map(coded);
+  s.payload.lab_results = s.payload.lab_results.map((x) => ({ ...x, observation_code: { concept_code: 'FXC10' }, result_value: value, numeric_value: null, raw_result: { disa_type_code: 3, raw_value: 'POS' } }));
+  return s;
+};
+const STILL_DECODED = { tool: decodedAs(STILL.tool, 'POS'), plugin: decodedAs(STILL.plugin, 'Made up ten positive') };
+
+test('known cause, not fixed: a context fix on a request in the runs gate fails the runs rule', () => {
+  const outside = explained(runsFolder([{ key: 'ZZFIX00001', c: STILL_DECODED, tests: testRows([2]) }]));
+  sameAsPlain(outside);
+  assert.equal(outside.r.status, 0, outside.r.stdout);
+  assert.match(stageBlock(outside.r.stdout, 'observations'), /allowed context-9-to-13: requests 1, fields 4/);
+  assert.deepEqual(outside.rows, []);
+
+  const inside = explained(runsFolder([{ key: 'ZZFIX00001', c: STILL_DECODED }]));
+  sameAsPlain(inside);
+  assert.equal(inside.r.status, 1);
+  assert.match(stageBlock(inside.r.stdout, 'observations'), runsNotHeld(1));
+  assert.match(stageBlock(inside.r.stdout, 'payload'), runsNotHeld(1));
+  // Every differing field is one the context rule allows on its own.
+  assert.match(stageBlock(inside.r.stdout, 'observations'), /differs 1 of 1 {2}\.all\[\]\.value {2}\[string vs string x1\]/);
+  const obs = inside.rows.find((l) => l.stage === 'observations');
+  assert.equal(obs.rule, 'runs-per-order');
+  assert.ok(obs.paths.every((p) => p.allowed_by === 'context-9-to-13'), JSON.stringify(obs.paths));
+  assert.deepEqual(obs.paths.find((p) => p.path === '.all[].value'), {
+    path: '.all[].value', types: 'string vs string', count: 1, allowed_by: 'context-9-to-13',
+    type_code: 3, length_differs: true, case_only: false, classes: ['letters', 'mixed'],
+  });
+  // The kept runs are the recompute's; only the values of the kept items differ from it.
+  assert.equal(obs.runs.checks.kept_runs_match, true);
+  assert.equal(obs.runs.checks.dropped_match, true);
+  assert.deepEqual(obs.runs.checks.kept_differs_at, ['.value', '.valueStr']);
+  assert.deepEqual(obs.runs.checks.kept_unmatched, [0, 0]);
+  const pay = inside.rows.find((l) => l.stage === 'payload');
+  assert.equal(pay.runs.checks.findings_hold, true);
+  assert.equal(pay.runs.checks.results_hold, false);
+  assert.deepEqual(pay.runs.checks.moved_orders, []);
 });

@@ -559,6 +559,68 @@ with no rule in `compare.py`, stops the run with exit code 2. A new fault needs 
 A list that grows or shrinks differs at `<path>[#len]` and `<path>[]`, never at `<path>`. List
 those two paths, not the list's own path.
 
+## Explaining a rule that did not hold
+
+```sh
+python3 -B $CHECK/compare.py $CHECK/data/twins --allowed $CHECK/allowed-differences.json --explain <file>
+```
+
+`--explain <file>` writes the shape of each case where a value rule did not hold, so it can be built
+again with made-up data. The two options come after the folder, in either order. The run prints the
+same lines and exits with the same code as without the option. A file that cannot be written stops
+the run with exit code 2.
+
+What the file never holds: a value of a request, a key, a lab number, a name or a date. It holds
+panel codes, run indexes, field paths, counts, positions, ranks, yes or no answers and short reason
+codes. That is all. It is the same promise as the printed output, and the file may go where the
+printed output may.
+
+The file holds one JSON line per request, stage and rule where the rule did not hold: its own check
+failed (a `not held` count above), or the allowed file listed it for a differing path and it
+refused that path. A difference that no rule lists gives no line of its own; it shows in the paths
+of the request's other lines. A request where every rule holds writes no line. The last line is
+`{"summary": ...}`: how many requests the file names, and the count of lines per stage and rule.
+
+Each line holds:
+
+- `n`, a running number in place of the request's key. The first request the file names is 1, and
+  each request keeps its number on all its lines. Only someone who holds the same data folder can
+  tell which request a number is.
+- `stage` and `rule`, the fault's name.
+- `paths`, every differing path of that request in that stage, written `[]` as the stage block
+  writes it, with its type pair (`string vs missing`), a `count`, and `allowed_by`, the fault that
+  allowed it, or null. Where both sides hold text at a result value path (`Value` and `RawValue`
+  in the request, `value`, `valueStr` and `rawValue` in the observations, `result_value`,
+  `coded_value`, `text_value` and `raw_result.raw_value` in the payload, `valueString` and the
+  coded value's `text`, `code` and `display` in FHIR), the entry adds only `type_code` (the type
+  character as a number, or `disa_type_code`; none in FHIR), `length_differs`, `case_only`, and
+  `classes`, the class of each side: `empty`, `space`, `digits`, `letters` or `mixed`. Never the
+  text.
+- For `runs-per-order`, `runs`:
+  - `orders`: the registration's test codes, in slot order.
+  - `codes`: per test code, each run (one per distinct `tests` row code and index) with its
+    `index`, `rows` (its count of `tests` rows), `has_result` (an item of the tool's
+    `observations.all` the decoder keeps), `tool_all` and `plugin_all` (its items in each side's
+    `observations.all`), `rejected` (an `RJREA` item), `position` and `tool_position` (its place
+    among the code's orders under the plugin's rule and the tool's, null for none),
+    `stamp_rank` and `row_stamp_rank` (the place of its `datestamp`, and of its `tests` row's
+    `DATESTAMP`, among the code's runs, earliest 0), and `header`, whether the first row's header
+    holds each of the reviewer, tester, analyzer, analysis time and reviewed time.
+  - `expected`, `plugin` and `tool`: the kept runs (`code`, `index`) and the dropped runs (`code`,
+    `index`, `superseded_by`, `count`) of the rule's recompute, of the plugin's own stage, and of
+    the tool's.
+  - `checks`: `gate`, `site_known`, `dictionary_read`, `tool_lists` (`reproduced`, or why the
+    tool's own lists could not be worked out again, such as `tool_kept_differs`), `stage_holds`,
+    and with a recompute `kept_runs_match`, `dropped_match`, `kept_differs_at` (the item keys,
+    such as `.value`, where a kept item of the plugin differs from the recompute's item of the same
+    run, slot and parameter), `kept_unmatched` (the recompute's items and the plugin's with no such
+    match), `moved_orders`; in the audit and payload `findings_built` and `findings_hold`; in the
+    payload and FHIR `orders` (`reproduced` or why not), and `results_hold` or `fhir_holds`.
+
+The printed stage block lists paths with an equal count in the order of a Python set, which changes
+from run to run. To compare two printed runs byte for byte, set `PYTHONHASHSEED=0` for both. The
+explain file is sorted and does not change.
+
 ## Pass rule
 
 For every stage: zero differing fields, and no request missing on either side, on at least

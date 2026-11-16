@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares the toolchain's stages with the Rust stages, request by request, field by field.
 
-    python3 compare.py <dir> [--allowed <file>]
+    python3 compare.py <dir> [--allowed <file>] [--explain <file>]
 
 Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key, and <dir>/run.json. Each line holds a `stages` object with
 one value per stage. Each stage is compared apart and gets its own block of counts. Prints
@@ -35,6 +35,11 @@ the differing fields by name. Under the requests the tool failed and the plugin 
 each request field that went from not a match to a match. They do not fail the run. A request
 missing on either side does, and so does one with a verdict on one side only, or one that passed in
 the tool and failed in the plugin. An --allowed entry naming either check stage exits with 2.
+
+--explain <file> writes one JSON line per request, stage and rule on which a value rule did not
+hold, and a summary line last (`Explainer`). It holds no value, no key and no lab number. The
+printed output and the exit code are the same with it and without it. A file that cannot be
+written exits with 2.
 """
 import base64
 import collections
@@ -1956,9 +1961,17 @@ def runs_recompute(f):
 
 
 def recompute_runs(f):
+    return recompute_runs_why(f)[0]
+
+
+def recompute_runs_why(f):
+    """(`Recompute`, 'reproduced'), or (None, why) as a code: `no_tool_lists` (the tool's stage has
+    no `all`, `kept` and `superseded` lists), `unreadable_item`, `unranked_code` (a dropped run's
+    code is not in the tool's own dropped list), `tool_kept_differs` or `tool_dropped_differs` (the
+    tool's rule on its own full list does not give that list). `--explain` prints the code."""
     stage = (f.tool_stages or {}).get('observations')
     if not isinstance(stage, dict) or not all(isinstance(stage.get(k), list) for k in ('all', 'kept', 'superseded')):
-        return None
+        return None, 'no_tool_lists'
     try:
         obs = [o for o in stage['all'] if flatten_keeps(o)]
         old = OrderLinks(f.facts.orders, f.facts.runs, False)
@@ -1966,7 +1979,7 @@ def recompute_runs(f):
         tool_kept, tool_dropped = supersede_obs(obs, lambda o: (o['panelCode'],))
         kept, dropped = supersede_obs(obs, lambda o: (o['panelCode'], new.position(o['panelCode'], o['panelIndex'])))
     except (TypeError, KeyError, AttributeError):
-        return None
+        return None, 'unreadable_item'
     # The dropped runs are sorted by test code as Node's `localeCompare` orders it, then by index.
     # The plugin's dropped runs are some of the tool's, so the tool's own list gives the order of
     # the codes.
@@ -1975,11 +1988,13 @@ def recompute_runs(f):
         if isinstance(s, dict):
             rank.setdefault(s.get('panelCode'), i)
     if any(s['panelCode'] not in rank for s in tool_dropped + dropped):
-        return None
+        return None, 'unranked_code'
     ordered = lambda items: sorted(items, key=lambda s: (rank[s['panelCode']], s['panelIndex']))
-    if not same_json(tool_kept, stage['kept']) or not same_json(ordered(tool_dropped), stage['superseded']):
-        return None
-    return Recompute(obs, tool_kept, ordered(tool_dropped), kept, ordered(dropped), old, new)
+    if not same_json(tool_kept, stage['kept']):
+        return None, 'tool_kept_differs'
+    if not same_json(ordered(tool_dropped), stage['superseded']):
+        return None, 'tool_dropped_differs'
+    return Recompute(obs, tool_kept, ordered(tool_dropped), kept, ordered(dropped), old, new), 'reproduced'
 
 
 # The site's test-record header (`TANZANIA` in `src/site.rs:107-114`), bytes 0 to 79: the
@@ -2209,9 +2224,20 @@ def runs_orders(f, r):
 
 
 def orders_of(f, r):
+    return orders_of_why(f, r)[0]
+
+
+def orders_of_why(f, r):
+    """(`OrderFacts`, 'reproduced'), or (None, why) as a code: `no_tool_payload`, `no_dictionary`,
+    `unreadable_item`, `no_header` (the site has no header slots here, or a header does not
+    decode), `isolates_not_worked_out`, `tool_orders_differ`, `tool_order_fields_differ` or
+    `tool_isolates_differ` (the tool's rule does not give the tool's own lab requests, their run
+    fields or its isolates). `--explain` prints the code."""
     pay = (f.tool_stages or {}).get('payload')
-    if not isinstance(pay, dict) or (f.run.get('dictionary') is None):
-        return None
+    if not isinstance(pay, dict):
+        return None, 'no_tool_payload'
+    if f.run.get('dictionary') is None:
+        return None, 'no_dictionary'
     flat = flatten(pay, '', {})
     everything = f.tool_stages['observations']['all']
     try:
@@ -2224,19 +2250,21 @@ def orders_of(f, r):
         tool_isolates = isolates_of(f, r.old, r.tool_kept, named)
         isolates = isolates_of(f, r.new, r.kept, named)
     except (TypeError, KeyError, AttributeError):
-        return None
-    if tool is None or now is None or tool_isolates is None or isolates is None:
-        return None
+        return None, 'unreadable_item'
+    if tool is None or now is None:
+        return None, 'no_header'
+    if tool_isolates is None or isolates is None:
+        return None, 'isolates_not_worked_out'
     rows = findings(flat, '.lab_requests')
     if [x.get('.obr_set_id') for x in rows] != list(tool):
-        return None
+        return None, 'tool_orders_differ'
     for x in rows:
         if not all(same(x.get(p, MISSING), tool[x['.obr_set_id']][p]) for p in ORDER_PATHS):
-            return None
+            return None, 'tool_order_fields_differ'
     if not same_items([without_request_fields(x) for x in findings(flat, '.isolates')], [flatten(i, '', {}) for i in tool_isolates]):
-        return None
+        return None, 'tool_isolates_differ'
     moved = set(r.moved) | {obr for obr in now if any(not same(now[obr][p], tool[obr][p]) for p in ORDER_PATHS)}
-    return OrderFacts(tool, now, tool_isolates, isolates, moved)
+    return OrderFacts(tool, now, tool_isolates, isolates, moved), 'reproduced'
 
 
 def js_number_text(n):
@@ -3137,13 +3165,14 @@ def zero_time_date_missing(plugin, tool, facts, tz):
     return False
 
 
-def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False, regs=None, run=None):
+def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False, regs=None, run=None, explain=None):
     """Prints one stage's block. Returns True when the stage is clean.
 
     `rs_stage` is the stage's name on the Rust side, when it is not `stage`. `note` is a line
     printed under the heading. With `verdicts`, the block is layer 3: it also prints the verdict
     table, and its differences do not make it unclean. `regs` is `registration_facts`, `run` is
-    `run_clock`."""
+    `run_clock`. `explain`, an `Explainer`, is told each request on which a rule did not hold; it
+    prints nothing."""
     rs_stage = rs_stage or stage
     regs = regs or {}
     print(f'== stage {rs_stage} ==')
@@ -3196,40 +3225,50 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         b = flatten(stages_of(other)[rs_stage], '', {})
         differing = [p for p in set(a) | set(b) if not (p in a and p in b and same(a[p], b[p]))]
         missing = False
+        # The rules whose probe failed on this request, and the probe of the runs rule.
+        failed_rules, runs_probe = set(), None
         if check_dates:
             probe = Field(stage, FINDING_LISTS[stage], a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'))
             if dates_finding_missing(probe, b):
                 dates_missing += 1
                 missing = True
+                failed_rules.add('dates-out-of-order')
         if check_zero_time and zero_time_date_missing(b, a, regs.get(key, NO_FACTS), (run or {}).get('tz')):
             zero_time_missing += 1
             missing = True
+            failed_rules.add('date-with-no-time')
         if check_age:
             probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'))
             if age_dob_wrong(probe):
                 age_missing += 1
                 missing = True
+                failed_rules.add(AGE_FAULT)
         if check_mark:
             probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'),
                           stages_of(other).get('payload'), None, stages_of(line), stages_of(other))
             if estimated_mark_wrong(probe):
                 mark_missing += 1
                 missing = True
+                failed_rules.add(MARK_FAULT)
         if check_births or check_taken:
             own = stages_of(other)
             probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'))
             if check_births and births_dob_wrong(probe):
                 births_missing += 1
                 missing = True
+                failed_rules.add(BIRTHS_FAULT)
             if check_taken and taken_wrong(probe):
                 taken_missing += 1
                 missing = True
+                failed_rules.add(TAKEN_FAULT)
         if check_runs:
             probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'),
                           stages_of(other).get('payload'), None, stages_of(line), stages_of(other))
+            runs_probe = probe
             if runs_wrong(probe):
                 runs_missing += 1
                 missing = True
+                failed_rules.add(RUNS_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -3243,16 +3282,25 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         # whose fault's rule holds for it.
         fault_of = {}
         finding_faults = set()
+        # The faults that list a differing path no rule allowed, and so refused it.
+        refused = set()
         for p in differing:
             field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'),
                           None, stages_of(line), stages_of(other))
+            tried = []
             for e in here:
-                if field.generic in e['paths'] and RULES[e['fault']](field):
-                    fault_of[p] = e['fault']
-                    if field.finding_change:
-                        finding_faults.add(e['fault'])
-                    break
+                if field.generic in e['paths']:
+                    if RULES[e['fault']](field):
+                        fault_of[p] = e['fault']
+                        if field.finding_change:
+                            finding_faults.add(e['fault'])
+                        break
+                    tried.append(e['fault'])
+            else:
+                refused.update(tried)
         rest = [p for p in differing if p not in fault_of]
+        if explain is not None and (failed_rules or refused):
+            explain.add(key, stage, [x for x in faults if x in failed_rules | refused], a, b, differing, fault_of, runs_probe)
         if differing and not rest and not missing:
             allowed_requests += 1
             allowed_fields += len(fault_of)
@@ -3323,19 +3371,265 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     )
 
 
+# ---- --explain ----
+#
+# With --explain <file>, each request on which a value rule did not hold gets one JSON line per
+# stage and rule: the rule's probe failed, or the rule was listed for a differing path and refused
+# it. A line holds the shape of the case, so it can be built again with made-up data. It holds no
+# value of the request, no key and no lab number: the request is a running number, and a path is
+# its generic form with its type pair, as the stage block prints it. A text against a text at a
+# result value path adds only its type code, whether the lengths differ, whether they differ only in
+# case, and the class of each side (`text_class`). The runs rule adds the shape of the runs
+# (`runs_shape`): panel codes, run indexes, counts, positions, ranks and booleans.
+
+# A result value path per stage: the result item, and the key of the item's type code (none in FHIR).
+VALUE_PATHS = {
+    'request': (re.compile(r'(\.TestResults\[\d+\]\.ORDER\.ORDERS\[\d+\])\.(?:Value|RawValue)'), '.Type'),
+    'observations': (re.compile(r'(\.(?:all|kept)\[\d+\])\.(?:value|valueStr|rawValue)'), '.type'),
+    'payload': (re.compile(r'(\.(?:lab_results|susceptibility_tests)\[\d+\])\.(?:result_value|coded_value|text_value|raw_result\.raw_value)'),
+                '.raw_result.disa_type_code'),
+    'fhir': (re.compile(r'(\.resources\[\d+\])\.(?:valueString|valueCodeableConcept\.text|valueCodeableConcept\.coding\[\d+\]\.(?:code|display))'), None),
+}
+
+
+def text_class(text):
+    """`empty`, `space` (white space only), `digits` (0 to 9 only), `letters` (letters only), else
+    `mixed`."""
+    if text == '':
+        return 'empty'
+    if text.isspace():
+        return 'space'
+    if all('0' <= c <= '9' for c in text):
+        return 'digits'
+    if text.isalpha():
+        return 'letters'
+    return 'mixed'
+
+
+def value_type_code(stage, path, a, b):
+    """The type code of the result that holds a value path, as a number: the type character's code
+    in the request and the observations, `disa_type_code` in the payload. None at another path, in
+    FHIR, or when neither side gives one."""
+    spec = VALUE_PATHS.get(stage)
+    m = spec[0].fullmatch(path) if spec else None
+    if m is None or spec[1] is None:
+        return None
+    t = a.get(m[1] + spec[1], b.get(m[1] + spec[1]))
+    if isinstance(t, str) and len(t) == 1:
+        return ord(t)
+    return t if kind(t) == 'number' else None
+
+
+def path_shapes(stage, a, b, differing, fault_of):
+    """The differing paths of one request's stage, by generic path, type pair and the fault that
+    allowed it (None for none), with a count. A text against a text at a result value path also
+    gives `type_code`, `length_differs`, `case_only` and the two `classes`."""
+    counted = collections.Counter()
+    for p in differing:
+        types = (kind(a[p]) if p in a else 'missing') + ' vs ' + (kind(b[p]) if p in b else 'missing')
+        extra = ()
+        spec = VALUE_PATHS.get(stage)
+        if types == 'string vs string' and spec and spec[0].fullmatch(p):
+            x, y = a[p], b[p]
+            extra = (('type_code', value_type_code(stage, p, a, b)), ('length_differs', len(x) != len(y)),
+                     ('case_only', x != y and x.lower() == y.lower()), ('classes', (text_class(x), text_class(y))))
+        counted[(generic(p), types, fault_of.get(p), extra)] += 1
+    out = []
+    for (path, types, by, extra), n in counted.items():
+        entry = {'path': path, 'types': types, 'count': n, 'allowed_by': by}
+        entry.update((k, list(v) if isinstance(v, tuple) else v) for k, v in extra)
+        out.append(entry)
+    return sorted(out, key=lambda e: json.dumps(e, sort_keys=True))
+
+
+def js_index(n):
+    """A run index as JSON writes a whole number: 1, not 1.0. Anything that is not a number, as its
+    kind, so no text gets through."""
+    if kind(n) != 'number' or n != n or n in (float('inf'), float('-inf')):
+        return kind(n)
+    return int(n) if float(n).is_integer() else n
+
+
+def code_text(v):
+    """A panel code as it is; anything that is not text, as its kind."""
+    return v if isinstance(v, str) else kind(v)
+
+
+def run_list(items):
+    """The distinct runs of a kept list, in order, as { code, index }."""
+    out = []
+    for o in items:
+        if isinstance(o, dict):
+            run = {'code': code_text(o.get('panelCode')), 'index': js_index(o.get('panelIndex'))}
+            if run not in out:
+                out.append(run)
+    return out
+
+
+def dropped_list(items):
+    """A dropped list as { code, index, superseded_by, count }."""
+    return [{'code': code_text(s.get('panelCode')), 'index': js_index(s.get('panelIndex')),
+             'superseded_by': js_index(s.get('supersededBy')), 'count': s.get('observationCount') if kind(s.get('observationCount')) == 'number' else None}
+            for s in items if isinstance(s, dict)]
+
+
+def obs_lists(stages):
+    """The `all`, `kept` and `superseded` lists of a side's observations stage, empty when absent."""
+    st = (stages or {}).get('observations')
+    get = lambda k: [o for o in st.get(k) if isinstance(o, dict)] if isinstance(st, dict) and isinstance(st.get(k), list) else []
+    return get('all'), get('kept'), get('superseded')
+
+
+def rank_of(value, values):
+    """The place of `value` among the distinct texts of `values`, sorted; None for a value that is
+    not text."""
+    texts = sorted({v for v in values if isinstance(v, str)})
+    return texts.index(value) if isinstance(value, str) else None
+
+
+def is_run(o, code, index):
+    return o.get('panelCode') == code and kind(o.get('panelIndex')) == 'number' and o.get('panelIndex') == index
+
+
+def kept_item_match(want, got):
+    """Each kept item of the recompute matched to the plugin's kept item of the same run, slot and
+    parameter. Returns (the item keys that differ in a matched pair, sorted; the count of the
+    recompute's items with no match; the count of the plugin's)."""
+    ident = lambda o: (o.get('panelCode'), js_index(o.get('panelIndex')), o.get('orderIndex'), o.get('paramCode'))
+    left = list(got)
+    keys, unmatched = set(), 0
+    for w in want:
+        g = next((x for x in left if ident(x) == ident(w)), None)
+        if g is None:
+            unmatched += 1
+            continue
+        left.remove(g)
+        fw, fg = flatten(w, '', {}), flatten(g, '', {})
+        keys.update(k for k in set(fw) | set(fg) if not (k in fw and k in fg and same(fw[k], fg[k])))
+    return sorted(keys), unmatched, len(left)
+
+
+def runs_shape(f):
+    """The shape of the runs rule on one request's stage: the registration's orders, each test
+    code's runs, the kept and dropped runs of the recompute, of the plugin and of the tool, and the
+    rule's checks as booleans or codes."""
+    facts = f.facts
+    t_all, t_kept, t_dropped = obs_lists(f.tool_stages)
+    p_all, p_kept, p_dropped = obs_lists(f.own_stages)
+    new, old = OrderLinks(facts.orders, facts.runs, True), OrderLinks(facts.orders, facts.runs, False)
+    slots = HEADER_SLOTS.get(f.run.get('site'))
+    codes = {}
+    for code, index in dict.fromkeys(facts.runs):
+        mine = [o for o in t_all if is_run(o, code, index)]
+        rows = [it for it in facts.iterations if it[0] == code and it[1] == index]
+        stamps = [o.get('datestamp') for o in t_all if o.get('panelCode') == code]
+        row_stamps = [it[2] for it in facts.iterations if it[0] == code]
+        header = rows[0][3] if rows else None
+        given = lambda name: header is not None and slots is not None and (
+            header_initials(header, slots[name]) is not None if isinstance(slots[name], tuple) else header_time(header, slots[name]) is not None)
+        try:
+            resulted = any(flatten_keeps(o) for o in mine)
+        except (TypeError, KeyError, AttributeError):
+            resulted = None
+        codes.setdefault(code, []).append({
+            'index': js_index(index), 'rows': len(rows), 'has_result': resulted,
+            'tool_all': len(mine), 'plugin_all': sum(1 for o in p_all if is_run(o, code, index)),
+            'rejected': any(o.get('paramCode') == 'RJREA' for o in mine),
+            'position': new.position(code, index), 'tool_position': old.position(code, index),
+            'stamp_rank': rank_of(mine[0].get('datestamp'), stamps) if mine else None,
+            'row_stamp_rank': rank_of(rows[0][2], row_stamps) if rows else None,
+            'header': {name: given(name) for name in ('reviewer', 'tester', 'analyzer', 'analysis_at', 'reviewed_at')},
+        })
+    r, why = recompute_runs_why(f)
+    checks = {'gate': facts.runs_gate, 'site_known': slots is not None, 'dictionary_read': f.run.get('dictionary') is not None,
+              'tool_lists': why, 'stage_holds': runs_stage_holds(f) if f.stage in RUNS_PARTS else None}
+    shape = {'orders': list(facts.orders), 'codes': codes, 'expected': None,
+             'plugin': {'kept': run_list(p_kept), 'dropped': dropped_list(p_dropped)},
+             'tool': {'kept': run_list(t_kept), 'dropped': dropped_list(t_dropped)}, 'checks': checks}
+    if r is not None:
+        shape['expected'] = {'kept': run_list(r.kept), 'dropped': dropped_list(r.dropped)}
+        checks['kept_runs_match'] = shape['expected']['kept'] == shape['plugin']['kept']
+        checks['dropped_match'] = same_json(r.dropped, p_dropped)
+        differs, unmatched, extra = kept_item_match(r.kept, p_kept)
+        checks['kept_differs_at'], checks['kept_unmatched'] = differs, [unmatched, extra]
+        checks['moved_orders'] = sorted(r.moved)
+        if f.stage in FINDING_LISTS:
+            checks['findings_built'] = runs_expected_findings(findings(f.tool, FINDING_LISTS[f.stage]), r) is not None
+            checks['findings_hold'] = runs_findings_hold(f, r)
+        if f.stage in ('payload', 'fhir'):
+            o, checks['orders'] = orders_of_why(f, r)
+            if o is not None:
+                checks['moved_orders'] = sorted(o.moved)
+                if f.stage == 'payload':
+                    checks['results_hold'] = runs_results_hold(f, r, o)
+                else:
+                    checks['fhir_holds'] = runs_fhir_holds(f, o)
+    return shape
+
+
+class Explainer:
+    """Collects the lines --explain writes, and writes them with a summary line last."""
+
+    def __init__(self, path):
+        self.path = path
+        self.numbers = {}
+        self.lines = []
+        self.counts = {}
+
+    def add(self, key, stage, rules, a, b, differing, fault_of, runs_probe):
+        n = self.numbers.setdefault(key, len(self.numbers) + 1)
+        paths = path_shapes(stage, a, b, differing, fault_of)
+        for rule in rules:
+            line = {'n': n, 'stage': stage, 'rule': rule, 'paths': paths}
+            if rule == RUNS_FAULT and runs_probe is not None:
+                try:
+                    line['runs'] = runs_shape(runs_probe)
+                except (TypeError, KeyError, AttributeError, ValueError, IndexError):
+                    line['runs'] = {'error': 'shape_unreadable'}
+            self.lines.append(line)
+            per = self.counts.setdefault(stage, {})
+            per[rule] = per.get(rule, 0) + 1
+
+    def write(self):
+        with open(self.path, 'w', encoding='utf-8') as f:
+            for line in self.lines:
+                f.write(json.dumps(line) + '\n')
+            f.write(json.dumps({'summary': {'requests': len(self.numbers), 'lines': self.counts}}) + '\n')
+
+
+def options_of(args):
+    """{ dir, --allowed, --explain } from the arguments: the folder first, then each option at most
+    once, with its file, in either order. None when they are not that."""
+    if not args or args[0] in ('--allowed', '--explain'):
+        return None
+    out, rest = {'dir': args[0]}, args[1:]
+    while rest:
+        if len(rest) < 2 or rest[0] not in ('--allowed', '--explain') or rest[0] in out:
+            return None
+        out[rest[0]], rest = rest[1], rest[2:]
+    return out
+
+
 def main():
-    args = sys.argv[1:]
+    options = options_of(sys.argv[1:])
+    if options is None:
+        print('usage: compare.py <dir> [--allowed <file>] [--explain <file>]', file=sys.stderr)
+        return 2
     allowed = []
-    if len(args) == 3 and args[1] == '--allowed':
-        allowed, why = load_allowed(args[2])
+    if '--allowed' in options:
+        allowed, why = load_allowed(options['--allowed'])
         if allowed is None:
             print(why, file=sys.stderr)
             return 2
-        args = args[:1]
-    if len(args) != 1:
-        print('usage: compare.py <dir> [--allowed <file>]', file=sys.stderr)
-        return 2
-    d = args[0]
+    explain = None
+    if '--explain' in options:
+        explain = Explainer(options['--explain'])
+        try:
+            open(explain.path, 'w', encoding='utf-8').close()
+        except OSError:
+            print('the --explain file cannot be written', file=sys.stderr)
+            return 2
+    d = options['dir']
     codes = set()
     if any(e['fault'] == 'context-9-to-13' for e in allowed):
         codes = context_codes(d + '/dict.json')
@@ -3374,7 +3668,7 @@ def main():
         print(f'lines that could not be read: rs-check.ndjson {alone_unreadable}')
     clean = not ts_unreadable and not rs_unreadable and not rs_errors and failed == 0
     for stage in STAGES:
-        clean = compare_stage(stage, ts, rs, births, allowed, codes, regs=regs, run=run) and clean
+        clean = compare_stage(stage, ts, rs, births, allowed, codes, regs=regs, run=run, explain=explain) and clean
     if twin_run:
         clean = not alone_unreadable and not alone_errors and clean
         # Layer 2: nothing is allowed.
@@ -3383,6 +3677,8 @@ def main():
         # Layer 3: differences are reported; a missing request still fails.
         clean = compare_stage('check', ts, rs, births, [], set(), note='the whole plugin (rs.ndjson)', verdicts=True) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
+    if explain is not None:
+        explain.write()
     return 0 if clean else 1
 
 
