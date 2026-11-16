@@ -277,7 +277,7 @@ step dated before an earlier one makes any turnaround time negative.
 
 In all 176 the received date had no time and is written as 00:00, on the same day as a timed
 collection. That comes from the first fix above, not from the source. A date with no time
-should leave as a date only. This is open.
+should leave as a date only. The branch `dates` did that. See the last section.
 
 ### Not covered
 
@@ -289,3 +289,73 @@ should leave as a date only. This is open.
 - The date of birth worked out from a stored age. It rests on which bytes hold the days, which
   only v1's stored age can settle: of 1,605 sampled records, 1,248 have both byte 417 and byte
   418 set, where the decoder reads 418 as hours.
+
+## Dates with no time, and dates in order
+
+Branch `dates`, 2026-11-16. A fresh sample of 20,000 requests that have a v1 twin, of 1,739,522
+that do. The toolchain decoded and checked all 20,000 and failed on none. Every count below is
+from that one sample.
+
+### A date with no time leaves as a date only
+
+At e5ce19b. Result pass. The rule for it allows 6,844 requests. 12,531 collected dates and 6,950
+received dates now leave as a date only. A received date before a collection time on the same
+day: 0, where the midnight form gave 176. The check alone is identical on 20,000. No verdict
+moved: 13,543 passed in both, 496 failed in both, 5,961 failed in the toolchain and passed in
+the plugin.
+
+### The warning as first built
+
+At 775453a. Result pass. 255 requests carried `dates_out_of_order`, all at warn, with 267 pairs.
+250 pairs were registered then analysed, and 248 of those were under 10 minutes apart. By panel:
+
+| Panel | Dictionary name | In the site's form list | Requests holding it | Pairs |
+|---|---|---|---|---|
+| TBCOL | TB Collection Info | no | 258 | 164 |
+| COL | Specimen Collection | no | 57 | 36 |
+| VLID | HIV VL Patient Information | yes | 1,115 | 27 |
+| EIDID | HIV EID Client Information | yes | 271 | 10 |
+| ARTID | ART Patient Information | yes | 3 | 3 |
+| real tests | | | | 10 |
+
+These five panels hold information typed in, not a laboratory step. The operator decided to
+allow 10 minutes between two timed steps, and to give no pair for an order row on the five.
+
+### After the two decisions
+
+At 5286cc0. Result pass, exit 0.
+
+| | |
+|---|---|
+| Requests carrying the warning | 12, all at warn |
+| Pairs | 19 |
+| `dates_out_of_order missing` | 0 requests, in the audit and in the payload |
+| `zero-time date missing` | 0 requests |
+| Held | 1,917, as before the branch |
+| The check alone | identical on 20,000, 8,038,693 fields |
+| Verdicts | 13,543 passed in both, 496 failed in both, 5,961 failed in the toolchain and passed in the plugin, 0 the other way |
+
+The 19 pairs: analysed then authorised 8, specimen then received 2, specimen then analysed 2,
+received then analysed 2, registered then analysed 2, and 1 each of specimen then authorised,
+received then authorised and registered then authorised. The same 12 requests and 19 pairs were
+worked out beforehand from the 775453a output: 240 pairs dropped for a skipped panel and 8 for
+being within 10 minutes.
+
+The audit's worst severity over the sample: none 12,316, info 5,873, warn 362, error 1,449.
+Pages of 500 with their twins, natively: 40 pages in 14.1 s, the slowest 0.53 s.
+
+### Forms
+
+Both the plugin and the toolchain put form resources on the same 2,303 requests, 5,520 resources
+in all. They are identical but for `QuestionnaireResponse.authored` on 1,286 requests, where the
+plugin gives a date only. That is the first change of this branch, and the compare allows it.
+
+### Not covered
+
+- A form typed more than 10 minutes before registration. None of the 20,000 has one, so the
+  skip of the five panels is shown by tests, not by this run.
+- Why 8 order rows have an authorisation before their analysis. Each is one run's own two
+  header times.
+- Requests with no v1 twin. The sample holds none.
+- TBCOL and COL as forms. Neither tool sends them as forms.
+- The wasm build of either entrypoint on real rows. The run is native.

@@ -41,9 +41,9 @@ then fixed it as its own change.
 - **Signal:** the registration record holds a date in four bytes (collected 159 to 162, received in lab 666 to 669, registered 126 to 129) and zero in that field's two time bytes (163 to 164, 154 to 155, 132 to 133), and the decoded field is empty. In v1 the same field holds that date at midnight. A date's four bytes are day, month, year low byte, year high byte. A time's two bytes are minute, then hour.
 - **Found by:** twin. 6,004 of the sample failed the v1 check with "collected date only in v1". Then count: the date's bytes sat at offset 159 in all 6,004.
 - **Check:** for each of the three fields: date bytes not all zero AND time bytes both zero AND decoded value empty. To catch a return of the midnight form this branch removed: date bytes not all zero AND time bytes both NUL AND the decoded text holds a `:`.
-- **Fix:** such a date is kept, at 00:00 (5ab0109). It now leaves as a date only, with no time, in the commit "fix: a date with no time of day leaves as a date only".
+- **Fix:** such a date is kept, at 00:00 (5ab0109). It now leaves as a date only, with no time, in e5ce19b.
 - **Count:** collected date 6,667 of the sample, received in lab 3,550, registered 8. Whole source table: 848,351 of 2,326,075 collected dates (36.5%). After the fix 5,961 more of the sample pass the v1 check.
-- **State:** fixed. The open point is closed in the commit "fix: a date with no time of day leaves as a date only". The value was written as midnight, which read as a recorded time and put a received date before a collection time on the same day in 176 order rows of the sample (F1). It is now `MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and in FHIR, with no time and no zone, and an age in hours is not taken off it. A time recorded as exactly 00:00 is the same two zero bytes, so it leaves as a date only too. A year that is not four digits keeps the request's text in the payload and has no FHIR value.
+- **State:** fixed. The open point is closed in e5ce19b. The value was written as midnight, which read as a recorded time and put a received date before a collection time on the same day in 176 order rows of the sample (F1). It is now `MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and in FHIR, with no time and no zone, and an age in hours is not taken off it. A time recorded as exactly 00:00 is the same two zero bytes, so it leaves as a date only too. A year that is not four digits keeps the request's text in the payload and has no FHIR value.
 - **Open:** a time of two spaces, or of a NUL and a space, still drops the whole date, as in the old tool. Check: date bytes not all zero AND time bytes are 20 20, 00 20 or 20 00 AND decoded value empty. It needs a count.
 
 ### A2. A zero stored age gives the collection date as the date of birth
@@ -114,8 +114,8 @@ then fixed it as its own change.
 - **Signal:** bytes 417 and 418 both set while 416 is zero.
 - **Found by:** review, then count.
 - **Check:** byte 418 != 0 AND byte 417 != 0 (418 is then almost surely the high byte of the days).
-- **Fix:** none yet. Only v1's stored age can say which reading is right.
-- **Count:** of 1,605 sampled records with a zero-time collected date and no dated birth row, 1,249 have byte 418 set, and 1,248 of those have 417 set too.
+- **Fix:** none yet. v1's stored age now says which reading is right (see Count): years at 414, days at 417 to 418 little-endian. The date-of-birth decoder still reads 416 and 418.
+- **Count:** of 1,605 sampled records with a zero-time collected date and no dated birth row, 1,249 have byte 418 set, and 1,248 of those have 417 set too. Measured against v1 on 2026-11-16, 20,000 twins, 19,621 with a v1 age: byte 414 equals v1 `AgeInYears` on 19,621 of 19,621; bytes 417 and 418 little-endian equal v1 `AgeInDays` on 19,621 of 19,621; byte 416 is nonzero on 1,209 records, all with a zero years byte and days set, and on all 1,209 it equals the days value mod 256. Where years is above zero, v1 `AgeInDays` is about years times 365 (17,373 records).
 - **State:** open. A date of birth worked out from an age rests on this. Since A1's fix, an age in hours is not taken off a date with no time. So a zero-time collected date with only byte 418 set now gives the collection day itself as the date of birth, and A2's check misses it, because it asks for all three age bytes zero. A9 is still the real fix.
 
 ### A10. Two birth rows, and the old tool takes whichever comes first
@@ -285,7 +285,7 @@ tests that were meant to catch the faults above.
 - **Found by:** review: a made-up result of 4.5 against 999 passed.
 - **Check:** for every allowed path, try a wrong value and expect a failure.
 - **Fix:** each fix has a value rule, gated on the request's own raw rows.
-- **State:** fixed, and tightened three times since. The last review still found eight wrong values the two date rules let through (a finding of the right class with any content, the wrong date in a fallback chain, any age number, a wrong zone); those are closed in f7d3bc3. One more hole was closed in the commit "fix: a date-of-birth finding that appears must equal the one its own dates give": a finding of the two date-of-birth classes that appears is accepted only when it equals the finding the plugin's own rule (`src/audit.rs`) gives for the plugin's request stage and the run's clock, in class, severity, message and every detail, with no extra key. A value rule runs only for a field that differs, so it cannot see a finding or a fix that stops appearing. That hole is D10.
+- **State:** fixed, and tightened three times since. The last review still found eight wrong values the two date rules let through (a finding of the right class with any content, the wrong date in a fallback chain, any age number, a wrong zone); those are closed in f7d3bc3. One more hole was closed in 61aadbe: a finding of the two date-of-birth classes that appears is accepted only when it equals the finding the plugin's own rule (`src/audit.rs`) gives for the plugin's request stage and the run's clock, in class, severity, message and every detail, with no extra key. A value rule runs only for a field that differs, so it cannot see a finding or a fix that stops appearing. That hole is D10.
 
 ### D2. A fixture could not show a case the real data held
 - **Examples:** a number between two texts (B1); a digit code at a fixed context (A4); a date with no time (A1); a damaged date (B2).
@@ -333,6 +333,7 @@ tests that were meant to catch the faults above.
 - **Check:** in the audit and payload stages: the finding worked out again from the plugin's own request and payload stages is not none AND the plugin's finding list holds no item of class `dates_out_of_order`. In the request stage: for `CollectedDateTime` (bytes 159 to 162, time 163 to 164), `ReceivedInLabDateTime` (666 to 669, time 154 to 155) and `RegisteredDateTime` (126 to 129, time 132 to 133), date bytes not all NUL or space AND time bytes both NUL AND the plugin's value is not that date as `MM/DD/YYYY`.
 - **Fix:** both checks run on every request, print `dates_out_of_order missing: N requests` and `zero-time date missing: N requests`, and fail the run when N is above 0.
 - **State:** fixed.
+- **Open:** three limits the re-review of 5286cc0 found. A zero-time date dropped only at the payload or FHIR stage, with the request stage right, still equals the tool and passes. The recompute gives up on a whole request when one order row has no panel code; the plugin cannot write such a row (`src/payload.rs:66-70` drops blank orders), and the payload stage still fails the run. The skipped panels in `compare.py` are one site's list; on another site the rule refuses, it does not pass.
 
 ---
 
@@ -367,24 +368,34 @@ of 20,000 requests.
 - **Wrong:** a later step is dated before an earlier one. Any turnaround time worked out from the pair is negative.
 - **Signal:** request fields `CollectedDateTime` (date bytes 159 to 162, time 163 to 164), `TakenDateTime` (bytes 615 to 618, else the first taken row's date), `ReceivedInLabDateTime` (666 to 669, time 154 to 155), `RegisteredDateTime` (126 to 129, time 132 to 133). Per order row, from the test record's header: the analysis time at bytes 15 to 20 of the row's first run (lowest run index), and the authorisation time at bytes 21 to 26 of its latest run, read only when the reviewer initials at 77 to 79 are set, the row has a result and is not rejected. A header time of 00:00, or a year outside 2000 to 2100, is no value. A date is day, month, year low byte, year high byte. A time is minute, hour.
 - **Check:** steps in order: `specimen` (CollectedDateTime if it reads as a date, else TakenDateTime), `received`, `registered`, then per order row `analysed`, `authorised`. For every two request steps that are set, and for each order row every request step against `analysed` and against `authorised`, then `analysed` against `authorised`. The unit is one minute when both texts hold a `:`, else one day. With the unit of one minute: out of order when floor(earlier / unit) - floor(later / unit) > 10, so a gap of exactly 10 minutes is in order. With the unit of one day: out of order when floor(later / unit) < floor(earlier / unit). Equal is in order. A step that is empty or not a date is skipped. `received` is `ReceivedInLabDateTime` only, never the registered date in its place. An order row whose panel code is ARTID, EIDID, VLID, TBCOL or COL gives no pair, matched exactly; the pairs between the request's own steps do not change.
-- **Count:**
+- **Count:** on the plugin's output at 5286cc0, 20,000 requests with 40,114 order rows: 12 requests carry the warning, with 19 pairs.
 
-| Earlier step | Later step | Both set | Out of order | Of which the same day |
+| Earlier step | Later step | Pairs |
+|---|---|---|
+| analysed | authorised | 8 |
+| specimen | received | 2 |
+| specimen | analysed | 2 |
+| received | analysed | 2 |
+| registered | analysed | 2 |
+| specimen | authorised | 1 |
+| received | authorised | 1 |
+| registered | authorised | 1 |
+
+- **Before the rule existed:** 176 order rows had a received date before a collection time on the same day. Not the source. A received date stored with no time was written as 00:00 (A1's open point), and a collection at 10:00 the same day then looked later. Fixed in e5ce19b. The run now gives 0 such pairs. The 2 specimen then received pairs left are on a taken date where there is no collected date.
+- **As first built (775453a):** 255 requests, 267 pairs, 250 of them registered then analysed. Their gap: up to 1 minute 205, 1 to 5 minutes 40, 5 to 10 minutes 3, over an hour 2. By panel:
+
+| Panel | Dictionary name | In the site's form list | Requests holding it | Pairs |
 |---|---|---|---|---|
-| collected | received | 38,917 | 176 | 176, every one with the received date at midnight |
-| registered | analysed | 33,817 | 250 | 248 |
-| analysed | authorised | 30,904 | 8 | 3 |
-| received | analysed | 33,822 | 4 | 2 |
-| collected | analysed | 32,864 | 2 | 0 |
-| collected | authorised | 30,054 | 1 | 0 |
-| received | authorised | 30,903 | 1 | 0 |
-| registered | authorised | 30,898 | 1 | 0 |
-| collected | registered | 38,911 | 0 | |
-| received | registered | 40,105 | 0 | |
+| TBCOL | TB Collection Info | no | 258 | 164 |
+| COL | Specimen Collection | no | 57 | 36 |
+| VLID | HIV VL Patient Information | yes | 1,115 | 27 |
+| EIDID | HIV EID Client Information | yes | 271 | 10 |
+| ARTID | ART Patient Information | yes | 3 | 3 |
+| real tests | | | | 10 |
 
-- **Cause of the 176:** not the source. A received date stored with no time was written as 00:00 (A1's open point), and a collection at 10:00 the same day then looked later. Fixed in the commit "fix: a date with no time of day leaves as a date only": such a date now leaves as a date only.
-- **Cause of the 250:** not yet looked at.
-- **State:** an audit rule, class `dates_out_of_order`, severity warn, added in the commit "feat: a request whose dates are out of order carries a warning".
+- **Cause of the 250:** 240 sit on panels that hold information typed in, not a laboratory step. The operator said the document travels with the sample from the tracking system, so its time can come before registration. Of the 10 on real tests, 8 are within a minute. The operator decided on 2026-11-16: allow 10 minutes between two timed steps, and give no pair for an order row on those five panels (5286cc0). That removed 240 pairs on a skipped panel and 8 within 10 minutes.
+- **Open:** the 8 analysed then authorised pairs are each on a test code with one test row, so each compares one run's own two header times. 3 are 10 to 60 minutes apart and 5 over an hour. Nobody has looked at why. No form in this sample was typed more than 10 minutes before registration, so the skip changed no count here that the allowance had not. TBCOL and COL still leave as lab results. Whether they should leave as forms like ARTID, EIDID and VLID is not decided, and the old tool does not send them as forms. The skipped panels are per site (`doc_panels` and `info_panels` in `src/site.rs`), so another site needs its own lists.
+- **State:** an audit rule, class `dates_out_of_order`, severity warn, added in 775453a, with the allowance and the skipped panels in 5286cc0.
 
 ### F2. A date in the future, or before the system existed
 - **Check:** any date after the time of the check, or with a year outside a sane range.
