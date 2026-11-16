@@ -538,7 +538,7 @@ fn a_malformed_override_is_an_error_that_names_the_path() {
 #[test]
 fn an_override_with_a_bad_stage_or_no_change_fails() {
     let good = json!({ "fault": "f", "stage": "payload", "path": ".a", "was": 1, "now": 2 });
-    assert_eq!(check_operations("x", &[good.clone()]), Ok(()));
+    assert_eq!(check_operations("x", std::slice::from_ref(&good)), Ok(()));
     let with = |key: &str, value: Value| {
         let mut op = good.clone();
         op[key] = value;
