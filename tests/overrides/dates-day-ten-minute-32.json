@@ -210,5 +210,33 @@
         }
       }
     ]
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "10/01/2017",
+    "now": "05/15/2011"
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": "2017-10-01",
+    "now": "2011-05-15"
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "payload",
+    "path": ".patient.patient_data.age_years_at_received",
+    "was": 1,
+    "now": 8
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "was": "2017-10-01",
+    "now": "2011-05-15"
   }
 ]

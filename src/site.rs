@@ -215,6 +215,13 @@ mod tests {
         assert_eq!(tz().age_days, Some(417));
     }
     #[test]
+    fn the_age_decoder_and_the_site_profile_read_the_same_bytes() {
+        use crate::records::{AGE_DAYS_AT, AGE_YEARS_AT};
+        assert_eq!((AGE_YEARS_AT, AGE_DAYS_AT), (414, 417));
+        assert_eq!(tz().age_years, Some(AGE_YEARS_AT));
+        assert_eq!(tz().age_days, Some(AGE_DAYS_AT));
+    }
+    #[test]
     fn newborn() {
         assert_eq!(tz().newborn, Some((409, 2)));
     }

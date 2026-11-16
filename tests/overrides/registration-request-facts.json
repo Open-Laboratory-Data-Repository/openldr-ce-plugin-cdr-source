@@ -98,5 +98,26 @@
         }
       }
     ]
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "03/04/2019",
+    "now": "05/08/2018"
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": "2019-03-04",
+    "now": "2018-05-08"
+  },
+  {
+    "fault": "age-in-days",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "was": "2019-03-04",
+    "now": "2018-05-08"
   }
 ]
