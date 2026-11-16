@@ -114,3 +114,63 @@ same run took 10.5 s, slowest page 0.41 s, same counts.
 - Whether the toolchain's own answers are right. That is the compare with v1.
 - The copy statements on a real SQL Server 2008 R2. They ran on a newer server at
   compatibility level 100.
+
+## After the fault fixes
+
+Six of the toolchain's faults were fixed in the plugin on 2026-11-16, so the plugin now differs
+from the toolchain on purpose. The fixes and the facts behind them are in the plan
+`2026-11-16-cdr-source-plugin-fault-fixes.md` of the CE repository.
+
+Same source database and toolchain commit as above. Run 5 is a fresh sample of 20,000 requests,
+spread evenly, taken on 2026-11-16 with `TZ=UTC`. The toolchain decoded all 20,000 and failed on
+none, in 550 s.
+
+Three things were measured on it.
+
+**1. The baseline.** The plugin at 7eef3e3, before any fix, against the toolchain: every stage
+identical, the same field counts as run 3, no field different.
+
+**2. Each fix against the commit before it.** The plugin's output at one commit compared with
+its output at the next, so a count belongs to one fix alone.
+
+| Fix | Commit | Requests changed | What moved |
+|---|---|---|---|
+| A parameter at context 9 to 13 or 160 keeps its coded answers | 31a8afc | 1,170 | 3,591 results, all on the 70 parameters at those contexts. In 33 the raw code is a digit: the toolchain saved it as a number, the plugin now gives the description and no number. Audit unchanged |
+| An organism word stem matches the start of a word | d5cccc1 | 0 | The sample's 533 isolates hold none of the 16 organisms |
+| A number keeps its whole exponent | 5c79d48 | 0 | |
+| A birth date from the birth index reaches the patient | 69b372a | 10,403 | `date_of_birth` set where it was null, 10,403. Age at received time added, 10,403. An isolate's age in days set, 154 of 533. FHIR `birthDate` added, 10,371; the other 32 have no ordered test and so no FHIR. Audit unchanged |
+| No finding names the source system | b6a738a | 348 | 384 messages, in the audit and in the payload's copy of it |
+| A patient keeps a middle name | 41bfef7 | 1 | One request has a middle name |
+
+**3. The branch head against the toolchain.** At 253a8fd, `compare.py --allowed` with a value
+rule for each fix: result pass. Requests identical to the toolchain per stage: request 8,760,
+observations 18,830, audit 19,652, payload 8,655, FHIR 8,797. Every other request differs only
+at a listed path, and every differing value passes its fix's rule. The counts the rules give
+equal the counts of the table above. Without the allowed file the compare fails, as it should.
+
+Pages of 500 at the branch head: 40 pages in 10.8 s, slowest 0.43 s, 1,438 held, 278 errors,
+the same as before the fixes.
+
+### Counted on the source database itself
+
+- 70 of 1,547 parameters sit at a context the toolchain read as blank: 2, 55, 1 and 6 at
+  contexts 9 to 12, and 6 at 160. None at 13 or 32.
+- 1,209,528 birth rows on 1,209,145 requests, which is 52% of all requests. None carries a time
+  of day. That matters because the fix carries the date without its time, so the audit's
+  one-day test now runs from midnight. A birth row with a time could lose the finding
+  `dob_after_specimen_date`. Here no request can.
+- 0 test rows have a run number above 200, and 1 of 3,778,852 test records ends in a whitespace
+  byte. Those are the triggers of two faults that were left unfixed for want of a case.
+
+### What holds requests back
+
+From the toolchain's audit of run 5: 1,438 of 20,000 are held. 1,055 have no observation at
+all. 329 are held by a missing specimen alone, and in 14 of those the specimen code is present
+but not in the dictionary. 23 have both. 31 have a specimen that does not fit the panel.
+
+### Not covered
+
+- The organism and exponent fixes changed no request of this sample. Their proof is the unit
+  tests and, for the organisms, the 16 descriptions of the toolchain's own list.
+- The toolchain was not run on changed inputs. Where a fix's effect is described on an input no
+  fixture holds, it comes from the plugin before and after the fix.

@@ -6,7 +6,7 @@
 
 use crate::audit::AuditReport;
 use crate::codebook::Codebook;
-use crate::dates::{civil_of, date_parse, dob_text, js_date, long_date, short_datetime, Civil, DAY_MS};
+use crate::dates::{civil_of, date_parse, js_date, long_date, short_datetime, Civil, DAY_MS};
 use crate::observations::{flatten, js_string, Obs, ObsValue};
 use crate::options::DecodeOptions;
 use crate::request::{Request, TestRun};
@@ -696,12 +696,12 @@ pub fn patient(req: &Request, ctx: &PayloadCtx, first_request: Option<&Value>) -
         .or_else(|| from_first("taken_datetime"))
         .or_else(|| disa_to_iso(req.received_in_lab.as_deref()))
         .or_else(|| disa_to_iso(req.registered.as_deref()));
-    let dob_age = req.dob_age.as_deref().map(dob_text);
-    let dob = dob_to_iso(dob_age.as_deref());
+    let dob_age = req.dob_age.as_deref();
+    let dob = dob_to_iso(dob_age);
 
     let mut data = Map::new();
     if dob.is_none() {
-        if let Some(raw) = nz(dob_age.as_deref()) {
+        if let Some(raw) = nz(dob_age) {
             data.insert("dob_or_age_raw".into(), Value::from(raw));
         }
     }
@@ -718,8 +718,7 @@ pub fn patient(req: &Request, ctx: &PayloadCtx, first_request: Option<&Value>) -
     let fields: Vec<(&str, Value)> = vec![
         ("patient_guid", Value::from(format!("{}{}", ctx.opts.prefix, js_trim(&req.lab_number)))),
         ("firstname", text_or_null(nz(req.first_name.as_deref()))),
-        // The toolchain's `SpecimenRecpt` always sets `MiddleName` to null.
-        ("middlename", Value::Null),
+        ("middlename", text_or_null(nz(req.middle_name.as_deref()))),
         ("surname", text_or_null(nz(req.last_name.as_deref()))),
         ("sex", text_or_null(nz(req.sex.as_deref()))),
         ("folder_no", text_or_null(nz(req.folder_no.as_deref()))),
@@ -875,7 +874,7 @@ mod tests {
             let c = ctx(&d, Some(&d.report));
             let requests = lab_requests(&d.req, &c, &kept(&d.req));
             let p = patient(&d.req, &c, requests.first());
-            let expected = &f["expected"]["payload"];
+            let expected = &crate::fixture_overrides::expected(&name, "payload", &f);
             if let Some(e) = diff(&format!("{name}.lab_requests"), &expected["lab_requests"], &Value::Array(requests)) {
                 failures.push(e);
             }
@@ -1142,7 +1141,6 @@ mod tests {
         // No calendar check, as the toolchain does none.
         assert_eq!(dob_to_iso(Some("13/45/2019")), Some("2019-13-45".into()));
         assert_eq!(dob_to_iso(Some("03/04/2019 10:00")), None);
-        assert_eq!(dob_to_iso(Some("Mon Jun 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)")), None);
         assert_eq!(dob_to_iso(None), None);
     }
 
@@ -1305,15 +1303,32 @@ mod tests {
     }
 
     #[test]
-    fn a_birth_row_date_reaches_the_patient_as_javascript_writes_a_date() {
-        let mut d = fixture("plain-numeric");
-        d.req.dob_age = Some("2020-06-01T00:00:00.000Z".into());
-        let c = ctx(&d, None);
-        let p = patient(&d.req, &c, None);
-        assert_eq!(p["date_of_birth"], Value::Null);
-        assert_eq!(
-            p["patient_data"],
-            json!({ "dob_or_age_raw": "Mon Jun 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)" })
-        );
+    fn a_middle_name_reaches_the_patient_and_none_is_null() {
+        let d = fixture("plain-numeric");
+        let c = ctx(&d, Some(&d.report));
+        for (middle, want) in [(Some("MARY"), json!("MARY")), (None, Value::Null), (Some("  "), Value::Null)] {
+            let mut req = d.req.clone();
+            req.middle_name = middle.map(str::to_string);
+            assert_eq!(patient(&req, &c, None)["middlename"], want, "{middle:?}");
+        }
+    }
+
+    #[test]
+    fn a_birth_row_date_reaches_the_patient_as_a_registration_date_does() {
+        // The fixture's first birth row is 1990-05-06T00:00:00.000, decoded through the rows.
+        let d = fixture("birth-row");
+        let c = ctx(&d, Some(&d.report));
+        let requests = lab_requests(&d.req, &c, &kept(&d.req));
+        let p = patient(&d.req, &c, requests.first());
+        assert_eq!(p["date_of_birth"], json!("1990-05-06"));
+        assert!(p["patient_data"].get("dob_or_age_raw").is_none(), "{}", p["patient_data"]);
+        // Received 2019-03-05, born 1990-05-06: 2019 - 1990 = 29, less 1 as May is not reached.
+        assert_eq!(p["patient_data"]["age_years_at_received"], json!(28));
+
+        let mut registered = fixture("birth-row");
+        registered.req.dob_age = Some("05/06/1990".into());
+        let c = ctx(&registered, Some(&registered.report));
+        let requests = lab_requests(&registered.req, &c, &kept(&registered.req));
+        assert_eq!(patient(&registered.req, &c, requests.first()), p);
     }
 }

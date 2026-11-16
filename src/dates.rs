@@ -166,7 +166,7 @@ fn run_digits(b: &[u8], at: &mut usize, max: usize) -> Option<i128> {
 ///   `t` or (after a full date) a space, `HH:MM[:SS[.fraction]]`, and `Z`, `z` or `+HH:MM`.
 /// - `M/D/Y[ H:MM[:SS]]`, V8's fallback parser on the decoder's own text. The year has 1 to 6
 ///   digits: 0 to 49 is 2000 plus it and 50 to 99 is 1900 plus it. A minus sign is none.
-/// - The `Date.prototype.toString` text of a UTC date, which `date_string` writes.
+/// - The `Date.prototype.toString` text of a UTC date.
 ///
 /// Anything else is none, though V8's fallback parser reads more.
 pub fn date_parse(t: &str) -> Option<i64> {
@@ -301,7 +301,7 @@ const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DATE_STRING_ZONE: &str = " GMT+0000 (Coordinated Universal Time)";
 
-/// The text `date_string` writes, read back: `Www Mmm DD YYYY HH:MM:SS GMT+0000 (...)`.
+/// The `Date.prototype.toString` text of a UTC date, read: `Www Mmm DD YYYY HH:MM:SS GMT+0000 (...)`.
 fn date_string_parse(t: &str) -> Option<i64> {
     let body = t.strip_suffix(DATE_STRING_ZONE)?;
     let mut parts = body.split(' ');
@@ -341,34 +341,6 @@ pub fn civil_of(ms: i64) -> Civil {
         hour: clamp(secs / 3600),
         minute: clamp((secs / 60) % 60),
         second: clamp(secs % 60),
-    }
-}
-
-/// `String(date)` for a UTC date: `Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)`.
-pub fn date_string(ms: i64) -> String {
-    let c = civil_of(ms);
-    let weekday = WEEKDAYS[((ms as i128).div_euclid(DAY_MS as i128) + 4).rem_euclid(7) as usize];
-    let year = if c.year < 0 { format!("-{:04}", -c.year) } else { format!("{:04}", c.year) };
-    format!(
-        "{weekday} {} {:02} {year} {:02}:{:02}:{:02}{DATE_STRING_ZONE}",
-        MONTHS[c.month0.clamp(0, 11) as usize],
-        c.day,
-        c.hour,
-        c.minute,
-        c.second
-    )
-}
-
-/// The text the toolchain reads for `DobAge`. A birth row's date is a JavaScript `Date` there,
-/// which the decoded request writes as `YYYY-MM-DDTHH:MM:SS.sssZ`. The audit's `nullIfEmpty` and
-/// the payload's `nz` both turn it into `String(date)`, which drops the milliseconds. A
-/// registration value is text and stays as it is.
-pub fn dob_text(raw: &str) -> String {
-    let b = raw.as_bytes();
-    let date_shaped = b.len() == 24 && b[23] == b'Z' && b[10] == b'T' && b[19] == b'.';
-    match date_shaped.then(|| date_parse(raw)).flatten() {
-        Some(ms) => date_string(ms),
-        None => raw.to_string(),
     }
 }
 
@@ -494,9 +466,6 @@ mod tests {
     }
     #[test] fn the_date_string_reads_back() {
         assert_eq!(date_parse("Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)"), Some(1_801_440_000_000));
-        assert_eq!(date_string(1_801_440_000_000), "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)");
-        assert_eq!(dob_text("2027-02-01T00:00:00.000Z"), "Mon Feb 01 2027 00:00:00 GMT+0000 (Coordinated Universal Time)");
-        assert_eq!(dob_text("06/15/219"), "06/15/219");
     }
     #[test] fn date_parse_never_panics() {
         for t in ["", "/", "1/", "1/1/", "\u{10FFFF}/1/1", "2019-", "2019-03-04T", "2019-03-04T07:00:00.", "+", "-000000", "01/01/2019 é", "9999999999/1/1"] {

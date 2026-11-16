@@ -1,0 +1,64 @@
+[
+  {
+    "fault": "context-9-to-13",
+    "stage": "request",
+    "path": ".TestResults[0].ORDER.ORDERS[0].Value",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "observations",
+    "path": ".all[0].value",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "observations",
+    "path": ".all[0].valueStr",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "observations",
+    "path": ".kept[0].value",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "observations",
+    "path": ".kept[0].valueStr",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "payload",
+    "path": ".lab_results[0].result_value",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "payload",
+    "path": ".lab_results[0].raw_result.raw_value",
+    "now": "POS"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "fhir",
+    "path": ".resources[6].valueCodeableConcept.coding[0].display",
+    "was": "POS",
+    "now": "Made up ten positive"
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "fhir",
+    "path": ".resources[6].valueCodeableConcept.text",
+    "was": "POS",
+    "now": "Made up ten positive"
+  }
+]

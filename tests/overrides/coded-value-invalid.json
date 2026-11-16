@@ -1,0 +1,16 @@
+[
+  {
+    "fault": "neutral-messages",
+    "stage": "audit",
+    "path": ".anomalies[1].message",
+    "was": "Observation \"FXINV\" decoded as \"Invalid\" outside an AST context — likely a COMMDICT description typo.",
+    "now": "Observation \"FXINV\" decoded as \"Invalid\" outside a susceptibility test. The coded-value dictionary likely holds a typing error."
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[1].message",
+    "was": "Observation \"FXINV\" decoded as \"Invalid\" outside an AST context — likely a COMMDICT description typo.",
+    "now": "Observation \"FXINV\" decoded as \"Invalid\" outside a susceptibility test. The coded-value dictionary likely holds a typing error."
+  }
+]

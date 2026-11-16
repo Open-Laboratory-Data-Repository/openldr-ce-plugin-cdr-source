@@ -91,8 +91,8 @@ pub struct Facility {
     pub street: String,
 }
 
-/// Every value of the toolchain's `SpecimenRecpt`. `MiddleName` and `Amount` are not held: the
-/// toolchain always sets both to null.
+/// Every value of the toolchain's `SpecimenRecpt`. `Amount` is not held: the toolchain always
+/// sets it to null.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub lab_number: String,
@@ -104,6 +104,7 @@ pub struct Request {
     pub ward_clinic: Option<String>,
     pub folder_no: Option<String>,
     pub last_name: Option<String>,
+    pub middle_name: Option<String>,
     pub first_name: Option<String>,
     pub sex: Option<String>,
     pub phone: Option<String>,
@@ -190,6 +191,23 @@ fn non_empty_opt(s: Option<String>) -> Option<String> {
 /// A `Date` the toolchain prints with `JSON.stringify`: the zone-less text plus `Z`.
 fn as_utc(s: &str) -> String {
     format!("{s}Z")
+}
+
+/// A birth row's `DOBDATE`, `YYYY-MM-DDTHH:MM:SS.mmm`, as `MM/DD/YYYY`: the form a
+/// registration's own date of birth has. The date is read from the text, so no zone can move
+/// the day. Text that does not start with such a date, month 1 to 12 and day 1 to 31, gives None.
+/// Dropping the time means the audit's one-day test runs from midnight of the birth date.
+fn birth_date(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let digits = |from: usize, to: usize| -> Option<u32> {
+        let part = b.get(from..to)?;
+        part.iter().all(u8::is_ascii_digit).then(|| part.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')))
+    };
+    let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    if b[4] != b'-' || b[7] != b'-' || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(format!("{month:02}/{day:02}/{year:04}"))
 }
 
 /// `Core.DateOnlyIso`: `YYYY-MM-DD` with the year not padded. Text that is not a date gives None.
@@ -374,19 +392,20 @@ fn result_item(slot: &Slot, run: &TestRun, texts: &[TextRow], dict: &Dictionarie
 
 // ---- the join ----
 
-/// The surname and first name from the newest audit row with code WS203 and data.
-fn audit_name(mut rows: Vec<(Option<String>, AuditRow)>) -> (Option<String>, Option<String>) {
+/// The surname, middle name and first name from the newest audit row with code WS203 and data.
+/// A part the row does not hold is `None`.
+fn audit_name(mut rows: Vec<(Option<String>, AuditRow)>) -> (Option<String>, Option<String>, Option<String>) {
     // Newest DATESTAMP first. A null sorts last, as SQL Server sorts it in DESC. The sort is
     // stable, so ties keep the order the copy delivered.
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, a) in rows {
         if a.code == "WS203" && !is_empty(&a.data) {
             let names: Vec<&str> = a.data.split(',').collect();
-            let first = names.get(2).map(|s| s.to_string());
-            return (Some(names[0].to_string()), first);
+            let part = |i: usize| names.get(i).map(|s| s.to_string());
+            return (part(0), part(1), part(2));
         }
     }
-    (None, None)
+    (None, None, None)
 }
 
 fn facility(reg: &Registration, dict: &Dictionaries) -> Facility {
@@ -443,15 +462,16 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         .copied()
         .map(|r| (datetime(r, "DATESTAMP"), audit(&bytes(r, "AUDTDATA_STATUS"))))
         .collect();
-    let (audit_last, audit_first) = audit_name(audit_rows);
+    let (audit_last, audit_middle, audit_first) = audit_name(audit_rows);
     let last_name = non_empty_opt(audit_last).or_else(|| non_empty(reg.surname.clone()));
+    let middle_name = non_empty_opt(audit_middle).or_else(|| non_empty(reg.middle_name.clone()));
     let first_name = non_empty_opt(audit_first).or_else(|| non_empty(reg.first_name.clone()));
 
     let dob_age = rows
         .of("births", key)
         .first()
         .and_then(|r| datetime(r, "DOBDATE"))
-        .map(|s| as_utc(&s))
+        .and_then(|s| birth_date(&s))
         .or_else(|| non_empty(reg.dob_age.clone()));
 
     let taken = non_empty_opt(reg.taken.clone())
@@ -490,6 +510,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         ward_clinic,
         folder_no: non_empty(reg.folder_number.clone()),
         last_name,
+        middle_name,
         first_name,
         sex: non_empty(reg.sex.clone()),
         phone: t.phone,
@@ -603,7 +624,7 @@ impl Request {
             ("WardClinic", s(&self.ward_clinic)),
             ("FolderNo", s(&self.folder_no)),
             ("LastName", s(&self.last_name)),
-            ("MiddleName", Value::Null),
+            ("MiddleName", s(&self.middle_name)),
             ("FirstName", s(&self.first_name)),
             ("Sex", s(&self.sex)),
             ("Phone", s(&self.phone)),
@@ -653,6 +674,116 @@ impl Request {
 mod tests {
     use super::*;
 
+    /// The `birth-row` fixture's request, decoded with its birth rows replaced by `births`.
+    fn decoded_with_births(births: Value) -> Request {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/birth-row.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        rows["births"] = births;
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap()
+    }
+
+    fn birth(dob: Value) -> Value {
+        json!([{ "__key": "ZZFIX00012", "DOBDATE": dob, "LABNO": "ZZFIX00012" }])
+    }
+
+    /// The `audit-corrected-name` fixture's request, decoded with the registration name set to
+    /// `name` and its audit rows replaced by one name-correction row per entry of `audit`, oldest
+    /// first. The result is (last, middle, first) as the request holds them.
+    fn decoded_name(name: &str, audit: &[&str]) -> (Option<String>, Value, Option<String>) {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/audit-corrected-name.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        let mut record = bytes(rows["registration"][0].as_object().unwrap(), "REGDAT4_STATUS");
+        record[348..392].fill(0);
+        record[348..348 + name.len()].copy_from_slice(name.as_bytes());
+        rows["registration"][0]["REGDAT4_STATUS"] = json!(b64(&record));
+        let template = rows["audit"][2].clone();
+        let list: Vec<Value> = audit
+            .iter()
+            .enumerate()
+            .map(|(i, data)| {
+                let mut r = template.clone();
+                let mut b = bytes(r.as_object().unwrap(), "AUDTDATA_STATUS");
+                b[36..66].fill(0);
+                b[36..36 + data.len()].copy_from_slice(data.as_bytes());
+                r["AUDTDATA_STATUS"] = json!(b64(&b));
+                r["DATESTAMP"] = json!(format!("2019-03-{:02}T08:00:00.000", i + 1));
+                r
+            })
+            .collect();
+        rows["audit"] = Value::Array(list);
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap();
+        let j = req.to_toolchain_json();
+        assert_eq!(j["MiddleName"], json!(req.middle_name));
+        (req.last_name, j["MiddleName"].clone(), req.first_name)
+    }
+
+    #[test]
+    fn the_middle_name_follows_the_same_rule_as_first_and_last() {
+        let some = |s: &str| Some(s.to_string());
+        // No audit row: all three come from the registration.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &[]), (some("SMITH"), json!("MARY"), some("JANE")));
+        // An audit row with all three parts replaces all three.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["SMITH,ANN,JANE"]), (some("SMITH"), json!("ANN"), some("JANE")));
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["JONES,ANN,KATE"]), (some("JONES"), json!("ANN"), some("KATE")));
+        // An audit row with no middle part leaves the middle name to the registration.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["SMITH,,JANE"]), (some("SMITH"), json!("MARY"), some("JANE")));
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["JONES,,KATE"]), (some("JONES"), json!("MARY"), some("KATE")));
+        // A middle part of spaces is no middle name, on either side.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["SMITH,  ,JANE"]), (some("SMITH"), json!("MARY"), some("JANE")));
+        assert_eq!(decoded_name("SMITH,  ,JANE", &[]), (some("SMITH"), Value::Null, some("JANE")));
+        assert_eq!(decoded_name("SMITH,,JANE", &["SMITH,  ,JANE"]), (some("SMITH"), Value::Null, some("JANE")));
+        // The newest row wins.
+        assert_eq!(decoded_name("SMITH,MARY,JANE", &["A,B,C", "D,E,F"]), (some("D"), json!("E"), some("F")));
+        // Short and long names.
+        assert_eq!(decoded_name("A", &[]), (some("A"), Value::Null, None));
+        assert_eq!(decoded_name("A,B", &[]), (some("A"), json!("B"), None));
+        assert_eq!(decoded_name("A,,C", &[]), (some("A"), Value::Null, some("C")));
+        assert_eq!(decoded_name("A,B,C,D", &[]), (some("A"), json!("B"), some("C")));
+        assert_eq!(decoded_name("X", &["A,B"]), (some("A"), json!("B"), None));
+        assert_eq!(decoded_name("X", &["A,B,C,D"]), (some("A"), json!("B"), some("C")));
+    }
+
+    #[test]
+    fn a_birth_row_date_reads_as_month_day_year() {
+        let decoded = decoded_with_births(birth(json!("1990-05-06T00:00:00.000")));
+        assert_eq!(decoded.dob_age.as_deref(), Some("05/06/1990"));
+        assert_eq!(decoded.to_toolchain_json()["DobAge"], json!("05/06/1990"));
+        // The first row is taken, as before.
+        let two = json!([
+            { "__key": "ZZFIX00012", "DOBDATE": "1991-01-01T00:00:00.000" },
+            { "__key": "ZZFIX00012", "DOBDATE": "1990-05-06T00:00:00.000" },
+        ]);
+        assert_eq!(decoded_with_births(two).dob_age.as_deref(), Some("01/01/1991"));
+    }
+
+    #[test]
+    fn a_birth_row_time_part_is_dropped_and_a_short_year_is_padded() {
+        let late = decoded_with_births(birth(json!("1990-05-06T13:45:00.000")));
+        assert_eq!(late.dob_age.as_deref(), Some("05/06/1990"));
+        // The last second of a day stays on that day: no zone moves it.
+        let last = decoded_with_births(birth(json!("1990-12-31T23:59:59.999")));
+        assert_eq!(last.dob_age.as_deref(), Some("12/31/1990"));
+        let short = decoded_with_births(birth(json!("0219-05-06T00:00:00.000")));
+        assert_eq!(short.dob_age.as_deref(), Some("05/06/0219"));
+    }
+
+    #[test]
+    fn a_birth_row_that_cannot_be_read_falls_back_to_the_registration() {
+        let own = decoded_with_births(json!([])).dob_age;
+        assert!(own.is_some(), "the fixture's registration has its own date of birth");
+        for bad in [json!(null), json!("x"), json!(""), json!(19900506), json!("1990-13-06T00:00:00.000"),
+                    json!("1990-05-32T00:00:00.000"), json!("1990-00-06"), json!("90-05-06"), json!("1990/05/06")] {
+            assert_eq!(decoded_with_births(birth(bad.clone())).dob_age, own, "{bad}");
+        }
+        // A row with no DOBDATE at all falls back too, as it always did.
+        let no_column = json!([{ "__key": "ZZFIX00012", "LABNO": "ZZFIX00012" }]);
+        assert_eq!(decoded_with_births(no_column).dob_age, own);
+    }
+
     #[test]
     fn date_only_does_not_pad_the_year_and_refuses_what_is_not_a_date() {
         assert_eq!(date_only("2019-03-04T00:00:00.000").as_deref(), Some("2019-03-04"));
@@ -689,10 +820,87 @@ mod tests {
             (Some("2019-01-02T00:00:00.000".into()), row("WS203", "")),
             (Some("2019-01-03T00:00:00.000".into()), row("WS100", "OTHER,,C")),
         ];
-        assert_eq!(audit_name(rows), (Some("FIRST".into()), Some("A".into())));
+        assert_eq!(audit_name(rows), (Some("FIRST".into()), Some("".into()), Some("A".into())));
         let only_null = vec![(None, row("WS203", "NULLDATE"))];
-        assert_eq!(audit_name(only_null), (Some("NULLDATE".into()), None));
-        assert_eq!(audit_name(Vec::new()), (None, None));
+        assert_eq!(audit_name(only_null), (Some("NULLDATE".into()), None, None));
+        assert_eq!(audit_name(Vec::new()), (None, None, None));
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+            out.push(A[(n >> 18) as usize & 63] as char);
+            out.push(A[(n >> 12) as usize & 63] as char);
+            out.push(if chunk.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if chunk.len() > 2 { A[n as usize & 63] as char } else { '=' });
+        }
+        out
+    }
+
+    /// One coded result `raw` in a slot of parameter `FXCTX` at `context`, where the only
+    /// comment rows are at context 10, codes `POS` and `1`.
+    fn coded_item(context: u8, raw: &str) -> ResultItem {
+        let mut record = vec![0u8; 300];
+        record[4..9].copy_from_slice(b"FXCTX");
+        record[121] = context;
+        let dict = Dictionaries::from_rows(&json!({
+            "parameters": [{ "__key": "FXCTX", "CODE": "FXCTX", "PARMDICT_STATUS": b64(&record) }],
+            "comments": [
+                { "CONTEXT": 10, "CODE": "POS", "DESCRIPTION": "Made up ten positive" },
+                { "CONTEXT": 10, "CODE": "1", "DESCRIPTION": "Made up reactive" },
+            ],
+        }))
+        .unwrap();
+        let slot = Slot {
+            code: "FXCTX".into(),
+            lookup_code: "FXCTX".into(),
+            type_byte: 3,
+            entered: true,
+            raw: raw.into(),
+            frame: 0.0,
+        };
+        let run = TestRun {
+            datestamp: None,
+            lab_no: String::new(),
+            test_code: "FXP01".into(),
+            test_index: 1.0,
+            header: Vec::new(),
+            items: Vec::new(),
+        };
+        result_item(&slot, &run, &[], &dict)
+    }
+
+    #[test]
+    fn a_coded_result_at_context_10_takes_its_comment_text() {
+        let item = coded_item(10, "POS");
+        assert_eq!(item.value, ItemValue::Text("Made up ten positive".into()));
+        assert_eq!(item.raw_value, "POS");
+    }
+
+    #[test]
+    fn a_coded_answer_whose_code_is_a_digit_takes_its_description_at_context_10() {
+        // The slot's code is the digit 1 padded to five characters. The result is the description.
+        let item = coded_item(10, "1    ");
+        assert_eq!(item.value, ItemValue::Text("Made up reactive".into()));
+        assert_eq!(item.raw_value, "1    ");
+        // With no context the answer stays the code as text. The payload is what reads it as a number.
+        let item = coded_item(0, "1    ");
+        assert_eq!(item.value, ItemValue::Text("1".into()));
+        assert_eq!(item.raw_value, "1    ");
+    }
+
+    #[test]
+    fn a_coded_result_with_no_comment_row_keeps_its_raw_code() {
+        // Context 10 has a row for POS only, so NEG finds none. Context 50 has no rows at all.
+        for context in [10u8, 50] {
+            let item = coded_item(context, "NEG");
+            assert_eq!(item.value, ItemValue::Text("NEG".into()), "context {context}");
+            assert_eq!(item.raw_value, "NEG");
+        }
+        // The same code at a context that has no row for it is not described.
+        assert_eq!(coded_item(50, "POS").value, ItemValue::Text("POS".into()));
     }
 
     #[test]

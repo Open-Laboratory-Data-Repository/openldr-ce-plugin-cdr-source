@@ -1,0 +1,62 @@
+[
+  {
+    "fault": "birth-index-date",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "1990-05-05T00:00:00.000Z",
+    "now": "05/05/1990"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "path": ".anomalies[3].message",
+    "was": "Patient DOB \"Sat May 05 1990 00:00:00 GMT+0000 (Coordinated Universal Time)\" is after the earliest specimen-event date.",
+    "now": "Patient DOB \"05/05/1990\" is after the earliest specimen-event date."
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "path": ".anomalies[3].details.dob_raw",
+    "was": "Sat May 05 1990 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "now": "05/05/1990"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[3].message",
+    "was": "Patient DOB \"Sat May 05 1990 00:00:00 GMT+0000 (Coordinated Universal Time)\" is after the earliest specimen-event date.",
+    "now": "Patient DOB \"05/05/1990\" is after the earliest specimen-event date."
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[3].details.dob_raw",
+    "was": "Sat May 05 1990 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "now": "05/05/1990"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": null,
+    "now": "1990-05-05"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.dob_or_age_raw",
+    "was": "Sat May 05 1990 00:00:00 GMT+0000 (Coordinated Universal Time)"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.age_years_at_received",
+    "now": 28
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "now": "1990-05-05"
+  }
+]

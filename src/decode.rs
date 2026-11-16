@@ -408,20 +408,22 @@ mod tests {
         let (mut held, mut clean, mut errors) = (0, 0, 0);
         for ((name, f), group) in all.iter().zip(g) {
             assert_eq!(group["key"], f["input"]["key"], "{name}");
-            let is_held = f["expected"]["audit"]["max_severity"] == "error";
+            let audit = crate::fixture_overrides::expected(name, "audit", f);
+            let fhir = crate::fixture_overrides::expected(name, "fhir", f);
+            let is_held = audit["max_severity"] == "error";
             assert_eq!(group["held"], json!(is_held), "{name}");
-            assert_eq!(group["findings"], f["expected"]["audit"]["anomalies"], "{name}");
+            assert_eq!(group["findings"], audit["anomalies"], "{name}");
             let obj = group.as_object().unwrap();
             if is_held {
                 held += 1;
                 assert!(!obj.contains_key("resources") && !obj.contains_key("error"), "{name}");
-            } else if f["expected"]["fhir"]["error"] == json!(true) {
+            } else if fhir["error"] == json!(true) {
                 errors += 1;
                 assert!(obj.contains_key("error") && !obj.contains_key("resources"), "{name}");
             } else {
                 clean += 1;
-                assert!(f["expected"]["fhir"]["resources"].is_array(), "{name}");
-                assert_eq!(group["resources"], f["expected"]["fhir"]["resources"], "{name}");
+                assert!(fhir["resources"].is_array(), "{name}");
+                assert_eq!(group["resources"], fhir["resources"], "{name}");
                 assert!(!obj.contains_key("error"), "{name}");
             }
         }

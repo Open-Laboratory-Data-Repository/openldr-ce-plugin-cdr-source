@@ -1,7 +1,7 @@
 //! The dictionaries, held in memory. Built from the rows CE copies.
 
 use crate::sqlcmp::sql_key;
-use crate::text::{base64_decode, fix_bytes, fix_text, is_empty, js_trim, latin1, substring, Chars};
+use crate::text::{base64_decode, fix_bytes, fix_text, is_empty, js_trim, latin1, Chars};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -72,11 +72,11 @@ pub(crate) fn bytes_column(row: &Map<String, Value>, name: &str) -> Vec<u8> {
 pub(crate) fn parameter_from_bytes(bytes: &[u8]) -> Parameter {
     let raw = latin1(bytes);
     let data = fix_bytes(&raw);
-    // A known fault, kept on purpose: the toolchain reads context through a JavaScript trim, so
-    // a context byte of 9 to 13 or 32 reads as blank.
-    let at = substring(&data, 121, 122);
-    let context = match at.first() {
-        Some(&c) if !is_empty(&c.to_string()) => c as i64,
+    // Differs on purpose from the toolchain, which reads a context byte of 9 to 13 or 160 (0xA0) as
+    // blank, because a JavaScript trim strips those bytes.
+    // Here only 0 and 32 mean no context: a NUL and a space look the same once NUL becomes a space.
+    let context = match bytes.get(121) {
+        Some(&c) if c != 0 && c != 32 => c as i64,
         _ => -1,
     };
     Parameter {
@@ -266,19 +266,22 @@ mod tests {
     }
 
     #[test]
-    fn context_nine_to_twelve_reads_as_blank_like_the_toolchain() {
-        let ctx = |byte: u8| {
-            let d = dict(json!({ "parameters": [parm_row("HIVVQ", &parm_bytes(byte))] }));
-            d.parameter("HIVVQ").unwrap().context
-        };
-        assert_eq!(ctx(50), 50);
-        assert_eq!(ctx(65), 65);
-        for blank in [9u8, 10, 11, 12, 13, 32, 0] {
-            assert_eq!(ctx(blank), -1, "byte {blank}");
+    fn a_context_byte_from_9_to_13_is_a_context() {
+        for c in [9u8, 10, 11, 12, 13, 50, 97, 160] {
+            let mut b = vec![0u8; 2017];
+            b[121] = c;
+            assert_eq!(parameter_from_bytes(&b).context, c as i64, "byte {c}");
         }
-        assert_eq!(ctx(8), 8);
-        assert_eq!(ctx(14), 14);
-        assert_eq!(ctx(0xA0), -1); // a no-break space is whitespace to JavaScript
+    }
+
+    #[test]
+    fn a_context_byte_of_0_or_32_or_a_short_record_is_no_context() {
+        for c in [0u8, 32] {
+            let mut b = vec![0u8; 2017];
+            b[121] = c;
+            assert_eq!(parameter_from_bytes(&b).context, -1, "byte {c}");
+        }
+        assert_eq!(parameter_from_bytes(&[0u8; 100]).context, -1);
     }
 
     #[test]

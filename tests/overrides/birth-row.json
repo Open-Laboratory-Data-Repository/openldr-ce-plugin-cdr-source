@@ -1,0 +1,34 @@
+[
+  {
+    "fault": "birth-index-date",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "1990-05-06T00:00:00.000Z",
+    "now": "05/06/1990"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": null,
+    "now": "1990-05-06"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.dob_or_age_raw",
+    "was": "Sun May 06 1990 00:00:00 GMT+0000 (Coordinated Universal Time)"
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.age_years_at_received",
+    "now": 28
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "now": "1990-05-06"
+  }
+]

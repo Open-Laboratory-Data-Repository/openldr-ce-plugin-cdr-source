@@ -1144,6 +1144,77 @@ mod tests {
         f["input"].clone()
     }
 
+    /// The `coded-context-ten` input with its one slot changed to the digit `1` padded to five
+    /// characters, a comment row at context 10 for code `1`, and the parameter's context byte
+    /// set to `context`. Returns the observations, the payload's results and the FHIR observations.
+    fn digit_code_pipeline(context: u8) -> (Vec<Obs>, Vec<Value>, Vec<Value>) {
+        fn b64(bytes: &[u8]) -> String {
+            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+                out.push(A[(n >> 18) as usize & 63] as char);
+                out.push(A[(n >> 12) as usize & 63] as char);
+                out.push(if chunk.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+                out.push(if chunk.len() > 2 { A[n as usize & 63] as char } else { '=' });
+            }
+            out
+        }
+        let mut input = fixture_input("coded-context-ten");
+        let mut blob = crate::text::base64_decode(input["rows"]["tests"][0]["TESTDATA_STATUS"].as_str().unwrap());
+        assert_eq!(&blob[80..87], b"FXC10\x03\x01");
+        blob[87..92].copy_from_slice(b"1    ");
+        input["rows"]["tests"][0]["TESTDATA_STATUS"] = json!(b64(&blob));
+        for p in input["dictionaries"]["parameters"].as_array_mut().unwrap() {
+            if p["CODE"] == "FXC10" {
+                let mut bytes = crate::text::base64_decode(p["PARMDICT_STATUS"].as_str().unwrap());
+                bytes[121] = context;
+                p["PARMDICT_STATUS"] = json!(b64(&bytes));
+            }
+        }
+        let comments = input["dictionaries"]["comments"].as_array_mut().unwrap();
+        for c in comments.iter_mut().filter(|c| c["CONTEXT"] == 10) {
+            c["CODE"] = json!("1");
+            c["DESCRIPTION"] = json!("Made up reactive");
+        }
+        let opts = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+        let req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let pctx = PayloadCtx { opts: &opts, cb: &cb, audit: None, now_iso: input["now"].as_str().unwrap() };
+        let obs = crate::observations::flatten(&req, false);
+        let payload = to_payload(&req, &pctx);
+        let results = payload["lab_results"].as_array().unwrap().clone();
+        let fhir: Vec<Value> = resources(&req, &payload, &pctx).unwrap().into_iter().filter(|r| r["resourceType"] == "Observation").collect();
+        (obs, results, fhir)
+    }
+
+    #[test]
+    fn a_coded_answer_whose_code_is_a_digit_is_coded_with_a_context_and_a_number_without() {
+        use crate::observations::ObsValue;
+        // Context 10: the description replaces the code, so the answer stays coded.
+        let (obs, results, fhir) = digit_code_pipeline(10);
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].value, ObsValue::Text("Made up reactive".into()));
+        assert_eq!(obs[0].value_str, "Made up reactive");
+        assert_eq!(obs[0].raw_value, "1    ");
+        assert_eq!(results[0]["result_value"], json!("Made up reactive"));
+        assert_eq!(results[0]["numeric_value"], Value::Null);
+        assert_eq!(results[0]["coded_value"], json!("1"));
+        assert_eq!(fhir.len(), 1);
+        assert_eq!(fhir[0]["valueCodeableConcept"], json!({ "coding": [{ "code": "1", "display": "Made up reactive" }], "text": "Made up reactive" }));
+        assert!(fhir[0].get("valueQuantity").is_none());
+
+        // No context: nothing describes the code, so the payload reads it as the number 1.
+        let (obs, results, fhir) = digit_code_pipeline(0);
+        assert_eq!(obs[0].value, ObsValue::Text("1".into()));
+        assert_eq!(obs[0].value_str, "1");
+        assert_eq!(results[0]["result_value"], json!("1"));
+        assert_eq!(results[0]["numeric_value"], json!(1));
+        assert_eq!(fhir[0]["valueQuantity"]["value"], json!(1));
+        assert!(fhir[0].get("valueCodeableConcept").is_none());
+    }
+
     #[test]
     fn documentation_results_become_one_form_and_one_response_per_form() {
         let forms: &[(&str, &str)] = &[("ARTID", "hiv_art_documentation"), ("ART2", "hiv_art_documentation")];

@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Compares the toolchain's stages with the Rust stages, request by request, field by field.
 
-    python3 compare.py <dir>
+    python3 compare.py <dir> [--allowed <file>]
 
 Reads <dir>/ts.ndjson and <dir>/rs.ndjson, joined by key, and <dir>/run.json. Each line holds a `stages` object with
 one value per stage. Each stage is compared apart and gets its own block of counts. Prints
 counts, field paths and value types. Never a value and never a key. Exit code 0 when every
-stage of every request is identical or a known case, 1 otherwise. A stage that no Rust line
+stage of every request is identical, a known case or an allowed difference, 1 otherwise. A stage that no Rust line
 carries is reported as not produced by the Rust side, and fails the run. A request the toolchain
 failed on is in neither file, so run.json must give `failed`, the count of them, and the run fails
 when it is above 0 or missing.
+
+--allowed <file> names a JSON list of { fault, stage, paths }, where each path is a compare path
+with every [n] written []. A differing field is allowed when its path is listed for the stage and
+the rule of that entry's fault, in RULES below, holds for the field's two values. A request whose
+differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
+that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
+rule reads <dir>/dict.json, and exits with 2 when that file cannot be read.
 """
+import base64
 import collections
 import json
 import re
@@ -128,12 +136,207 @@ def generic(path):
     return re.sub(r'\[\d+\]', '[]', path)
 
 
+# ---- the value rule of each fault ----
+#
+# A rule gets one differing field and says whether its two values are the change the fault's fix
+# makes. `f.a` is the tool's value and `f.b` the plugin's, MISSING when that side has no such
+# field. `f.path` is the field's path, `f.generic` the same with every [n] written [], `f.births`
+# the request's count of `births` rows, `f.tool` and `f.plugin` the two sides' flat fields.
+
+MISSING = object()
+
+
+def name_of(generic_path):
+    """The last key of a path: `.patient.date_of_birth` gives `date_of_birth`."""
+    return generic_path.rsplit('.', 1)[-1]
+
+
+def strip_exponent_zeros(text):
+    """What the tool did to a number: the zeros that end an exponent are gone. e+30 gives e+3."""
+    return re.sub(r'(e[+-]\d*?)0+(?=\D|$)', r'\1', text)
+
+
+def exponent_zeros(f):
+    return isinstance(f.a, str) and isinstance(f.b, str) and strip_exponent_zeros(f.b) == f.a
+
+
+# The tool's long date text, as V8 prints a Date: `Sun May 06 1990 00:00:00 GMT+0000 (...)`.
+MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+LONG_DATE = re.compile(
+    r'[A-Z][a-z]{2} (' + '|'.join(MONTHS) + r') (\d{2}) (\d{4,}) \d{2}:\d{2}:\d{2} GMT[+-]\d{4}(?: \([^)]*\))?'
+)
+ISO_DATE = re.compile(r'(\d{4,})-(\d{2})-(\d{2})T[^Z]*Z')
+
+
+def long_dates_as_mdy(text):
+    """Every long date text rewritten as MM/DD/YYYY."""
+    return LONG_DATE.sub(lambda m: f'{MONTHS.index(m[1]) + 1:02d}/{m[2]}/{m[3]}', text)
+
+
+# Values the plugin now works out from a birth row, where the tool had none.
+BIRTH_DERIVED = {'date_of_birth', 'birthDate', 'age_years_at_received', 'patient_age_days'}
+
+
+def birth_index_date(f):
+    if f.births < 1:
+        return False
+    name = name_of(f.generic)
+    if name == 'DobAge':
+        m = ISO_DATE.fullmatch(f.a) if isinstance(f.a, str) else None
+        return m is not None and f.b == f'{m[2]}/{m[3]}/{m[1]}'
+    if name in ('message', 'dob_raw'):
+        return isinstance(f.a, str) and isinstance(f.b, str) and long_dates_as_mdy(f.a) == f.b
+    if name in BIRTH_DERIVED:
+        return f.a is None or f.a is MISSING
+    if name == 'dob_or_age_raw':
+        return f.b is MISSING
+    return False
+
+
+# The four clauses the fix rewrote, old then new: the plan's Task 6 table.
+CLAUSES = [
+    (
+        'so the test was performed \u2014 likely DISA\'s single-specimen-per-request limitation. Migrating with the recorded specimen.',
+        'so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.',
+    ),
+    (
+        'decoded as "Invalid" outside an AST context \u2014 likely a COMMDICT description typo.',
+        'decoded as "Invalid" outside a susceptibility test. The coded-value dictionary likely holds a typing error.',
+    ),
+    (
+        'outside plausible range \u2014 likely uninitialised-float garbage from a misdecoded DISA blob slot.',
+        'outside the plausible range. The source record likely holds an unset number here.',
+    ),
+    (
+        'has units typed inline; PARMDICT already supplies',
+        'has units typed inline; the parameter dictionary already supplies',
+    ),
+]
+
+
+def neutral_messages(f):
+    """One old clause in the tool text becomes its new clause. The same message may also carry
+    the exponent fix or, on a request with a birth row, the birth date fix."""
+    if not (isinstance(f.a, str) and isinstance(f.b, str)):
+        return False
+    for old, new in CLAUSES:
+        if old in f.a:
+            fixed = f.a.replace(old, new, 1)
+            if f.births >= 1:
+                fixed = long_dates_as_mdy(fixed)
+            if fixed == strip_exponent_zeros(f.b):
+                return True
+    return False
+
+
+def middle_name(f):
+    if f.generic.endswith('.given[#len]'):
+        before = 0 if f.a is MISSING else f.a
+        return kind(before) == 'number' and kind(f.b) == 'number' and f.b == before + 1
+    return (f.a is None or f.a is MISSING) and isinstance(f.b, str) and f.b.strip() != ''
+
+
+def organism_stems(f):
+    return f.a == 'bacteria' and f.b in ('fungus', 'parasite')
+
+
+# Where a result's parameter code sits, per stage: the result item a differing path is inside,
+# and the code's path from that item.
+RESULT_ITEM = {
+    'request': (re.compile(r'\.TestResults\[\d+\]\.ORDER\.ORDERS\[\d+\]'), '.Code'),
+    'observations': (re.compile(r'\.(?:all|kept)\[\d+\]'), '.paramCode'),
+    'payload': (re.compile(r'\.lab_results\[\d+\]'), '.observation_code.concept_code'),
+    'fhir': (re.compile(r'\.resources\[\d+\]'), '.code.coding[0].code'),
+}
+
+
+def code_of(f):
+    """The parameter code of the result that holds the field, read from the tool side, else the
+    plugin side. None when the path is in no result item."""
+    item = RESULT_ITEM.get(f.stage)
+    m = item[0].match(f.path) if item else None
+    if m is None:
+        return None
+    if f.stage == 'fhir' and f.tool.get(m[0] + '.resourceType', f.plugin.get(m[0] + '.resourceType')) != 'Observation':
+        return None
+    code = f.tool.get(m[0] + item[1], f.plugin.get(m[0] + item[1]))
+    return code if isinstance(code, str) else None
+
+
+def context_9_to_13(f):
+    code = code_of(f)
+    return code is not None and code.upper().rstrip() in f.context_codes
+
+
+RULES = {
+    'exponent-zeros': exponent_zeros,
+    'neutral-messages': neutral_messages,
+    'birth-index-date': birth_index_date,
+    'middle-name': middle_name,
+    'organism-stems': organism_stems,
+    'context-9-to-13': context_9_to_13,
+}
+
+# The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
+FIXED_CONTEXTS = set(range(9, 14)) | {160}
+
+
+def context_codes(path):
+    """The codes, upper-cased and trimmed, of the parameters in <dir>/dict.json whose record has
+    byte 121 in FIXED_CONTEXTS. The code is bytes 4 to 10, Latin-1, NUL read as space. None when
+    the file cannot be read."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            rows = json.load(f)['parameters']
+        out = set()
+        for row in rows:
+            record = base64.b64decode(row['PARMDICT_STATUS'])
+            if len(record) > 121 and record[121] in FIXED_CONTEXTS:
+                out.add(record[4:11].decode('latin-1').replace('\0', ' ').strip().upper())
+        return out
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+class Field:
+    """One differing field, as a rule sees it."""
+
+    def __init__(self, stage, path, tool, plugin, births, codes):
+        self.stage, self.path, self.generic = stage, path, generic(path)
+        self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
+        self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
+
+
+def load_allowed(path):
+    """(the allowed-differences list, None), or (None, why) when the file is not a list of
+    { fault, stage, paths } or names a fault with no rule."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        entries = None
+    if not isinstance(entries, list):
+        return None, 'the --allowed file is not a list of { fault, stage, paths }'
+    for e in entries:
+        if not (
+            isinstance(e, dict)
+            and isinstance(e.get('fault'), str)
+            and isinstance(e.get('stage'), str)
+            and isinstance(e.get('paths'), list)
+            and all(isinstance(p, str) for p in e['paths'])
+        ):
+            return None, 'the --allowed file is not a list of { fault, stage, paths }'
+        if e['fault'] not in RULES:
+            return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
+    return entries, None
+
+
 def stages_of(line):
     s = line.get('stages')
     return s if isinstance(s, dict) else {}
 
 
-def compare_stage(stage, ts, rs, births):
+def compare_stage(stage, ts, rs, births, allowed, codes):
     """Prints one stage's block. Returns True when the stage is clean."""
     print(f'== stage {stage} ==')
     if not any(stage in stages_of(line) for line in rs.values()):
@@ -143,7 +346,11 @@ def compare_stage(stage, ts, rs, births):
     identical_fields = collections.Counter()
     different_fields = collections.Counter()
     kinds = collections.defaultdict(collections.Counter)
-    compared = identical = known = known_fields = 0
+    compared = identical = known = known_fields = allowed_requests = allowed_fields = 0
+    here = [e for e in allowed if e['stage'] == stage]
+    faults = list(dict.fromkeys(e['fault'] for e in allowed))
+    fault_requests = collections.Counter()
+    fault_fields = collections.Counter()
     missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
 
     for key, line in ts.items():
@@ -164,10 +371,27 @@ def compare_stage(stage, ts, rs, births):
         a = flatten(stages_of(line)[stage], '', {})
         b = flatten(stages_of(other)[stage], '', {})
         differing = [p for p in set(a) | set(b) if not (p in a and p in b and same(a[p], b[p]))]
-        if stage == KNOWN_STAGE and differing == [KNOWN_PATH] and births.get(key, 0) >= 2:
-            known += 1
-            known_fields += 1
-            identical_fields.update(generic(p) for p in set(a) | set(b) if p != KNOWN_PATH)
+        # Each differing field goes to the first entry, in file order, that lists its path and
+        # whose fault's rule holds for it.
+        fault_of = {}
+        for p in differing:
+            field = Field(stage, p, a, b, births.get(key, 0), codes)
+            for e in here:
+                if field.generic in e['paths'] and RULES[e['fault']](field):
+                    fault_of[p] = e['fault']
+                    break
+        rest = [p for p in differing if p not in fault_of]
+        is_known = stage == KNOWN_STAGE and rest == [KNOWN_PATH] and births.get(key, 0) >= 2
+        if differing and (not rest or is_known):
+            if is_known:
+                known += 1
+                known_fields += 1
+            else:
+                allowed_requests += 1
+            allowed_fields += len(fault_of)
+            fault_fields.update(fault_of.values())
+            fault_requests.update(set(fault_of.values()))
+            identical_fields.update(generic(p) for p in set(a) | set(b) if p not in differing)
             continue
         for path in set(a) | set(b):
             g = generic(path)
@@ -191,17 +415,19 @@ def compare_stage(stage, ts, rs, births):
     print(f'requests missing in the toolchain output: {missing_in_ts}')
     if compared == 0:
         print('NOTHING WAS COMPARED: no request is in both files, so this is not a pass')
-    print(f'fields compared: {n_ident + n_diff + known_fields}')
+    print(f'fields compared: {n_ident + n_diff + known_fields + allowed_fields}')
     print(f'fields identical: {n_ident}')
     if stage == KNOWN_STAGE:
         print(f'fields known, two birth rows: {known_fields}')
+    for fault in faults:
+        print(f'allowed {fault}: requests {fault_requests[fault]}, fields {fault_fields[fault]}')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
     return (
         compared > 0
-        and identical + known == compared
+        and identical + known + allowed_requests == compared
         and not missing_in_rust
         and not not_in_rust_line
         and not missing_in_ts
@@ -209,10 +435,24 @@ def compare_stage(stage, ts, rs, births):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print('usage: compare.py <dir>', file=sys.stderr)
+    args = sys.argv[1:]
+    allowed = []
+    if len(args) == 3 and args[1] == '--allowed':
+        allowed, why = load_allowed(args[2])
+        if allowed is None:
+            print(why, file=sys.stderr)
+            return 2
+        args = args[:1]
+    if len(args) != 1:
+        print('usage: compare.py <dir> [--allowed <file>]', file=sys.stderr)
         return 2
-    d = sys.argv[1]
+    d = args[0]
+    codes = set()
+    if any(e['fault'] == 'context-9-to-13' for e in allowed):
+        codes = context_codes(d + '/dict.json')
+        if codes is None:
+            print(f'the --allowed file names context-9-to-13, and {d}/dict.json cannot be read', file=sys.stderr)
+            return 2
     ts, ts_unreadable, _ = load(d + '/ts.ndjson')
     rs, rs_unreadable, rs_errors = load(d + '/rs.ndjson')
     births = birth_counts(d + '/raw.ndjson')
@@ -228,7 +468,7 @@ def main():
         print(f'failed in the toolchain: {failed}')
     clean = not ts_unreadable and not rs_unreadable and not rs_errors and failed == 0
     for stage in STAGES:
-        clean = compare_stage(stage, ts, rs, births) and clean
+        clean = compare_stage(stage, ts, rs, births, allowed, codes) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
     return 0 if clean else 1
 

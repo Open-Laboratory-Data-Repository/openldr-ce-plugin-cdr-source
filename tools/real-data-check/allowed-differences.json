@@ -1,0 +1,142 @@
+[
+  {
+    "fault": "context-9-to-13",
+    "stage": "request",
+    "paths": [
+      ".TestResults[].ORDER.ORDERS[].Value"
+    ]
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "observations",
+    "paths": [
+      ".all[].value",
+      ".all[].valueStr",
+      ".kept[].value",
+      ".kept[].valueStr"
+    ]
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "payload",
+    "paths": [
+      ".lab_results[].numeric_value",
+      ".lab_results[].raw_result.raw_value",
+      ".lab_results[].result_value"
+    ]
+  },
+  {
+    "fault": "context-9-to-13",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].valueCodeableConcept.coding[#len]",
+      ".resources[].valueCodeableConcept.coding[].code",
+      ".resources[].valueCodeableConcept.coding[].display",
+      ".resources[].valueCodeableConcept.text",
+      ".resources[].valueQuantity.unit",
+      ".resources[].valueQuantity.value"
+    ]
+  },
+  {
+    "fault": "organism-stems",
+    "stage": "payload",
+    "paths": [
+      ".isolates[].organism_type"
+    ]
+  },
+  {
+    "fault": "exponent-zeros",
+    "stage": "observations",
+    "paths": [
+      ".all[].valueStr",
+      ".kept[].valueStr"
+    ]
+  },
+  {
+    "fault": "exponent-zeros",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[].details.value",
+      ".anomalies[].message"
+    ]
+  },
+  {
+    "fault": "exponent-zeros",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[].details.value",
+      ".data_quality.anomalies[].message",
+      ".lab_results[].result_value"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "request",
+    "paths": [
+      ".DobAge"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[].details.dob_raw",
+      ".anomalies[].message"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[].details.dob_raw",
+      ".data_quality.anomalies[].message",
+      ".isolates[].patient_age_days",
+      ".patient.date_of_birth",
+      ".patient.patient_data.age_years_at_received",
+      ".patient.patient_data.dob_or_age_raw"
+    ]
+  },
+  {
+    "fault": "birth-index-date",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].birthDate"
+    ]
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[].message"
+    ]
+  },
+  {
+    "fault": "neutral-messages",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[].message"
+    ]
+  },
+  {
+    "fault": "middle-name",
+    "stage": "request",
+    "paths": [
+      ".MiddleName"
+    ]
+  },
+  {
+    "fault": "middle-name",
+    "stage": "payload",
+    "paths": [
+      ".patient.middlename"
+    ]
+  },
+  {
+    "fault": "middle-name",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].name[].given[#len]",
+      ".resources[].name[].given[]"
+    ]
+  }
+]
