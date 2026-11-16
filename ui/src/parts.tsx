@@ -66,20 +66,18 @@ function firstItem(e: Event) {
 
 export { DropdownMenuItem as MenuItem };
 
-/** The studio's form grid: label left, field right (Connectors.tsx). On a wide frame two fields
- *  share a row. Rows align at the top, and each label is as tall as its control, so a label sits
- *  level with its input and a help line under the input never moves it. */
+/** Labels stay left of controls. On phones they wrap within a bounded column. */
 export function FormGrid({ children, className, testId }: { children: ReactNode; className?: string; testId?: string }) {
   return (
-    <div className={cn('grid grid-cols-[auto_1fr] items-start gap-x-4 gap-y-3 lg:grid-cols-[auto_1fr_auto_1fr]', className)} data-testid={testId}>
+    <div className={cn('grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] sm:grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-3 lg:grid-cols-[auto_1fr_auto_1fr]', className)} data-testid={testId}>
       {children}
     </div>
   );
 }
 
-/** A form label, as tall as an input, so it centres on the control and not on the help line. */
+/** Labels align with the control above its help text. */
 export function FieldLabel({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
-  return <Label htmlFor={htmlFor} className="flex h-9 items-center whitespace-nowrap">{children}</Label>;
+  return <Label htmlFor={htmlFor} className="flex min-h-9 items-center py-1.5 [overflow-wrap:anywhere] sm:max-w-48">{children}</Label>;
 }
 
 /** The field column of a form row: the control, then a problem line and a help line. */

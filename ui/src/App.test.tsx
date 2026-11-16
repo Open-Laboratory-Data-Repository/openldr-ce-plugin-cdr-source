@@ -16,7 +16,7 @@ describe('tabs', () => {
     setupFake({ copies: [copyRun()] });
     render(<App pollMs={5} />);
     await screen.findByTestId('copy-panel');
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Copy', 'Check', 'Held back', 'Guide']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Sources', 'Processing', 'Feedback', 'Guide']);
     expect(tab('copy').getAttribute('aria-selected')).toBe('true');
     // A panel is not in the page until its tab is first opened.
     expect(screen.queryByTestId('check-panel')).toBeNull();
@@ -61,7 +61,7 @@ describe('tabs', () => {
   });
 
   it('names the tabs in French and Portuguese', async () => {
-    for (const [locale, names] of [['fr', ['Copie', 'Vérification', 'Retenues', 'Guide']], ['pt', ['Cópia', 'Verificação', 'Retidos', 'Guia']]] as const) {
+    for (const [locale, names] of [['fr', ['Sources', 'Traitement', 'Retours', 'Guide']], ['pt', ['Origens', 'Processamento', 'Feedback', 'Guia']]] as const) {
       resetLocale();
       setupFake({ locale });
       const view = render(<App pollMs={5} />);

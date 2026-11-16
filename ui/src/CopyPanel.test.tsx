@@ -555,7 +555,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     // The menu sits on the tab line.
     expect(byId('tab-bar').contains(button)).toBe(true);
     pageMenu();
-    expect(within(menuNamed(PAGE_MENU)!).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-new']);
+    expect(within(menuNamed(PAGE_MENU)!).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-new', 'copy-connectors']);
     // Focus moves to the item.
     expect(active()).toBe(byId('copy-new'));
     click('copy-new');
@@ -574,21 +574,13 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(byId('copy-readagain').textContent).toBe('Read again');
   });
 
-  it('is off while the copy shown is live, and its menu is never drawn', async () => {
-    // Rewritten: with every connector holding a copy, New copy is not offered and the button is off.
+  it('keeps connector selection available while every connector has a live copy', async () => {
     setup({ list: async () => [copy()], status: async () => copy() });
     await openCopy();
-    expect(disabled('page-actions')).toBe(true);
+    expect(disabled('page-actions')).toBe(false);
     expect(byId('copy-all-taken').textContent).toMatch(/already holds a copy/);
-    // jsdom delivers a click to a disabled button and a real browser does not. So this checks the
-    // button's own guard: the list is not drawn even for a moment.
-    const seen = new MutationObserver(() => {});
-    seen.observe(document.body, { childList: true, subtree: true });
     pageMenu();
-    const added = seen.takeRecords().flatMap((r) => [...r.addedNodes]);
-    seen.disconnect();
-    expect(added.some((n) => n instanceof Element && (n.matches('[role="menu"]') || n.querySelector('[role="menu"]') !== null))).toBe(false);
-    expect(byId('page-actions').getAttribute('aria-expanded')).toBe('false');
+    expect(menuItems()).toEqual(['copy-connectors']);
   });
 
   it('R3: an open menu closes, and its button is off, once the item cannot be used', async () => {
@@ -693,15 +685,15 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(active()).toBe(from);
   });
 
-  it('Escape closes the menu and gives focus back to its button; the arrow keys stay on the one item', async () => {
+  it('Escape restores focus and arrow keys move between copy and connector actions', async () => {
     setup();
     await openCopy();
     pageMenu();
     expect(active()).toBe(byId('copy-new'));
     key('ArrowDown');
-    expect(active()).toBe(byId('copy-new'));
+    await waitFor(() => expect(active()).toBe(byId('copy-connectors')));
     key('ArrowUp');
-    expect(active()).toBe(byId('copy-new'));
+    await waitFor(() => expect(active()).toBe(byId('copy-new')));
     key('Escape');
     expect(menuNamed(PAGE_MENU)).toBeNull();
     expect(active()).toBe(byId('page-actions'));
@@ -845,8 +837,8 @@ describe('what this copy is', () => {
     expect(query('opt-v1Db')).toBeNull();
     expect(query('opt-requestIdPrefix')).toBeNull();
     // One plain sentence for each choice.
-    expect(byId('copy-sheet').textContent).toMatch(/Source rows: the rows to import/);
-    expect(byId('copy-sheet').textContent).toMatch(/Reference rows: the old system/);
+    expect(byId('copy-sheet').textContent).toMatch(/Lab system, to import: the lab system’s records/);
+    expect(byId('copy-sheet').textContent).toMatch(/OpenLDR v1, to compare: the old repository’s records/);
     sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
   });
@@ -874,7 +866,7 @@ describe('what this copy is', () => {
     const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' }, sets: { twins: { keys: 812, rows: 900, bytes: 1, skipped: 0, done: false } }, setOrder: ['twins'] });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    expect(byId('copy-kind-cp1').textContent).toBe('Reference rows');
+    expect(byId('copy-kind-cp1').textContent).toBe('OpenLDR v1, to compare');
     // A reference copy's requests are its twins.
     expect(byId('copy-requests-cp1').textContent).toBe('812');
     rowMenu();
@@ -891,7 +883,7 @@ describe('the table of copies and the sheet (fix round 1)', () => {
   it('draws the empty state with what a copy is, when there is no copy yet', async () => {
     setup();
     await openCopy();
-    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished source copy/);
+    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished lab system copy/);
     expect(query('copy-table')).toBeNull();
     expect(byId('copy-intro').textContent).toMatch(/Each connector holds one copy/);
   });
@@ -948,5 +940,21 @@ describe('the table of copies and the sheet (fix round 1)', () => {
     expect(byId('copy-pages-range').textContent).toBe('1 to 25 of 30');
     click('copy-pages-next');
     expect(within(byId('copy-table')).getAllByRole('row').slice(1)).toHaveLength(5);
+  });
+});
+
+describe('connector selection after copies exist', () => {
+  it('keeps a connector picker available and opens its existing copy without starting another', async () => {
+    const existing = copy({ status: 'completed' });
+    const start = vi.fn();
+    setup({ list: async () => [existing], start });
+    await openCopy();
+    pageMenu();
+    click('copy-connectors');
+    await screen.findByTestId('copy-sheet');
+    pickConnector('ms');
+    expect(byId('copy-sheet').textContent).toContain('Source SQL Server');
+    expect(document.getElementById('copy-open-connector')).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
   });
 });

@@ -33,4 +33,18 @@ describe('the CSV helper', () => {
     expect(fileName('held-requests', new Date(2026, 10, 16, 23, 59))).toBe('held-requests-2026-11-16.csv');
     expect(fileName('check-summary', new Date(2026, 0, 5))).toBe('check-summary-2026-01-05.csv');
   });
+
+  it('leaves a plain number or a clock offset as it is, and guards every other cell that starts like a formula', () => {
+    // Real values a laboratory writes: a negative result, a decimal, a signed count, a small
+    // number in exponent form, a time zone.
+    for (const value of ['-5', '-5.2', '-0,5', '+3', '1.2e-3', '-1.2E+3', '+03:00', '-05:30']) {
+      expect(csvCell(value), value).toBe(`"${value}"`);
+    }
+    // A cell that only starts with a sign, or with = or @, is still guarded.
+    for (const value of ['-cmd|x', '+SUM(A1)', '=1+1', '@x', '-2+3+cmd|x', '+03:00x', '-', '+']) {
+      expect(csvCell(value), value).toBe(`"'${value.replace(/"/g, '""')}"`);
+    }
+    expect(csvCell('\t-5')).toBe('"\'\t-5"');
+  });
 });
+

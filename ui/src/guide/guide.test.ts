@@ -1,6 +1,7 @@
 import { bundles, type Locale } from '../i18n';
 import { guides, quote } from './index';
 import type { Block, Guide, Line, Part } from './types';
+import { SITES } from '../options';
 
 // Layer proven here: the guide's words, as data. Not proven: how they read on screen.
 
@@ -27,7 +28,7 @@ describe('the guide', () => {
     expect(shape(guides.pt)).toEqual(shape(guides.en));
     // The step counts the report lists.
     const steps = (g: Guide) => g.sections.map((s) => s.blocks.reduce((n, b) => n + ('steps' in b ? b.steps.length : 0), 0));
-    expect(steps(guides.en)).toEqual([4, 7, 6, 8, 0, 7, 0, 0, 4]);
+    expect(steps(guides.en)).toEqual([4, 7, 6, 9, 0, 7, 0, 0, 4]);
   });
 
   it('gives every section a title and every language a summary', () => {
@@ -106,5 +107,83 @@ describe('quote', () => {
     expect(quote('en', 'copy.new')).toBe('New copy');
     expect(quote('en', 'check.startError')).toBe('The check could not start');
     expect(quote('fr', 'check.startError')).toBe('La vérification n’a pas pu démarrer');
+  });
+
+  it('names the two kinds of copy as the page does, in every language', () => {
+    const old = { en: /source copy|reference copy|Source rows|Reference rows/i, fr: /copie source|copie de référence/i, pt: /cópia de origem|cópia de referência/i };
+    const named = { en: /lab system copy/, fr: /copie du système du laboratoire/, pt: /cópia do sistema do laboratório/ };
+    for (const l of LOCALES) {
+      const text = plain(guides[l]).join('\n');
+      expect(text).not.toMatch(old[l]);
+      expect(text).toMatch(named[l]);
+      expect(text).toMatch(/OpenLDR v1/);
+    }
+  });
+});
+
+describe('fix round 1', () => {
+  const quotes = (line: Line) => line.flatMap((p) => (typeof p !== 'string' && 'ui' in p ? [p.ui] : []));
+  const words = (line: Line) => line.map((p) => (typeof p === 'string' ? p : 'see' in p ? p.text : 'code' in p ? p.code : '')).join('');
+  const allLines = (g: Guide, id?: string) => g.sections.filter((s) => !id || s.id === id).flatMap((s) => s.blocks.flatMap(lines));
+  // The warning that reading a copy again reads the source again and can take long.
+  const WARN: Record<Locale, RegExp> = { en: /hours or days/, fr: /des heures, voire des jours/, pt: /horas ou dias/ };
+
+  it('opens with what the guide is, not the plugin name a second time', () => {
+    for (const l of LOCALES) expect(guides[l].title).not.toMatch(/CDR/);
+  });
+
+  it('names Cancel on the 50,000 question and Cancel export in the menu while reading (I1)', () => {
+    for (const l of LOCALES) {
+      const terms = guides[l].sections.find((s) => s.id === 'share')!.blocks.flatMap((b) => ('terms' in b ? b.terms : []));
+      const all = terms.find((x) => quotes(x.term).includes('export.all'))!.text;
+      expect(quotes(all)).toContain('copy.cancel');
+      expect(quotes(all)).toContain('export.bigYes');
+      expect(quotes(all)).toContain('export.cancel');
+      // Cancel comes with Read them all, before Cancel export.
+      expect(quotes(all).indexOf('copy.cancel')).toBeLessThan(quotes(all).indexOf('export.cancel'));
+    }
+  });
+
+  it('says what Read again does in each of its three cases (I2, fix round 2)', () => {
+    // import-copy.ts: same statements, a plain start that carries on from the saved position
+    // (:555, :564, :870-875); a finished copy retries only the keys left out (:615-); changed
+    // statements empty only the changed sets, after the confirm (:861, :873).
+    const CARRY: Record<Locale, RegExp> = { en: /carries on from where it stopped/, fr: /reprend là où elle s’est arrêtée/, pt: /continua onde parou/ };
+    const ONLY: Record<Locale, RegExp> = { en: /Only those keys are read again/, fr: /Seules ces clés sont relues/, pt: /Só essas chaves são lidas de novo/ };
+    const ONLY_CHANGED: Record<Locale, RegExp> = { en: /Only the sets whose statements changed/, fr: /Seuls les ensembles dont les instructions ont changé/, pt: /Só os conjuntos cujas instruções mudaram/ };
+    for (const l of LOCALES) {
+      const terms = guides[l].sections.find((s) => s.id === 'stops')!.blocks.flatMap((b) => ('terms' in b ? b.terms : []));
+      const textOf = (key: string) => words(terms.find((x) => quotes(x.term).includes(key))!.text);
+      expect(textOf('copy.status.failed'), l).toMatch(CARRY[l]);
+      expect(textOf('copy.status.failed'), l).not.toMatch(WARN[l]);
+      expect(textOf('copy.status.completedSkipped'), l).toMatch(ONLY[l]);
+      expect(textOf('copy.status.completedSkipped'), l).not.toMatch(WARN[l]);
+
+      const after = guides[l].sections.find((s) => s.id === 'after-fix')!;
+      expect(after.lead ?? '', l).toMatch(ONLY_CHANGED[l]);
+      const keys = after.blocks.flatMap(lines).flatMap(quotes);
+      expect(keys).toContain('check.restart');
+      // The delete and the long read come after the confirm, not at the menu click.
+      const para = after.blocks.flatMap((b) => ('para' in b ? [b.para] : [])).find((x) => quotes(x).includes('copy.readAgain'))!;
+      const at = (pred: (p: Part) => boolean) => para.findIndex(pred);
+      const confirm = at((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'copy.rereadYes');
+      expect(at((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'copy.readAgain')).toBeLessThan(confirm);
+      const warn = at((p) => typeof p === 'string' && WARN[l].test(p));
+      expect(warn, l).toBeGreaterThan(confirm);
+    }
+  });
+
+  it('says how narrow the plugin is, and names each site profile it has (I3)', () => {
+    for (const l of LOCALES) {
+      const before = guides[l].sections.find((s) => s.id === 'before')!;
+      const keys = before.blocks.flatMap(lines).flatMap(quotes);
+      for (const site of SITES) expect(keys).toContain(`check.site.${site}`);
+      const run = allLines(guides[l], 'run-check').flatMap(quotes);
+      expect(run).toContain('check.opt.site');
+    }
+  });
+
+  it('says in Portuguese that the check stops, not "for after" (I4)', () => {
+    expect(plain(guides.pt).join('\n')).not.toMatch(/(^|\. )Para depois/m);
   });
 });

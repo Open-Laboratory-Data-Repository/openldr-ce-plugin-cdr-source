@@ -53,9 +53,10 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [open, setOpen] = useState<HeldRow | null>(null);
   const [detail, setDetail] = useState<{ item: HeldItem | null } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  // An export under way: how far it has read. Cancel sets `cancelExport`, and nothing is saved.
+  // An export under way: how far it has read. Each run takes its own number; Cancel moves the
+  // number on, so a cancelled run, still reading, never shows progress or saves a file.
   const [exporting, setExporting] = useState<{ kind: ExportKind; n: number; total: number } | null>(null);
-  const cancelExport = useRef(false);
+  const exportRun = useRef(0);
   const [exportFailed, setExportFailed] = useState(false);
   // The full findings export of more than BIG_EXPORT requests waits for a yes.
   const [askBig, setAskBig] = useState<number | null>(null);
@@ -178,16 +179,18 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   /** Runs one export: reads with progress, then hands the file to the host. A failure shows a
    *  fixed line, since the error of a save could carry part of the file. */
   async function runExport(kind: ExportKind, build: (progress: (n: number, of: number) => void, cancelled: () => boolean) => Promise<{ name: string; header: string[]; rows: string[][] } | null>) {
-    cancelExport.current = false;
+    exportRun.current += 1;
+    const mine = exportRun.current;
+    const stale = () => exportRun.current !== mine;
     setExportFailed(false);
     setExporting({ kind, n: 0, total: 0 });
     try {
-      const out = await build((n, of) => { if (!cancelExport.current) setExporting({ kind, n, total: of }); }, () => cancelExport.current);
-      if (out && !cancelExport.current) await saveCsv(out.name, out.header, out.rows);
+      const out = await build((n, of) => { if (!stale()) setExporting({ kind, n, total: of }); }, stale);
+      if (out && !stale()) await saveCsv(out.name, out.header, out.rows);
     } catch {
-      if (!cancelExport.current) setExportFailed(true);
+      if (!stale()) setExportFailed(true);
     } finally {
-      setExporting(null);
+      if (!stale()) setExporting(null);
     }
   }
 
@@ -195,8 +198,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     const batches = await readAll(async (offset, limit) => {
       const next = await checkApi.held({ copyId: id, ...query, offset, limit });
       return { items: next.rows, total: next.total };
-    }, LIST_BATCH, progress, cancelled);
-    return batches ? { name: 'held-requests', header: listHeader(), rows: batches.flat().map(listRow) } : null;
+    }, LIST_BATCH, progress, cancelled, (list) => list.map(listRow));
+    return batches ? { name: 'held-requests', header: listHeader(), rows: batches.flat() } : null;
   });
 
   const exportPage = (shownRows: HeldRow[]) => runExport('page', async (progress, cancelled) => {
@@ -212,9 +215,10 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   });
 
   const exportAll = (id: string) => runExport('all', async (progress, cancelled) => {
-    const batches = await readAll((offset, limit) => checkApi.heldItems({ copyId: id, ...query, offset, limit }), ITEMS_BATCH, progress, cancelled);
-    // One piece of rows per batch, joined once at the end.
-    return batches ? { name: 'held-findings-all', header: findingsHeader(), rows: batches.flatMap((b) => b.flatMap((item) => requestRows(item, true))) } : null;
+    // Each batch becomes its rows as it arrives; only the rows are kept, never the items read.
+    const batches = await readAll((offset, limit) => checkApi.heldItems({ copyId: id, ...query, offset, limit }), ITEMS_BATCH, progress, cancelled,
+      (items) => items.flatMap((item) => requestRows(item, true)));
+    return batches ? { name: 'held-findings-all', header: findingsHeader(), rows: batches.flat() } : null;
   });
 
   async function exportRequest(item: HeldItem) {
@@ -232,7 +236,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   if (loaded) {
     items.push({ id: 'held-refresh', label: t('held.refresh'), onSelect: () => { void load(() => false); setReads((n) => n + 1); } });
     if (exporting) {
-      items.push({ id: 'held-export-cancel', label: t('export.cancel'), separatorBefore: true, onSelect: () => { cancelExport.current = true; setExporting(null); } });
+      items.push({ id: 'held-export-cancel', label: t('export.cancel'), separatorBefore: true, onSelect: () => { exportRun.current += 1; setExporting(null); } });
     } else if (files && checkedNow) {
       const exports: PageAction[] = [];
       if (total > 0) exports.push({ id: 'held-export-list', label: t('export.list'), onSelect: () => { void exportList(copyId); } });

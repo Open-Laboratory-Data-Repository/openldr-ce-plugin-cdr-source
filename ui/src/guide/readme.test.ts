@@ -1,3 +1,6 @@
+import { bundles } from '../i18n';
+import { SITES } from '../options';
+
 // Layer proven here: docs/GUIDE.md, which the build writes into the manifest's readme, and the
 // build's line that does it. The build checks the same three rules on the readme it writes, and
 // stops when one fails. Not proven: how CE's marketplace draws it.
@@ -42,5 +45,37 @@ describe('the marketplace readme', () => {
     expect(build).toMatch(/\n\s+readme,\n/);
     expect(build).toMatch(/<\[A-Za-z\]/);
     expect(build).toMatch(/1_000_000/);
+  });
+
+  it('names the two kinds of copy as the page does', () => {
+    expect(guide).toContain('**Lab system, to import**');
+    expect(guide).toContain('**OpenLDR v1, to compare**');
+    expect(guide).not.toMatch(/Source rows|Reference rows|source copy|reference copy/);
+  });
+});
+
+describe('the marketplace readme, fix round 1', () => {
+  // The built manifest, when a build has run here. dist/ is not in git, so a fresh clone skips it.
+  const built = (import.meta as unknown as {
+    glob: (pattern: string[], opts: { query: string; import: string; eager: true }) => Record<string, string>;
+  }).glob(['../../../dist/manifest.json'], { query: '?raw', import: 'default', eager: true })['../../../dist/manifest.json'];
+
+  it.skipIf(built === undefined)('is the readme of the built manifest (M13)', () => {
+    const manifest = JSON.parse(built!) as { readme?: string };
+    expect(manifest.readme).toBe(guide);
+  });
+
+  it('says near the top how narrow the plugin is and names each site profile (I3)', () => {
+    const top = guide.split('## First steps')[0] ?? '';
+    expect(top).toMatch(/one kind of laboratory source database/);
+    for (const site of SITES) expect(top).toContain(bundles.en[`check.site.${site}`]!);
+  });
+
+  it('says when the source is read again after a fix (I2)', () => {
+    const step9 = guide.split('\n').find((l) => l.startsWith('9. ')) ?? '';
+    expect(step9).toMatch(/Start again/);
+    expect(step9).toMatch(/Read again/);
+    expect(step9).toMatch(/hours or days/);
+    expect(guide).not.toMatch(/the source is not read again\./);
   });
 });

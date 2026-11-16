@@ -16,7 +16,7 @@ import { api, canStopCopy, copyApi, isCopyLive, isReferenceCopy, type AllowedCon
 import { fromOptions, problems, toOptions, type OptionsForm } from './options';
 import { formatBytes, formatNumber, formatTime, t } from './i18n';
 import { ConnectorRow, DiagnoseView, NoConnector, OptionsStep, useDiagnose } from './steps';
-import { DotsMenu, FieldCell, FieldLabel, MenuItem, Note, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
+import { DotsMenu, FormGrid, FieldCell, FieldLabel, MenuItem, Note, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -84,7 +84,7 @@ export function focusBack(opener: HTMLElement | null, fallback: HTMLElement | nu
 export const inert = (on: boolean) => (on ? ({ inert: '' } as Record<string, string>) : {});
 
 /** The sheet: a new copy's form, or one copy read-only. */
-type SheetState = { mode: 'new' } | { mode: 'open'; copyId: string } | null;
+type SheetState = { mode: 'new' } | { mode: 'choose' } | { mode: 'open'; copyId: string } | null;
 
 /**
  * The copies, one row per connector's copy, as a studio table. New copy (the page menu) opens a
@@ -253,9 +253,10 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   const pagedSets = usePaged(openSets);
   const pagedCopies = usePaged(copies);
 
-  // The page menu's one item on this tab: New copy, while a connector has no copy yet.
+  // Connector selection stays available after every connector has a copy.
   const items: PageAction[] = [];
   if (loaded && free.length > 0 && !starting && !stepOpen) items.push({ id: 'copy-new', label: t('copy.new'), onSelect: openNew });
+  if (loaded && !starting && !stepOpen) items.push({ id: 'copy-connectors', label: t('copy.connectors'), onSelect: () => { returnRow.current = null; setSheet({ mode: 'choose' }); } });
   const menuButton = usePageActions('copy', items, () => intro.current);
 
   const rowButton = (id: string) => document.querySelector<HTMLElement>(`[data-testid="copy-menu-${id}"]`);
@@ -276,7 +277,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
         {actionError ? <Note tone="error" testId="copy-action-error">{t('run.actionError', { error: actionError })}</Note> : null}
         {pollFailed ? <Note tone="muted" testId="copy-poll-error">{t('run.pollError')}</Note> : null}
         {deleted ? <Note tone="ok" testId="copy-deleted">{t('copy.deleted')}</Note> : null}
-        {connectors.length > 0 && free.length === 0 ? <Note tone="muted" testId="copy-all-taken">{t('copy.allTaken')}</Note> : null}
+        {connectors.length > 0 && free.length === 0 ? <Note tone="muted" testId="copy-all-taken">{t('copy.allTaken')}</Note> : <Note tone="muted">{t('copy.connectorHelp')}</Note>}
 
         {connectors.length === 0 && copies.length === 0 ? <NoConnector /> : copies.length === 0 ? (
           <div data-testid="copy-empty" className="flex min-h-[16rem] flex-1">
@@ -367,7 +368,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
 
       <Sheet open={sheet !== null} onOpenChange={(o) => { if (!o) { setSheet(null); setSheetMenu(false); } }}>
         <SheetContent
-          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+          className="flex h-dvh w-full max-w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
           data-testid="copy-sheet"
           onCloseAutoFocus={(e) => {
             e.preventDefault();
@@ -377,7 +378,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
           <SheetHeader className="border-b border-border px-6 py-4">
             <div className="flex items-center justify-between gap-2 pr-6">
               <SheetTitle className="min-w-0 [overflow-wrap:anywhere]">
-                {openRun ? t('copy.openTitle', { connector: nameOf(openRun.connectorId) }) : t('copy.new')}
+                {openRun ? t('copy.openTitle', { connector: nameOf(openRun.connectorId) }) : t(sheet?.mode === 'choose' ? 'copy.connectors' : 'copy.new')}
               </SheetTitle>
               {sheet?.mode === 'new' ? (
                 <DotsMenu
@@ -403,9 +404,23 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                 </DotsMenu>
               ) : null}
             </div>
-            <SheetDescription>{t('copy.help')}</SheetDescription>
+            <SheetDescription>{t(sheet?.mode === 'choose' ? 'copy.chooseHelp' : 'copy.help')}</SheetDescription>
           </SheetHeader>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm">
+            {sheet?.mode === 'choose' ? (
+              <>
+                {connectors.length > 0 ? (
+                  <FormGrid className="lg:grid-cols-[auto_1fr]">
+                    <ConnectorRow connectors={connectors} connectorId={null} onPick={(id) => {
+                      const existing = copies.find((copy) => copy.connectorId === id);
+                      if (existing) { returnRow.current = existing.id; setSheet({ mode: 'open', copyId: existing.id }); }
+                      else { setConnectorId(id); setForm(fromOptions({})); setStartError(null); setSheet({ mode: 'new' }); }
+                    }} />
+                  </FormGrid>
+                ) : null}
+                <Note tone="muted">{t('copy.connectorAccess')}</Note>
+              </>
+            ) : null}
             {sheet?.mode === 'new' ? (
               <>
                 <OptionsStep

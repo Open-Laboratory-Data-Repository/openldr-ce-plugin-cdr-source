@@ -18,8 +18,17 @@ const unfinishedRef = copyRun({ id: 'cp4', connectorId: 'ms2', status: 'stopped'
 const allCopies = [source, reference, unfinished, unfinishedRef];
 
 const pane = () => screen;
-const byId = (id: string) => pane().getByTestId(id);
-const click = (id: string) => (id === 'page-actions' ? pressMenu(byId(id)) : fireEvent.click(byId(id)));
+// Form tests reach the fields through the settings sheet, as an operator does.
+function byId(id: string): HTMLElement {
+  if ((id.startsWith('check-opt-') || id === 'check-reference') && !screen.queryByTestId('check-settings-sheet')) {
+    pressMenu(screen.getByTestId('page-actions'));
+    fireEvent.click(screen.getByTestId('check-settings'));
+  }
+  return pane().getByTestId(id);
+}
+const click = (id: string) => (id === 'page-actions'
+  ? pressMenu(screen.queryByTestId('check-settings-sheet') ? byId('check-settings-actions') : byId(id))
+  : fireEvent.click(byId(id)));
 const type = (id: string, value: string) => fireEvent.input(byId(id), { target: { value } });
 const choose = (id: string, value: string) => chooseOption(byId(id), value);
 const optionTexts = (id: string) => readOptions(byId(id)).map(([, text]) => text);
@@ -54,10 +63,10 @@ describe('the Check tab', () => {
 
   it('says what to do when no copy has finished', async () => {
     await openCheck({}, [unfinished]);
-    expect(byId('check-none').textContent).toMatch(/Copy tab/);
+    expect(byId('check-none').textContent).toMatch(/Sources tab/);
     expect(pane().queryByTestId('check-source')).toBeNull();
     // The page menu on the tab line offers nothing on this tab.
-    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId(screen.queryByTestId('check-settings-sheet') ? 'check-settings-actions' : 'page-actions') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('Start sends the chosen copies and the decode options', async () => {
@@ -97,10 +106,10 @@ describe('the Check tab', () => {
     type('check-opt-labCode', 'TDS');
     type('check-opt-tz', '3 hours');
     expect(byId('check-problem-tz').textContent).toMatch(/\+03:00/);
-    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId(screen.queryByTestId('check-settings-sheet') ? 'check-settings-actions' : 'page-actions') as HTMLButtonElement).disabled).toBe(true);
     type('check-opt-tz', 'Z');
     expect(pane().queryByTestId('check-problem-tz')).toBeNull();
-    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(false);
+    expect((byId(screen.queryByTestId('check-settings-sheet') ? 'check-settings-actions' : 'page-actions') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('has no Start while a run is live; Stop calls stop and the form is read-only', async () => {
@@ -118,7 +127,7 @@ describe('the Check tab', () => {
     await waitFor(() => expect(stop).toHaveBeenCalledWith('ck1'));
     await waitFor(() => expect(byId('check-status').textContent).toMatch(/Stopping/));
     // Stopping: nothing can be done, so the menu does not open.
-    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId(screen.queryByTestId('check-settings-sheet') ? 'check-settings-actions' : 'page-actions') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('offers Start again, not Start, once a run has finished', async () => {
@@ -126,7 +135,7 @@ describe('the Check tab', () => {
     const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
     await openCheck({ list: async () => [done], status: async () => done, start });
     click('page-actions');
-    expect(menuItems()).toEqual(['check-restart']);
+    expect(menuItems()).toEqual(['check-settings', 'check-source-details', 'check-restart']);
     expect(byId('check-restart').textContent).toBe('Start again');
     click('check-restart');
     await waitFor(() => expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: 'cp2', options: done.options }));
@@ -221,8 +230,9 @@ describe('the Check tab after review', () => {
     await openCheck();
     expect(pane().queryByTestId('check-problem-labCode')).toBeNull();
     expect(pane().queryByTestId('check-problem-tz')).toBeNull();
-    // Start is still not offered: the form is not valid yet.
-    expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
+    byId('check-opt-labCode');
+    // Settings are available, but Start requires valid fields.
+    expect((byId(screen.queryByTestId('check-settings-sheet') ? 'check-settings-actions' : 'page-actions') as HTMLButtonElement).disabled).toBe(true);
     type('check-opt-labCode', ' ');
     expect(byId('check-problem-labCode').textContent).toMatch(/Required/);
     expect(pane().queryByTestId('check-problem-tz')).toBeNull();
@@ -287,14 +297,14 @@ describe('the Check tab after review', () => {
     click('page-actions');
     click('check-start');
     await waitFor(() => expect(byId('check-status').textContent).toMatch(/Stopping/));
-    await waitFor(() => expect(document.activeElement).toBe(byId('check-status')));
+    await waitFor(() => expect(document.activeElement).toBe(byId('page-actions')));
   });
 
   it('shows how many of the copied requests have been read, with a bar', async () => {
     const withTotal = copyRun({ id: 'cp1', connectorId: 'ms', sets: { requests: { keys: 20053, rows: 1, bytes: 1, skipped: 0, done: true } } });
     const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
     await openCheck({ list: async () => [run], status: async () => run }, [withTotal, reference]);
-    expect(byId('check-progress').textContent).toBe('18,500 of 20,053 requests read (92%)');
+    expect(byId('check-progress').textContent).toBe('Source progress · 18,500 of 20,053 requests read (92%)');
     const bar = byId('check-bar');
     expect(bar.getAttribute('role')).toBe('progressbar');
     expect(bar.getAttribute('aria-valuenow')).toBe('18500');
@@ -305,7 +315,7 @@ describe('the Check tab after review', () => {
     const noTotal = copyRun({ id: 'cp1', connectorId: 'ms', sets: { parameters: { keys: 5, rows: 5, bytes: 1, skipped: 0, done: true } }, setOrder: ['parameters'] });
     const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
     await openCheck({ list: async () => [run], status: async () => run }, [noTotal, reference]);
-    expect(byId('check-progress').textContent).toBe('18,500 requests read');
+    expect(byId('check-progress').textContent).toBe('Source progress · 18,500 requests read');
     expect(pane().queryByTestId('check-bar')).toBeNull();
   });
 
@@ -313,7 +323,7 @@ describe('the Check tab after review', () => {
     const small = copyRun({ id: 'cp1', connectorId: 'ms', sets: { requests: { keys: 18000, rows: 1, bytes: 1, skipped: 0, done: true } } });
     const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
     await openCheck({ list: async () => [run], status: async () => run }, [small, reference]);
-    expect(byId('check-progress').textContent).toBe('18,500 requests read');
+    expect(byId('check-progress').textContent).toBe('Source progress · 18,500 requests read');
     expect(pane().queryByTestId('check-bar')).toBeNull();
   });
 });
@@ -331,26 +341,26 @@ describe('the Check tab: percent read', () => {
 
   it('shows the whole percent, rounded down, and gives the bar the same value', async () => {
     const { line, bar } = await progressFor(13000, 20053);
-    expect(line).toBe('13,000 of 20,053 requests read (64%)');
+    expect(line).toBe('Source progress · 13,000 of 20,053 requests read (64%)');
     expect(bar!.getAttribute('data-percent')).toBe('64');
     expect((bar!.firstElementChild as HTMLElement).style.width).toBe('64%');
   });
 
   it('shows 99% at 99.9%, never rounding up to 100%', async () => {
     const { line, bar } = await progressFor(19980, 20000);
-    expect(line).toBe('19,980 of 20,000 requests read (99%)');
+    expect(line).toBe('Source progress · 19,980 of 20,000 requests read (99%)');
     expect(bar!.getAttribute('data-percent')).toBe('99');
   });
 
   it('shows 100% for a finished run that read every request', async () => {
     const { line, bar } = await progressFor(20053, 20053, 'completed');
-    expect(line).toBe('20,053 of 20,053 requests read (100%)');
+    expect(line).toBe('Source progress · 20,053 of 20,053 requests read (100%)');
     expect(bar!.getAttribute('data-percent')).toBe('100');
   });
 
   it('shows no percent when the total is not known', async () => {
     const { line, bar } = await progressFor(18500, null);
-    expect(line).toBe('18,500 requests read');
+    expect(line).toBe('Source progress · 18,500 requests read');
     expect(line).not.toMatch(/%/);
     expect(bar).toBeNull();
   });
@@ -434,16 +444,16 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
 
   it('offers the items of each run state, and the export only on a CE that can save files', async () => {
     const cases: Array<[CheckRun | null, string[]]> = [
-      [null, []],
-      [checkRun({ status: 'running' }), ['check-stop']],
-      [checkRun({ status: 'stopping' }), []],
-      [checkRun({ status: 'completed' }), ['check-restart']],
+      [null, ['check-settings']],
+      [checkRun({ status: 'running' }), ['check-settings', 'check-source-details', 'check-stop']],
+      [checkRun({ status: 'stopping' }), ['check-settings', 'check-source-details']],
+      [checkRun({ status: 'completed' }), ['check-settings', 'check-source-details', 'check-restart']],
     ];
     for (const [run, want] of cases) {
       resetLocale();
       const view = await openWith({ list: async () => (run ? [run] : []), status: async () => run });
       if (want.length === 0) {
-        expect((byId('page-actions') as HTMLButtonElement).disabled).toBe(true);
+        expect((byId(screen.queryByTestId('check-settings-sheet') ? 'check-settings-actions' : 'page-actions') as HTMLButtonElement).disabled).toBe(true);
       } else {
         click('page-actions');
         expect(openMenuItems()).toEqual(want);
@@ -457,7 +467,7 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
     const done = checkRun({ status: 'completed' });
     await openWith({ list: async () => [done], status: async () => done }, { download: saver() });
     click('page-actions');
-    expect(openMenuItems()).toEqual(['check-restart', 'check-export']);
+    expect(openMenuItems()).toEqual(['check-settings', 'check-source-details', 'check-restart', 'check-export']);
     expect(screen.getByRole('menu').querySelectorAll('[role="separator"]')).toHaveLength(1);
   });
 
@@ -480,10 +490,29 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
       ['Read', '20053'], ['Saved', '18000'], ['Held back', '2000'], ['Failed', '53'],
       ['Passed', '17000'], ['Held by rules', '1500'], ['zz_new', '3'],
       ['Status', 'Finished'], ['Started', '2026-11-16T08:00:00.000Z'], ['Finished', '2026-11-16T09:00:00.000Z'],
-      ['Source copy', 'Main source'], ['Reference copy', 'Old warehouse'],
-      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', "'+03:00"],
+      ['Lab system copy', 'Main source'], ['OpenLDR v1 copy', 'Old warehouse'],
+      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', '+03:00'],
       ['Option: Request id prefix', 'TZDISA'], ['Option: Point of care in the reference', 'facility_ward'],
     ]);
   });
 });
 
+
+describe('Check results and settings sheet', () => {
+  it('shows the result before opening settings and keeps recorded options separate from edits', async () => {
+    const done = checkRun({ status: 'completed' });
+    await openCheck({ list: async () => [done] });
+    expect(screen.queryByTestId('check-form')).toBeNull();
+    expect(byId('check-status').textContent).toBe('Finished');
+    pressMenu(byId('page-actions'));
+    fireEvent.click(screen.getByTestId('check-settings'));
+    const sheet = screen.getByTestId('check-settings-sheet');
+    expect(sheet.contains(screen.getByTestId('check-form'))).toBe(true);
+    fireEvent.input(screen.getByTestId('check-opt-tz'), { target: { value: 'Z' } });
+    expect(byId('check-run-context').textContent).toContain('+03:00');
+    expect(byId('check-run-context').textContent).not.toContain('Time zoneZ');
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByTestId('check-settings-sheet')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(byId('page-actions')));
+  });
+});

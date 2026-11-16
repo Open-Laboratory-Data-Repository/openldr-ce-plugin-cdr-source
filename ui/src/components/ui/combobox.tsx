@@ -1,7 +1,6 @@
 // Copied from openldr_ce apps/studio/src/components/ui/combobox.tsx at CE commit f324cc1b.
-// Changed in two places, marked "cdr-source": an option may carry a `hint` drawn as muted
-// secondary text and searched with the label, and an optional `testId` names the trigger and
-// each option for the page's tests.
+// Options include a searchable type hint. On phones the hint sits below the full name.
+// Optional test ids name the trigger and options.
 import { useMemo, useState } from 'react';
 import { Check, ChevronsUpDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -51,20 +50,21 @@ export function Combobox({
           {filtered.length === 0 ? (
             <div className="px-2 py-3 text-center text-sm text-muted-foreground">{searchPlaceholder}…</div>
           ) : filtered.map((o) => (
-            <button
+            <Button
+              variant="ghost"
               key={o.value}
               type="button"
-              className="flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
+              className="h-auto w-full justify-between px-2 py-2 text-left text-sm font-normal"
               data-testid={testId ? `${testId}-option-${o.value}` : undefined}
               onClick={() => { onChange(o.value); setOpen(false); setQuery(''); }}
             >
               {/* cdr-source: the hint, muted, after the label. */}
-              <span className="flex min-w-0 items-baseline gap-2">
-                <TruncatedText text={o.label} className="min-w-0" />
+              <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
+                <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{o.label}</span>
                 {o.hint ? <span className="shrink-0 text-xs text-muted-foreground">{o.hint}</span> : null}
               </span>
               {o.value === value ? <Check className="ml-2 h-4 w-4 shrink-0" /> : null}
-            </button>
+            </Button>
           ))}
         </div>
       </PopoverContent>

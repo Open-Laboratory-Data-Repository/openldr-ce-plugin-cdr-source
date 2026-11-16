@@ -29,6 +29,7 @@ export interface TablePaginationProps {
   testIdPrefix?: string;
 }
 
+// The 53px row aligns with the studio sidebar footer: 32px controls, 20px padding, 1px rule.
 export function TablePagination({
   page,
   pageSize,
@@ -47,7 +48,7 @@ export function TablePagination({
     : Math.min((page + 1) * pageSize, total);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border px-3 py-2 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border px-3 py-2.5 text-xs">
       <div>{leftSlot}</div>
       <div className="flex max-w-full flex-wrap items-center gap-3">
         <Select

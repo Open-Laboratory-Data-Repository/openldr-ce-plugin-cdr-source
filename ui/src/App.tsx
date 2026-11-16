@@ -75,9 +75,9 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
   // A panel is not in the page until its tab is first opened. Once opened it stays mounted, and
   // the page marks it hidden while another tab is in front (Radix does not, for a forced mount).
   // Each panel fills the frame's height. The Copy and Held back tables scroll their own rows, so
-  // their pagination stays in view; the Check tab's form and the guide scroll as a whole.
+  // their pagination stays in view; Check results and the guide scroll as a whole.
   const pane = (name: Tab, body: ReactNode) => (opened[name] ? (
-    <TabsContent value={name} forceMount hidden={tab !== name} id={`panel-${name}`} aria-labelledby={`tab-${name}`} className={cn('mt-0 flex min-h-0 flex-1 flex-col p-4 data-[state=inactive]:hidden', name === 'check' || name === 'guide' ? 'overflow-y-auto' : 'overflow-hidden')}>
+    <TabsContent value={name} forceMount hidden={tab !== name} id={`panel-${name}`} aria-labelledby={`tab-${name}`} className={cn('mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden', name === 'guide' ? 'p-4' : name !== 'check' && 'px-4 pt-4', name === 'guide' ? 'overflow-y-auto' : 'overflow-hidden')}>
       {body}
     </TabsContent>
   ) : null);
@@ -90,10 +90,11 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
         <Tabs value={tab} onValueChange={open} className="flex min-h-0 flex-1 flex-col">
           {/* The tab bar: the tabs, and at its right end the page's one dots menu. Its rule runs edge to edge. */}
           <div className="flex items-center gap-2 border-b border-border pl-4 pr-2" data-testid="tab-bar">
-            <TabsList aria-label={t('tabs.label')} className="h-auto min-w-0 flex-1 overflow-x-auto border-b-0">
+            <TabsList aria-label={t('tabs.label')} className="h-auto min-w-0 flex-1 gap-0 overflow-x-auto border-b-0 sm:gap-1">
               {TABS.map((name) => (
                 <TabsTrigger
                   key={name}
+                  className="px-2 sm:px-3"
                   value={name}
                   id={`tab-${name}`}
                   aria-controls={opened[name] ? `panel-${name}` : undefined}

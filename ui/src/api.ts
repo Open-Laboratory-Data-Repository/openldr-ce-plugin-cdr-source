@@ -38,10 +38,15 @@ export const canStopCopy = (s: CopyStatus): boolean => s === 'queued' || s === '
 // and keeps what is held back. These are CE's check operations for a plugin page. The SDK on
 // CE's main does not type them yet, so their shapes are pinned here.
 export type CheckStatus = 'queued' | 'running' | 'waiting' | 'stopping' | 'stopped' | 'completed' | 'failed';
+export interface CheckCounts { read: number; saved: number; held: number; failed: number; resources: number; labels: Record<string, number> }
+/** Reported by the check service. A null code keeps unassigned requests separate. */
+export interface CheckLaboratory { code: string | null; name?: string | null; counts: Pick<CheckCounts, 'read' | 'saved' | 'held' | 'failed' | 'labels'> }
 export interface CheckRun {
   id: string; copyId: string; referenceCopyId: string | null; status: CheckStatus;
   options: Record<string, string>; pageSize: number;
-  counts: { read: number; saved: number; held: number; failed: number; resources: number; labels: Record<string, number> };
+  counts: CheckCounts;
+  /** Optional until the host reports per-request laboratory groups. Never inferred from options. */
+  laboratories?: CheckLaboratory[];
   waiting: { since: string; attempt: number; error: string } | null;
   startedAt: string; updatedAt: string; finishedAt: string | null; lastError: string | null;
 }
