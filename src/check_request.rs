@@ -813,6 +813,22 @@ mod tests {
         assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"Cough\\; Pneumonia","openldr_v1":"Cough\u{a5} ","reason":inside,"note":"matched via DISA fallback candidate"}));
     }
 
+    /// The real clinical-info shape: the notes are empty, so the first pair is only in v1, its
+    /// source printed empty. The notes text matches once v1's yen sign is read: the row goes from
+    /// only in v1 to a match, and the summary's only-in-v1 count from 1 to 0.
+    #[test]
+    fn a_clinical_info_only_in_v1_becomes_a_match_through_the_yen_sign() {
+        let s = SourceFields { notes_text: Some("Word\\".to_string()), ..base_source() };
+        let (row, summary) = clinical_against(&s, "Word\u{a5} ");
+        assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"Word\\","openldr_v1":"Word\u{a5} ","reason":YEN,"note":"matched via DISA fallback candidate"}));
+        assert_eq!(summary, serde_json::from_str::<Value>(ALL_MATCH).unwrap());
+        // Where v1 holds other words, no pair matches either way and the first pair stands, only in
+        // v1, as the old tool prints it.
+        let (row, summary) = clinical_against(&s, "Other");
+        assert_eq!(row, json!({"field":"clinical_info","status":"only_v1","disa":null,"openldr_v1":"Other"}));
+        assert_eq!(summary, json!({"total":13,"match":12,"mismatch":0,"only_disa":0,"only_v1":1}));
+    }
+
     #[test]
     fn no_other_request_field_reads_the_yen_sign_or_the_spaces() {
         let mut s = base_source();

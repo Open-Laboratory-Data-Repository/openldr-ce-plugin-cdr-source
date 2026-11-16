@@ -4427,13 +4427,13 @@ def yen_ci_loose(d, v):
     return ('match', f"{how or 'equal'} {YEN_REASON}") if status == 'match' else None
 
 
-def pairs_yen_match(source, v1):
-    """`yen_and_spaces_match` in `src/check_results.rs`: each non-empty source candidate with its
-    format marks set aside against each non-empty v1 candidate, by `yen_ci_loose`; the first match,
-    with its reason, or None."""
+def pairs_yen_match(source, v1, marks):
+    """`yen_and_spaces_match` in `src/check_results.rs`: each non-empty source candidate, with its
+    format marks set aside where `marks` (a text line), against each non-empty v1 candidate, by
+    `yen_ci_loose`; the first match, with its reason, or None."""
     v1 = [c for c in v1 if not pairs_empty(c)]
     for d in (c for c in source if not pairs_empty(c)):
-        d = pairs_normal(without_format_marks(d) if isinstance(d, str) else d)
+        d = pairs_normal(without_format_marks(d) if marks and isinstance(d, str) else d)
         for v in v1:
             hit = yen_ci_loose(d, pairs_normal(v))
             if hit:
@@ -4443,13 +4443,13 @@ def pairs_yen_match(source, v1):
 
 def pairs_field(name, d, sc, vc):
     """`check_field` in `src/check_results.rs`, the field as the check prints it: `compare_field`
-    (`pairs_field_marks`), and in a text line's `result` or `text_value`, where that is no match,
-    the marks set aside with v1's yen sign read as a backslash and runs of spaces as one
-    (`pairs_yen_match`, A25)."""
+    (`pairs_field_marks`), and in `result` or `text_value`, where that is no match, v1's yen sign
+    read as a backslash and runs of spaces as one (`pairs_yen_match`, A25), on the marks-aside
+    text in a text line and on the stored text in any other line (ruling Q8)."""
     r = pairs_field_marks(name, d, sc, vc)
-    if r[0] == 'match' or name not in MARKS_FIELDS or not pairs_text_line(d):
+    if r[0] == 'match' or name not in MARKS_FIELDS:
         return r
-    return pairs_yen_match(sc, vc) or r
+    return pairs_yen_match(sc, vc, pairs_text_line(d)) or r
 
 
 def pairs_si(r):
@@ -6057,16 +6057,17 @@ def panel_wrong(f):
 # once more where it found no match: v1's yen sign read as a backslash and, on both sides, each run
 # of two or more spaces read as one (`yen_and_spaces_aside` in `src/check_cmp.rs`). Only v1's yen
 # sign is read so. It takes that only on a match. Two places use it:
-# - the result level, a text line's `result` and `text_value` fields, after the stored text and the
-#   marks set aside, on the marks-aside text (`check_field` in `src/check_results.rs`). The pairing's
-#   match test does not read it (ruling Q4). The port of the result level follows it (`pairs_field`,
+# - the result level, the `result` and `text_value` fields of any line, after the stored text and,
+#   in a text line, the marks set aside, on the marks-aside text there and on the stored text in any
+#   other line (`check_field` in `src/check_results.rs`, ruling Q8). The pairing's match test does
+#   not read it (ruling Q4). The port of the result level follows it (`pairs_field`,
 #   `pairs_yen_match`), so every rule that rebuilds result rows sees it.
 # - the request field `clinical_info`: where no pair matched as stored, every pair again in the same
 #   order, the first match kept with its fallback note (`diff_record` in `src/check_request.rs`;
 #   `yen_info_row`).
-# The rule is gated, in both check blocks, on a group of kept rows that holds a text line where a
-# text of `result` or `text_value` holds a run of spaces (the source's with its marks set aside) or
-# v1's a yen sign or a run of spaces (`yen_buckets`), and on a request whose v1 `clinical_info`
+# The rule is gated, in both check blocks, on a group of kept rows where a text of `result` or
+# `text_value` holds a run of spaces (the source's, in a text line with its marks set aside) or v1's
+# a yen sign or a run of spaces (`yen_buckets`), and on a request whose v1 `clinical_info`
 # holds a yen sign or a run of spaces, or whose source candidates a run of spaces
 # (`yen_info_worked`). The source candidates are the ones the check of the block was given: the
 # tool's `check_input.fields` in the check alone, the plugin's own request stage and frame 11's
@@ -6079,7 +6080,8 @@ def panel_wrong(f):
 # `passed` decided again. A request in several gates is held to the rebuild of all. Only these may
 # move under this rule, each to the rebuilt value: the status of a row of a gated group and the
 # status and reason of its `result` and `text_value` fields, the `clinical_info` row where the
-# second try gives it, both summaries and `passed`. No check change can turn a match into a
+# second try gives it, both summaries (the request summary's only-in-v1 count among them: a
+# `clinical_info` whose first pair is only in v1 can become a match) and `passed`. No check change can turn a match into a
 # mismatch, so layer 3 cannot see a request go from passed to failed through it.
 
 YEN_FAULT = 'yen-and-spaces'
@@ -6097,15 +6099,16 @@ def yen_held(text, v1_side):
 
 
 def yen_buckets(kept, v1):
-    """The (panel, param) of each group that holds a kept text line (`pairs_text_line`) and where
-    a text the `result` or `text_value` field compares holds what the second try reads: on the
-    source's side, of a text line, a run of spaces once the marks are set aside; on v1's side a yen
-    sign or a run of spaces. `kept` are `PairsObs`, `v1` `PairsV1`."""
-    lines = {(o.panel, o.param) for o in kept if pairs_text_line(o)}
+    """The (panel, param) of each group that holds a kept row and where a text the `result` or
+    `text_value` field compares holds what the second try reads: on the source's side a run of
+    spaces, in a text line once the marks are set aside; on v1's side a yen sign or a run of spaces.
+    Any line, not only a text line (ruling Q8). `kept` are `PairsObs`, `v1` `PairsV1`."""
+    lines = {(o.panel, o.param) for o in kept}
     fields = [(of_source, of_v1) for name, _, of_source, of_v1 in PAIRS_FIELDS if name in MARKS_FIELDS]
     out = set()
     for o in kept:
-        if pairs_text_line(o) and any(yen_held(without_format_marks(c), False) for of_source, _ in fields for c in of_source(o) if isinstance(c, str)):
+        aside = without_format_marks if pairs_text_line(o) else (lambda c: c)
+        if any(yen_held(aside(c), False) for of_source, _ in fields for c in of_source(o) if isinstance(c, str)):
             out.add((o.panel, o.param))
     for r in v1:
         if (r.panel, r.param) in lines and any(yen_held(c, True) for _, of_v1 in fields for c in of_v1(r)):

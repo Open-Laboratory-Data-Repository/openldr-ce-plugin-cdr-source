@@ -6320,6 +6320,22 @@ const INFO = {
   tool: () => ({ info: infoRow('mismatch', 'Word\\', INFO_V1, { reason: PAIRS_DIFFERS }) }),
   plugin: () => ({ info: infoRow('match', 'Word\\', INFO_V1, { reason: YEN_EQUAL }) }),
 };
+// A short-text result (type 4), no text line, holding a backslash where v1 holds a yen sign
+// (ruling Q8): `result` matches once read, `coded_value` is only in the source, so the row is only
+// in the source.
+const YC = textKept(0, '1\\2', '\u0004');
+const YEN_CODED = {
+  kept: [YC], v1: [YV1],
+  tool: () => ({ rows: [textPaired(0, YC, YV1, 'mismatch', PAIRS_DIFFERS)] }),
+  plugin: () => ({ rows: [textPaired(0, YC, YV1, 'match', YEN_EQUAL)] }),
+};
+// The real clinical-info shape: the notes are empty, so the first pair is only in v1 with its
+// source printed empty; the notes text matches once v1's yen sign is read.
+const INFO_ONLY_V1 = {
+  fields: notesOf(null, { NotesText: 'Word\\' }),
+  tool: () => ({ info: infoRow('only_v1', null, INFO_V1) }),
+  plugin: () => ({ info: infoRow('match', 'Word\\', INFO_V1, { reason: YEN_EQUAL, note: 'matched via DISA fallback candidate' }) }),
+};
 // Both on one request: every path the rule allows moves.
 const YEN_BOTH = {
   ...YEN_LINE, fields: INFO.fields,
@@ -6328,19 +6344,20 @@ const YEN_BOTH = {
 };
 
 test('yen-and-spaces: the check alone and the whole plugin read v1\'s yen sign as a backslash and runs of spaces as one', () => {
-  const requests = [{ key: 'ZZFIX00001', c: YEN_LINE }, { key: 'ZZFIX00002', c: SPACES }, { key: 'ZZFIX00003', c: INFO }, { key: 'ZZFIX00004', c: YEN_BOTH }];
+  const requests = [{ key: 'ZZFIX00001', c: YEN_LINE }, { key: 'ZZFIX00002', c: SPACES }, { key: 'ZZFIX00003', c: INFO }, { key: 'ZZFIX00004', c: YEN_BOTH },
+    { key: 'ZZFIX00005', c: YEN_CODED }, { key: 'ZZFIX00006', c: INFO_ONLY_V1 }];
   const r = yenRun(requests);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const alone = stageOnly(r.stdout, 'check_alone');
   assert.match(alone, /requests identical: 0\n/);
-  assert.match(alone, yenAllowed(4));
+  assert.match(alone, yenAllowed(6));
   assert.match(alone, yenNotHeld(0));
   assert.match(alone, /fields different: 0\n/);
   for (const other of [marksAllowed(0), asideAllowed(0), pairsAllowed(0), panelAllowed(0)]) assert.match(alone, other);
   const whole = stageOnly(r.stdout, 'check');
   assert.match(whole, yenNotHeld(0));
-  assert.match(whole, /verdict passed in both: 0\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 4\n/);
-  assert.match(whole, /    clinical_info: 2\n/);
+  assert.match(whole, /verdict passed in both: 0\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 6\n/);
+  assert.match(whole, /    clinical_info: 3\n/);
   assert.doesNotMatch(r.stdout, /layer 3 fails/);
   assert.doesNotMatch(r.stdout, /Word|Cells|ZZFIX/);
   // Without this rule's entries the check alone may not differ from the tool.
@@ -6348,11 +6365,11 @@ test('yen-and-spaces: the check alone and the whole plugin read v1\'s yen sign a
   const no = yenRun(requests, allowedFile(without));
   assert.equal(no.status, 1, no.stdout);
   assert.match(stageOnly(no.stdout, 'check_alone'), /requests identical: 0\n/);
-  assert.match(stageOnly(no.stdout, 'check_alone'), /differs 2 of 2  \.request\.fields\[\]\.reason /);
+  assert.match(stageOnly(no.stdout, 'check_alone'), /differs 3 of 3  \.request\.fields\[\]\.reason /);
 });
 
 test('yen-and-spaces: a request in the gate that has not moved fails the run', () => {
-  for (const c of [YEN_LINE, SPACES, INFO]) {
+  for (const c of [YEN_LINE, SPACES, INFO, YEN_CODED, INFO_ONLY_V1]) {
     for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
       const old = yenCheck(c, 'tool');
       const r = yenRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: old } : { alone: old }) }]);
@@ -6389,7 +6406,7 @@ test('yen-and-spaces: a wrong value at each allowed path fails the run, in both 
   assert.deepEqual(YEN_ALLOWED.map((e) => e.stage), ['check_alone', 'check']);
   for (const stage of ['check_alone', 'check']) {
     const { paths } = YEN_ALLOWED.find((e) => e.stage === stage);
-    assert.equal(paths.length, 15, stage);
+    assert.equal(paths.length, 16, stage);
     const good = yenCheck(YEN_BOTH, 'plugin');
     const requests = paths.map((p, i) => {
       const bad = yenWrongAt(good, p);
@@ -6403,7 +6420,7 @@ test('yen-and-spaces: a wrong value at each allowed path fails the run, in both 
   }
 });
 
-test('yen-and-spaces: the source\'s yen sign, another character or a coded result is outside the gate and may not move', () => {
+test('yen-and-spaces: the source\'s yen sign or another character is outside the gate and may not move', () => {
   // Each moves the way reading a yen sign would: refused, and nothing is in the gate.
   const line = (s, v, type) => {
     const o = textKept(0, s, type);
@@ -6414,7 +6431,7 @@ test('yen-and-spaces: the source\'s yen sign, another character or a coded resul
     fields: notesOf(s), tool: () => ({ info: infoRow('mismatch', s, v, { reason: PAIRS_DIFFERS }) }), plugin: () => ({ info: infoRow('match', s, v, { reason: YEN_EQUAL }) }),
   });
   const cases = [
-    line(`1${YEN_SIGN}2`, '1\\2'), line('a?b', 'aºb'), line('1\\2', `1${YEN_SIGN}2`, '\u0004'),
+    line(`1${YEN_SIGN}2`, '1\\2'), line('a?b', 'aºb'), line(`1${YEN_SIGN}2`, '1\\2', '\u0004'),
     info(`1${YEN_SIGN}2`, '1\\2'), info('a?b', 'aºb'),
   ];
   for (const c of cases) {
@@ -6635,4 +6652,42 @@ test('frame-11-clinical-info: the plugin\'s own check may match clinical_info on
   // A mismatch on the pair the second try matches: the probe fails too.
   const stuck = run(check(row('icd10', null), row('clinical_info', text, { status: 'mismatch', reason: PAIRS_DIFFERS, note: fallback })));
   assert.match(stageOnly(stuck.stdout, 'request'), frameNotHeld(1));
+});
+
+test('yen-and-spaces: a clinical_info only in v1 that matches once the yen sign is read moves the only-in-v1 count', () => {
+  // The row goes from only in v1 to a match, so the request summary's `only_v1` goes from 1 to 0.
+  assert.equal(yenCheck(INFO_ONLY_V1, 'tool').request.summary.only_v1, 1);
+  assert.equal(yenCheck(INFO_ONLY_V1, 'plugin').request.summary.only_v1, 0);
+  const r = yenRun([{ key: 'ZZFIX00001', c: INFO_ONLY_V1 }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), yenNotHeld(0), stage);
+  assert.match(stageOnly(r.stdout, 'check_alone'), yenAllowed(1));
+  assert.match(stageOnly(r.stdout, 'check_alone'), /fields different: 0\n/);
+  // A wrong only-in-v1 count, the row still the worked one: refused, and the probe fails.
+  for (const where of ['check_alone', 'check']) {
+    const bad = yenCheck(INFO_ONLY_V1, 'plugin');
+    bad.request.summary.only_v1 = 1;
+    const f = yenRun([{ key: 'ZZFIX00001', c: INFO_ONLY_V1, ...(where === 'check' ? { rs: bad } : { alone: bad }) }]);
+    assert.equal(f.status, 1, f.stdout);
+    assert.match(stageOnly(f.stdout, where), yenNotHeld(1), where);
+  }
+});
+
+test('yen-and-spaces: a short-text result holding a backslash matches v1\'s yen sign, and the source\'s yen stays a mismatch (ruling Q8)', () => {
+  const r = yenRun([{ key: 'ZZFIX00001', c: YEN_CODED }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), yenNotHeld(0), stage);
+  assert.match(stageOnly(r.stdout, 'check_alone'), yenAllowed(1));
+  // The source holds the yen sign, v1 the backslash: outside the gate, the tool's row stands, and a
+  // plugin that matches it is refused.
+  const o = textKept(0, `1${YEN_SIGN}2`, '\u0004');
+  const v = textV1(1, '1\\2');
+  const BACK = { kept: [o], v1: [v], tool: () => ({ rows: [textPaired(0, o, v, 'mismatch', PAIRS_DIFFERS)] }) };
+  BACK.plugin = BACK.tool;
+  const same = yenRun([{ key: 'ZZFIX00001', c: BACK }]);
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  assert.match(stageOnly(same.stdout, 'check_alone'), /requests identical: 1\n/);
+  const moved = yenRun([{ key: 'ZZFIX00001', c: BACK, alone: yenCheck({ ...BACK, plugin: () => ({ rows: [textPaired(0, o, v, 'match', YEN_EQUAL)] }) }, 'plugin') }]);
+  assert.equal(moved.status, 1, moved.stdout);
+  assert.match(stageOnly(moved.stdout, 'check_alone'), yenAllowed(0));
 });
