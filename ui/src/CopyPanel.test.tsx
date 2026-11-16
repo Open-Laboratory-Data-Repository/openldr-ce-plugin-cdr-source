@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMockOpenldr, type PluginCopyRun } from '@openldr/plugin-ui-sdk';
 import { App } from './App';
 import { resetLocale } from './i18n';
+import { blurToBody, chooseOption, focusOn, pressMenu, pressOutside, valueOf } from './testing/ui';
 
 // Layer proven here: the page's own logic against the SDK mock, in jsdom. Not proven: the
 // real broker, the iframe sandbox, CSS layout at phone width, or a database. The browser check
-// on a live CE covers those.
+// on a live CE covers those. Radix draws menus and dialogs into document.body, so the tests look
+// for them on the whole screen, and press a dots menu button as a mouse does (testing/ui.ts).
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];
 
@@ -32,9 +34,10 @@ function setup(over: Partial<Copy> = {}) {
   return o;
 }
 
-const pane = () => within(screen.getByTestId('copy-panel'));
+const pane = () => screen;
 const byId = (id: string) => pane().getByTestId(id);
-const click = (id: string) => fireEvent.click(byId(id));
+const MENU_BUTTONS = new Set(['copy-actions', 'copy-menu']);
+const click = (id: string) => (MENU_BUTTONS.has(id) ? pressMenu(byId(id)) : fireEvent.click(byId(id)));
 const type = (id: string, value: string) => fireEvent.input(byId(id), { target: { value } });
 const disabled = (id: string) => (byId(id) as HTMLButtonElement).disabled;
 // A menu item is marked aria-disabled, not disabled, so the keyboard can still reach it.
@@ -148,8 +151,7 @@ describe('the page', () => {
     // The page is not given the wait length, so it shows no countdown.
     expect(screen.queryByText(/Next try/)).toBeNull();
     // A waiting copy is alive: its error is drawn quietly, not as an error, and its set is waiting.
-    expect(byId('copy-last-error').classList.contains('cs-muted')).toBe(true);
-    expect(byId('copy-last-error').classList.contains('cs-error')).toBe(false);
+    expect(byId('copy-last-error').getAttribute('data-tone')).toBe('muted');
     expect(byId('copy-set-requests').textContent).toMatch(/Waiting/);
   });
 
@@ -558,7 +560,8 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     // jsdom delivers a click to a disabled button and a real browser does not. So this checks the
     // button's own guard: the list is not drawn even for a moment.
     const seen = new MutationObserver(() => {});
-    seen.observe(screen.getByTestId('copy-panel'), { childList: true, subtree: true });
+    // The whole body: a menu is drawn there, through a portal.
+    seen.observe(document.body, { childList: true, subtree: true });
     click('copy-actions');
     const added = seen.takeRecords().flatMap((r) => [...r.addedNodes]);
     seen.disconnect();
@@ -588,7 +591,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     await openCopy();
     click('copy-actions');
     const field = byId('opt-dataDb');
-    field.focus();
+    focusOn(field);
     type('opt-dataDb', 'not a name');
     await waitFor(() => expect(menuNamed(START_MENU)).toBeNull());
     expect(active()).toBe(field);
@@ -667,7 +670,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     await openCopy();
     click('copy-actions');
     const from = byId('opt-dictDb');
-    from.focus();
+    focusOn(from);
     // fireEvent returns false when a listener called preventDefault.
     expect(fireEvent.keyDown(from, { key: 'ArrowDown' })).toBe(true);
     expect(active()).toBe(from);
@@ -698,7 +701,9 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     await openCopy();
     click('copy-actions');
     expect(menuNamed(START_MENU)).toBeTruthy();
-    click('copy-status');
+    // Radix listens for a press outside from the tick after the menu opens.
+    await act(() => pause(5));
+    pressOutside(byId('copy-status'));
     expect(menuNamed(START_MENU)).toBeNull();
   });
 
@@ -725,13 +730,13 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     setup({ list: async () => [stopped], status: async () => stopped });
     await openCopy();
     click('copy-actions');
-    focusBody();
+    blurToBody();
     expect(active()).toBe(document.body);
     key('Escape');
     expect(menuNamed(START_MENU)).toBeNull();
     expect(active()).toBe(byId('copy-actions'));
     click('copy-menu');
-    focusBody();
+    blurToBody();
     expect(active()).toBe(document.body);
     key('Escape');
     expect(menuNamed(CARD_MENU)).toBeNull();
@@ -825,7 +830,7 @@ describe('what this copy is', () => {
     setup({ start, status: async () => copy({ status: 'queued', options: {} }) });
     await openCopy();
     fireEvent.click(await pane().findByTestId('connector-ms'));
-    expect((byId('opt-role') as HTMLSelectElement).value).toBe('source');
+    expect(valueOf(byId('opt-role'))).toBe('source');
     expect(pane().queryByTestId('opt-v1Db')).toBeNull();
     expect(pane().queryByTestId('opt-requestIdPrefix')).toBeNull();
     chooseStart();
@@ -838,7 +843,7 @@ describe('what this copy is', () => {
     await openCopy();
     fireEvent.click(await pane().findByTestId('connector-ms'));
     type('opt-dataDb', 'Typed_before');
-    fireEvent.change(byId('opt-role'), { target: { value: 'reference' } });
+    chooseOption(byId('opt-role'), 'reference');
     for (const id of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb']) expect(pane().queryByTestId(id)).toBeNull();
     // The prefix is required: Start stays off until it is filled in.
     expect(disabled('copy-actions')).toBe(true);
@@ -854,8 +859,8 @@ describe('what this copy is', () => {
     const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    expect((byId('opt-role') as HTMLSelectElement).value).toBe('reference');
-    expect((byId('opt-role') as HTMLSelectElement).disabled).toBe(true);
+    expect(valueOf(byId('opt-role'))).toBe('reference');
+    expect((byId('opt-role') as HTMLButtonElement).disabled).toBe(true);
     expect((byId('opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
     expect((byId('opt-requestIdPrefix') as HTMLInputElement).readOnly).toBe(true);
     expect(pane().queryByTestId('opt-dataDb')).toBeNull();

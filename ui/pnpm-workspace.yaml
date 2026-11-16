@@ -1,2 +1,7 @@
 allowBuilds:
   esbuild: true
+# Install offline from the store CE filled: pin the transitive versions CE's lockfile uses.
+overrides:
+  graceful-fs: 4.2.11
+  '@jridgewell/resolve-uri': 3.1.2
+  'tslib': 2.8.1

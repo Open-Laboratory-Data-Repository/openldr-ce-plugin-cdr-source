@@ -1,9 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from './App';
 import { resetLocale } from './i18n';
 import { copyRun, setupFake } from './testing/fake';
 
 // Layer proven here: the tabs of the page against the SDK mock, in jsdom. Not proven: layout.
+// Radix moves focus between tabs a tick after the key, so the key steps wait for it.
 
 const tab = (name: string) => screen.getByTestId(`tab-${name}`);
 const panelOf = (id: string) => screen.getByTestId(id).closest('[role="tabpanel"]') as HTMLElement;
@@ -42,18 +43,18 @@ describe('tabs', () => {
     setupFake();
     render(<App pollMs={5} />);
     await screen.findByTestId('copy-panel');
-    tab('copy').focus();
-    fireEvent.keyDown(tab('copy'), { key: 'ArrowRight' });
-    expect(tab('check').getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement).toBe(tab('check'));
-    fireEvent.keyDown(tab('check'), { key: 'End' });
-    expect(tab('held').getAttribute('aria-selected')).toBe('true');
-    fireEvent.keyDown(tab('held'), { key: 'ArrowRight' });
-    expect(tab('copy').getAttribute('aria-selected')).toBe('true');
-    fireEvent.keyDown(tab('copy'), { key: 'ArrowLeft' });
-    expect(tab('held').getAttribute('aria-selected')).toBe('true');
-    fireEvent.keyDown(tab('held'), { key: 'Home' });
-    expect(tab('copy').getAttribute('aria-selected')).toBe('true');
+    act(() => tab('copy').focus());
+    const step = async (from: string, key: string, to: string) => {
+      // Radix moves focus a tick later, outside the key's own act.
+      await act(async () => { fireEvent.keyDown(tab(from), { key }); await new Promise((r) => setTimeout(r, 0)); });
+      await waitFor(() => expect(tab(to).getAttribute('aria-selected')).toBe('true'));
+      expect(document.activeElement).toBe(tab(to));
+    };
+    await step('copy', 'ArrowRight', 'check');
+    await step('check', 'End', 'held');
+    await step('held', 'ArrowRight', 'copy');
+    await step('copy', 'ArrowLeft', 'held');
+    await step('held', 'Home', 'copy');
     // Only the tab in front is in the Tab order.
     expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([0, -1, -1]);
   });

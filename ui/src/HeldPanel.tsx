@@ -1,8 +1,21 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { Bleed } from '@/components/ui/bleed';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { LoadingState } from '@/components/ui/spinner';
+import { StripedEmpty } from '@/components/ui/striped-empty';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { TablePagination } from '@/components/ui/table-pagination';
+import { cn } from '@/lib/cn';
 import { api, checkApi, copyApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
 import { formatNumber, formatTime, t } from './i18n';
-import { cmpName, errorText, fieldName, labelName, severityName, stepName, verdictName } from './names';
-import { Confirm } from './CopyPanel';
+import { cmpName, detailKeyName, errorText, fieldName, labelName, severityName, stepName, verdictName } from './names';
+import { inert } from './CopyPanel';
+import { FormGrid, Note, STACK_CELL, STACK_TABLE, usePaged } from './parts';
 
 const PAGE = 25;
 
@@ -23,6 +36,8 @@ type Obj = Record<string, unknown>;
 const asObj = (v: unknown): Obj | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null);
 const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const isPlain = (v: unknown) => v === null || v === undefined || typeof v !== 'object';
+/** An empty list or an empty object: a key with this says nothing, so it is left out. */
+const isEmpty = (v: unknown) => (Array.isArray(v) && v.length === 0) || (asObj(v) !== null && Object.keys(asObj(v)!).length === 0);
 
 /** Any value as plain words: no braces, brackets or quotes. A list joins with commas, an object
  *  gives `key: value` parts. */
@@ -34,8 +49,8 @@ function inline(v: unknown): string {
   return String(v);
 }
 const text = (v: unknown): string => (v === null || v === undefined ? '' : inline(v));
-/** A value of one side: `(none)` when it is absent. */
-const sideValue = (v: unknown): string => inline(v);
+/** A value of one side: `(none)` when it is absent or empty, so its line always shows. */
+const sideValue = (v: unknown): string => (v === '' ? t('value.none') : inline(v));
 
 /** One object in a list of details: a pair of dates as a sentence, else its parts. */
 function objectLine(o: Obj): string {
@@ -48,13 +63,26 @@ function objectLine(o: Obj): string {
   return inline(o);
 }
 
-/** The lines of a finding's values: where it is, then what it saw. A list of objects gives one line each. */
+/** A list of details: one line per object when it holds only objects, else one line of values. */
+const listLines = (v: unknown[]): string[] => (v.every((x) => asObj(x)) ? v.map((x) => objectLine(x as Obj)) : [inline(v)]);
+
+/** The lines of a finding's values: where it is, then what it saw. Keys get plain names where
+ *  the page knows them; a key with an empty value is left out. */
 function valueLines(f: Obj): string[] {
   const out: string[] = [];
-  for (const k of ['panel_code', 'panel_index', 'observation_code']) if (k in f) out.push(`${k}: ${inline(f[k])}`);
+  for (const k of ['panel_code', 'panel_index', 'observation_code']) if (k in f) out.push(`${detailKeyName(k)}: ${inline(f[k])}`);
+  if (Array.isArray(f.details)) {
+    if (f.details.length > 0) out.push(...listLines(f.details));
+    return out;
+  }
+  if (f.details !== undefined && f.details !== null && !asObj(f.details)) {
+    out.push(inline(f.details));
+    return out;
+  }
   for (const [k, v] of Object.entries(asObj(f.details) ?? {})) {
-    if (Array.isArray(v) && v.length > 0 && v.every((x) => asObj(x))) out.push(...v.map((x) => objectLine(x as Obj)));
-    else out.push(`${k}: ${inline(v)}`);
+    if (isEmpty(v)) continue;
+    if (Array.isArray(v) && v.every((x) => asObj(x))) out.push(...listLines(v));
+    else out.push(`${detailKeyName(k)}: ${inline(v)}`);
   }
   return out;
 }
@@ -106,8 +134,8 @@ const whyOf = (r: HeldRow): string => (r.reason === 'error'
   : r.label ? labelName(r.label) : t('held.why.held'));
 
 /**
- * The requests a check held back, 25 a page, with a filter by why. A row opens a panel over the
- * page with its findings and its check. Close gives focus back to the row. While the check of the
+ * The requests a check held back, a page at a time, with a filter by why. A row opens a sheet
+ * with its findings and its check. Close gives focus back to the row. While the check of the
  * copy shown is live, the list is read again every `pollMs`.
  */
 export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: boolean; pollMs?: number }) {
@@ -119,6 +147,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [copyId, setCopyId] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [offset, setOffset] = useState(0);
+  const [pageSize, setPageSize] = useState(PAGE);
   const [page, setPage] = useState<{ rows: HeldRow[]; total: number } | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [open, setOpen] = useState<HeldRow | null>(null);
@@ -127,6 +156,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // Bumped to read the list again with the same copy, filter and page.
   const [reads, setReads] = useState(0);
   const opener = useRef<HTMLElement | null>(null);
+  // The key of the row last opened: where focus goes back when the sheet closes.
+  const lastKey = useRef<string | null>(null);
   const copyRef = useRef(copyId);
   copyRef.current = copyId;
 
@@ -170,20 +201,30 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   }, [visible]);
 
   // The page of rows. A page past the end, after rows left the store, moves to the last page.
+  // A total of zero goes back to the first page. A move to the page already asked for shows what
+  // came back, so a total that does not match the rows never leaves the list on Loading.
   useEffect(() => {
     if (!copyId || !visible) return;
     let cancelled = false;
     const query = FILTERS.find((f) => f.value === filter)!.query;
-    checkApi.held({ copyId, ...query, offset, limit: PAGE })
+    checkApi.held({ copyId, ...query, offset, limit: pageSize })
       .then((next) => {
         if (cancelled) return;
         setListError(null);
-        if (next.rows.length === 0 && next.total > 0 && offset > 0) setOffset(Math.floor((next.total - 1) / PAGE) * PAGE);
-        else setPage(next);
+        if (next.total === 0) {
+          setOffset(0);
+          setPage(next);
+        } else if (next.rows.length === 0 && offset > 0) {
+          const last = Math.floor((next.total - 1) / pageSize) * pageSize;
+          if (last !== offset) setOffset(last);
+          else setPage(next);
+        } else {
+          setPage(next);
+        }
       })
       .catch((e) => { if (!cancelled) setListError(errorText(e)); });
     return () => { cancelled = true; };
-  }, [copyId, filter, offset, visible, reads]);
+  }, [copyId, filter, offset, pageSize, visible, reads]);
 
   // While the check of this copy is live, read its run and the page again, so new rows show.
   const run = runs.find((r) => r.copyId === copyId) ?? null;
@@ -220,7 +261,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     return () => { cancelled = true; };
   }, [open]);
 
-  if (!loaded) return <p class="cs-status" data-testid="held-loading">{t('loading')}</p>;
+  if (!loaded) return <div data-testid="held-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>;
 
   const nameOfCopy = (id: string) => {
     const c = copies.find((x) => x.id === id);
@@ -231,95 +272,119 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const rows = page?.rows ?? [];
   const total = page?.total ?? 0;
   const close = () => setOpen(null);
+  // The row's own button, found again by key in case the list was drawn again.
+  const backToRow = (key: string) => {
+    const button = [...document.querySelectorAll<HTMLElement>('button[data-held-key]')].find((b) => b.dataset.heldKey === key) ?? opener.current;
+    button?.focus();
+  };
 
   return (
-    <div class="cs-copy" data-testid="held-panel">
-      <div data-testid="held-main" inert={open !== null || undefined}>
-        <p class="cs-help">{t('held.help')}</p>
-        {loadError ? <p class="cs-error cs-wrap" data-testid="held-load-error">{t('check.loadError', { error: loadError })}</p> : null}
-        {checked.length === 0 ? <p class="cs-empty" data-testid="held-none">{t('held.none')}</p> : (
+    <div className="flex flex-col gap-4" data-testid="held-panel">
+      <div className="flex flex-col gap-4" data-testid="held-main" {...inert(open !== null)}>
+        <Note tone="muted">{t('held.help')}</Note>
+        {loadError ? <Note tone="error" testId="held-load-error">{t('check.loadError', { error: loadError })}</Note> : null}
+        {checked.length === 0 ? (
+          <div data-testid="held-none" className="min-h-[16rem]"><StripedEmpty className="min-h-[16rem] p-4 text-center">{t('held.none')}</StripedEmpty></div>
+        ) : (
           <>
-            <div class="cs-form">
-              <label for="held-copy">{t('held.copy')}</label>
-              <div class="cs-field">
-                <select id="held-copy" class="cs-input" data-testid="held-copy" value={copyId}
-                  onChange={(e) => { setCopyId((e.currentTarget as HTMLSelectElement).value); setOffset(0); setPage(null); }}>
-                  {checked.map((id) => <option key={id} value={id}>{nameOfCopy(id)}</option>)}
-                </select>
-              </div>
-              <label for="held-filter">{t('held.filter')}</label>
-              <div class="cs-field">
-                <select id="held-filter" class="cs-input" data-testid="held-filter" value={filter}
-                  onChange={(e) => { setFilter((e.currentTarget as HTMLSelectElement).value as Filter); setOffset(0); }}>
-                  {FILTERS.map((f) => <option key={f.value} value={f.value}>{t(f.name)}</option>)}
-                </select>
-              </div>
-            </div>
+            <FormGrid>
+              <Label htmlFor="held-copy" className="whitespace-nowrap">{t('held.copy')}</Label>
+              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setOffset(0); setPage(null); }}>
+                <SelectTrigger id="held-copy" data-testid="held-copy" data-value={copyId} className="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {checked.map((id) => <SelectItem key={id} value={id} data-value={id}>{nameOfCopy(id)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Label htmlFor="held-filter" className="whitespace-nowrap">{t('held.filter')}</Label>
+              <Select value={filter} onValueChange={(v) => { setFilter(v as Filter); setOffset(0); }}>
+                <SelectTrigger id="held-filter" data-testid="held-filter" data-value={filter} className="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {FILTERS.map((f) => <SelectItem key={f.value} value={f.value} data-value={f.value}>{t(f.name)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </FormGrid>
 
-            {listError ? <p class="cs-error cs-wrap" data-testid="held-list-error">{t('check.loadError', { error: listError })}</p> : null}
-            {page === null && !listError ? <p class="cs-status" data-testid="held-list-loading">{t('loading')}</p> : null}
+            {listError ? <Note tone="error" testId="held-list-error">{t('check.loadError', { error: listError })}</Note> : null}
+            {/* The table is drawn only with rows: on a phone an empty table's header scrolls sideways. */}
+            {page === null && !listError ? (
+              <div data-testid="held-list-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>
+            ) : null}
             {page !== null && rows.length === 0 ? (
-              <p class="cs-empty cs-block" data-testid="held-empty">{t(filter === 'all' ? 'held.empty' : 'held.emptyFiltered')}</p>
+              <div data-testid="held-empty" className="min-h-[16rem]">
+                <StripedEmpty className="min-h-[16rem] p-4 text-center">{t(filter === 'all' ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
+              </div>
             ) : null}
             {rows.length > 0 ? (
-              <>
-                <div class="cs-table-wrap">
-                  <table class="cs-table" data-testid="held-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">{t('held.col.request')}</th>
-                        <th scope="col">{t('held.col.why')}</th>
-                        <th scope="col">{t('held.col.when')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((r) => (
-                        <tr key={r.key} data-key={r.key} data-testid={`held-row-${r.key}`}>
-                          <td>
-                            <button type="button" class="cs-link" data-testid={`held-open-${r.key}`} data-held-key={r.key}
-                              onClick={(e) => { opener.current = e.currentTarget as HTMLElement; setOpen(r); }}>
-                              {r.key}
-                            </button>
-                          </td>
-                          <td>{whyOf(r)}</td>
-                          <td>{formatTime(r.heldAt)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <nav class="cs-pager" aria-label={t('held.pages')}>
-                  <span class="cs-muted" data-testid="held-range">
-                    {t('held.range', { from: formatNumber(offset + 1), to: formatNumber(offset + rows.length), total: formatNumber(total) })}
-                  </span>
-                  <button type="button" class="cs-btn cs-btn-plain" data-testid="held-prev" disabled={offset === 0}
-                    onClick={() => { if (offset > 0) setOffset(Math.max(0, offset - PAGE)); }}>{t('held.prev')}</button>
-                  <button type="button" class="cs-btn cs-btn-plain" data-testid="held-next" disabled={offset + rows.length >= total}
-                    onClick={() => { if (offset + rows.length < total) setOffset(offset + PAGE); }}>{t('held.next')}</button>
-                </nav>
-              </>
+              <Bleed className="flex min-h-[16rem] flex-col border-y border-border">
+                <Table data-testid="held-table" wrapperClassName="min-h-0 flex-1">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead scope="col">{t('held.col.request')}</TableHead>
+                      <TableHead scope="col">{t('held.col.why')}</TableHead>
+                      <TableHead scope="col">{t('held.col.when')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map((r) => (
+                      <TableRow key={r.key} data-key={r.key} data-testid={`held-row-${r.key}`}>
+                        <TableCell>
+                          <Button variant="ghost" size="sm" className="h-auto px-1 py-0.5 font-mono text-primary hover:text-primary" data-testid={`held-open-${r.key}`} data-held-key={r.key}
+                            onClick={(e) => { opener.current = e.currentTarget; lastKey.current = r.key; setOpen(r); }}>
+                            {r.key}
+                          </Button>
+                        </TableCell>
+                        <TableCell>{whyOf(r)}</TableCell>
+                        <TableCell className="whitespace-nowrap">{formatTime(r.heldAt)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+                <TablePagination
+                  page={Math.floor(offset / pageSize)}
+                  pageSize={pageSize}
+                  total={total}
+                  onPageChange={(p) => setOffset(Math.max(0, p) * pageSize)}
+                  onPageSizeChange={(n) => { setPageSize(n); setOffset(0); }}
+                  testIdPrefix="held"
+                />
+              </Bleed>
             ) : null}
           </>
         )}
       </div>
 
-      {open ? (
-        <Confirm
-          id="held-detail"
-          title={open.key}
-          sheet
-          onCancel={close}
-          // The row's own button, found again by key in case the list was drawn again.
-          returnTo={() => [...document.querySelectorAll<HTMLElement>('button[data-held-key]')].find((b) => b.dataset.heldKey === open.key) ?? opener.current}
-          head={<button type="button" class="cs-btn cs-btn-plain" data-testid="held-detail-close" onClick={close}>{t('held.close')}</button>}
+      <Sheet open={open !== null} onOpenChange={(o) => { if (!o) close(); }}>
+        <SheetContent
+          hideClose
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
+          data-testid="held-detail"
+          onCloseAutoFocus={(e) => { e.preventDefault(); if (lastKey.current !== null) backToRow(lastKey.current); }}
         >
-          <p class="cs-muted" data-testid="held-detail-why">{whyOf(open)}</p>
-          {detailError ? <p class="cs-error cs-wrap" data-testid="held-detail-error">{t('held.detailError', { error: detailError })}</p> : null}
-          {!detail && !detailError ? <p class="cs-status" data-testid="held-detail-loading">{t('held.detailLoading')}</p> : null}
-          {detail && !detail.item ? <p class="cs-empty" data-testid="held-gone">{t('held.gone')}</p> : null}
-          {detail?.item ? <Detail item={detail.item} /> : null}
-        </Confirm>
-      ) : null}
+          <SheetHeader className="border-b border-border px-6 py-4">
+            <div className="flex items-start justify-between gap-2">
+              <SheetTitle className="min-w-0 font-mono [overflow-wrap:anywhere]">{open?.key ?? ''}</SheetTitle>
+              <Button variant="ghost" size="icon" className="shrink-0" data-testid="held-detail-close" aria-label={t('held.close')} onClick={close}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <SheetDescription data-testid="held-detail-why">{open ? whyOf(open) : ''}</SheetDescription>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm">
+            {detailError ? <Note tone="error" testId="held-detail-error">{t('held.detailError', { error: detailError })}</Note> : null}
+            {open && !detail && !detailError ? (
+              <div data-testid="held-detail-loading" className="min-h-[16rem]"><LoadingState label={t('held.detailLoading')} className="min-h-[16rem]" /></div>
+            ) : null}
+            {detail && !detail.item ? (
+              <div data-testid="held-gone" className="min-h-[8rem]"><StripedEmpty className="min-h-[8rem] p-4 text-center">{t('held.gone')}</StripedEmpty></div>
+            ) : null}
+            {detail?.item ? <Detail item={detail.item} /> : null}
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }
@@ -327,12 +392,15 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
 /** A checkbox above a table: show only the rows that differ. */
 function OnlyDiff({ id, on, onChange }: { id: string; on: boolean; onChange: (on: boolean) => void }) {
   return (
-    <label class="cs-check">
-      <input type="checkbox" data-testid={id} checked={on} onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)} />
+    <Label className="flex items-center gap-2 font-normal">
+      <Checkbox data-testid={id} checked={on} onCheckedChange={(v) => onChange(v === true)} />
       {t('held.onlyDiff')}
-    </label>
+    </Label>
   );
 }
+
+const statusTone = (s: string) => (s === 'match' ? undefined : 'text-warning');
+const SUBHEAD = 'm-0 mt-2 text-sm font-semibold';
 
 function Detail({ item }: { item: HeldItem }) {
   const findings = findingsOf(item.findings);
@@ -346,74 +414,78 @@ function Detail({ item }: { item: HeldItem }) {
   };
   const fields = check ? check.fields.filter((f) => !fieldsDiff || f.status !== 'match') : [];
   const results = check ? check.results.filter((r) => !resultsDiff || r.status !== 'match') : [];
-  const statusClass = (s: string) => (s === 'match' ? undefined : 'cs-sev-warn');
+  const pagedFindings = usePaged(findings);
+  const pagedFields = usePaged(fields);
+  const pagedResults = usePaged(results);
   return (
     <>
-      {item.reason === 'error' ? <p class="cs-error cs-wrap" data-testid="held-error">{t('held.errorLine', { code: item.error ?? '' })}</p> : null}
+      {item.reason === 'error' ? <Note tone="error" testId="held-error">{t('held.errorLine', { code: item.error ?? '' })}</Note> : null}
 
-      <h3 class="cs-subhead">{t('held.findings')}</h3>
-      {findings.length === 0 ? <p class="cs-muted" data-testid="held-findings-none">{t('held.findingsNone')}</p> : (
-        // Each table is a stack of blocks below 640 pixels: each cell names its column (styles.css).
-        <div class="cs-table-wrap cs-stack-wrap">
-          <table class="cs-table cs-stack" data-testid="held-findings">
-            <thead>
-              <tr>
-                <th scope="col">{H.severity}</th>
-                <th scope="col">{H.message}</th>
-                <th scope="col">{H.values}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {findings.map((f, i) => (
-                <tr key={i} data-severity={f.severity}>
-                  <td data-label={H.severity} data-head class={f.severity === 'error' ? 'cs-sev-error' : f.severity === 'warn' ? 'cs-sev-warn' : undefined}>{severityName(f.severity)}</td>
-                  <td data-label={H.message} class="cs-cell-wrap">
+      <h3 className={SUBHEAD}>{t('held.findings')}</h3>
+      {findings.length === 0 ? <Note tone="muted" testId="held-findings-none">{t('held.findingsNone')}</Note> : (
+        // Each table is a stack of blocks on a phone: each cell names its column (parts.tsx).
+        <div className="flex flex-col border-y border-border">
+          <Table data-testid="held-findings" data-stack="" className={STACK_TABLE}>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead scope="col">{H.severity}</TableHead>
+                <TableHead scope="col">{H.message}</TableHead>
+                <TableHead scope="col">{H.values}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pagedFindings.shown.map((f, i) => (
+                <TableRow key={i} data-severity={f.severity}>
+                  <TableCell data-label={H.severity} className={cn(STACK_CELL, 'font-medium', f.severity === 'error' ? 'text-destructive' : f.severity === 'warn' ? 'text-warning' : undefined)}>{severityName(f.severity)}</TableCell>
+                  <TableCell data-label={H.message} className={STACK_CELL}>
                     {f.message}
                     {/* The rule's code: the message already says it in words. */}
-                    {f.rule ? <span class="cs-code">{f.rule}</span> : null}
-                  </td>
-                  <td data-label={H.values} class="cs-cell-wrap">
-                    {f.values.map((line, j) => <span key={j} class="cs-line">{line}</span>)}
-                  </td>
-                </tr>
+                    {f.rule ? <span className="block font-mono text-xs text-muted-foreground" data-part="code">{f.rule}</span> : null}
+                  </TableCell>
+                  <TableCell data-label={H.values} className={STACK_CELL}>
+                    {f.values.map((line, j) => <span key={j} className="block" data-part="line">{line}</span>)}
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
+          {pagedFindings.bar()}
         </div>
       )}
 
-      <h3 class="cs-subhead">{t('held.check')}</h3>
-      {!check ? <p class="cs-muted" data-testid="held-check-none">{t('held.checkNone')}</p> : (
+      <h3 className={SUBHEAD}>{t('held.check')}</h3>
+      {!check ? <Note tone="muted" testId="held-check-none">{t('held.checkNone')}</Note> : (
         <>
-          <p data-testid="held-check-status" class="cs-row-title">{verdictName(check.status)}</p>
-          {check.status === 'unchecked' ? <p class="cs-muted" data-testid="held-check-unchecked">{t('held.checkUnchecked')}</p> : null}
+          <p className="m-0 font-medium" data-testid="held-check-status">{verdictName(check.status)}</p>
+          {check.status === 'unchecked' ? <Note tone="muted" testId="held-check-unchecked">{t('held.checkUnchecked')}</Note> : null}
           {check.fields.length > 0 ? (
             <>
               <OnlyDiff id="held-check-diff" on={fieldsDiff} onChange={setFieldsDiff} />
-              {fields.length === 0 ? <p class="cs-muted" data-testid="held-check-same">{t('held.noDifferences')}</p> : (
-                <div class="cs-table-wrap cs-stack-wrap">
-                  <table class="cs-table cs-stack" data-testid="held-check-fields">
-                    <thead>
-                      <tr>
-                        <th scope="col">{H.field}</th>
-                        <th scope="col">{H.source}</th>
-                        <th scope="col">{H.reference}</th>
-                        <th scope="col">{H.status}</th>
-                        <th scope="col">{H.reason}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {fields.map((f, i) => (
-                        <tr key={i} data-status={f.status}>
-                          <td data-label={H.field} data-head class="cs-cell-name">{fieldName(f.field)}</td>
-                          <td data-label={H.source} data-labelled class="cs-cell-wrap">{sideValue(f.source)}</td>
-                          <td data-label={H.reference} data-labelled class="cs-cell-wrap">{sideValue(f.reference)}</td>
-                          <td data-label={H.status} data-head class={statusClass(f.status)}>{cmpName(f.status)}</td>
-                          <td data-label={H.reason} class="cs-cell-wrap cs-cell-reason">{f.reason}</td>
-                        </tr>
+              {fields.length === 0 ? <Note tone="muted" testId="held-check-same">{t('held.noDifferences')}</Note> : (
+                <div className="flex flex-col border-y border-border">
+                  <Table data-testid="held-check-fields" data-stack="" className={STACK_TABLE}>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead scope="col">{H.field}</TableHead>
+                        <TableHead scope="col">{H.source}</TableHead>
+                        <TableHead scope="col">{H.reference}</TableHead>
+                        <TableHead scope="col">{H.status}</TableHead>
+                        <TableHead scope="col">{H.reason}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {pagedFields.shown.map((f, i) => (
+                        <TableRow key={i} data-status={f.status}>
+                          <TableCell data-label={H.field} className={cn(STACK_CELL, 'font-medium')}>{fieldName(f.field)}</TableCell>
+                          <TableCell data-label={H.source} className={STACK_CELL}>{sideValue(f.source)}</TableCell>
+                          <TableCell data-label={H.reference} className={STACK_CELL}>{sideValue(f.reference)}</TableCell>
+                          <TableCell data-label={H.status} className={cn(STACK_CELL, statusTone(f.status))}>{cmpName(f.status)}</TableCell>
+                          <TableCell data-label={H.reason} className={STACK_CELL}>{f.reason}</TableCell>
+                        </TableRow>
                       ))}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
+                  {pagedFields.bar()}
                 </div>
               )}
             </>
@@ -421,44 +493,45 @@ function Detail({ item }: { item: HeldItem }) {
 
           {check.hasResults ? (
             <>
-              <h3 class="cs-subhead">{t('held.results')}</h3>
+              <h3 className={SUBHEAD}>{t('held.results')}</h3>
               {check.summary ? (
-                <p class="cs-muted" data-testid="held-results-summary">
+                <Note tone="muted" testId="held-results-summary">
                   {t('held.resultsSummary', {
                     total: formatNumber(check.summary.total), match: formatNumber(check.summary.match), mismatch: formatNumber(check.summary.mismatch),
                     onlySource: formatNumber(check.summary.onlySource), onlyReference: formatNumber(check.summary.onlyReference),
                   })}
-                </p>
+                </Note>
               ) : null}
-              {check.results.length === 0 ? <p class="cs-muted" data-testid="held-results-none">{t('held.resultsNone')}</p> : (
+              {check.results.length === 0 ? <Note tone="muted" testId="held-results-none">{t('held.resultsNone')}</Note> : (
                 <>
                   <OnlyDiff id="held-results-diff" on={resultsDiff} onChange={setResultsDiff} />
-                  {results.length === 0 ? <p class="cs-muted" data-testid="held-results-same">{t('held.noDifferences')}</p> : (
-                    <div class="cs-table-wrap cs-stack-wrap">
-                      <table class="cs-table cs-stack" data-testid="held-results">
-                        <thead>
-                          <tr>
-                            <th scope="col">{H.result}</th>
-                            <th scope="col">{H.field}</th>
-                            <th scope="col">{H.source}</th>
-                            <th scope="col">{H.reference}</th>
-                            <th scope="col">{H.status}</th>
-                            <th scope="col">{H.reason}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {results.map((r, i) => (
-                            <tr key={i} data-status={r.status}>
-                              <td data-label={H.result} data-head class="cs-cell-name">{r.name}</td>
-                              <td data-label={H.field} data-labelled>{r.field ? fieldName(r.field) : ''}</td>
-                              <td data-label={H.source} data-labelled class="cs-cell-wrap">{r.field ? sideValue(r.source) : ''}</td>
-                              <td data-label={H.reference} data-labelled class="cs-cell-wrap">{r.field ? sideValue(r.reference) : ''}</td>
-                              <td data-label={H.status} data-head class={statusClass(r.status)}>{cmpName(r.status)}</td>
-                              <td data-label={H.reason} class="cs-cell-wrap cs-cell-reason">{r.reason}</td>
-                            </tr>
+                  {results.length === 0 ? <Note tone="muted" testId="held-results-same">{t('held.noDifferences')}</Note> : (
+                    <div className="flex flex-col border-y border-border">
+                      <Table data-testid="held-results" data-stack="" className={STACK_TABLE}>
+                        <TableHeader>
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead scope="col">{H.result}</TableHead>
+                            <TableHead scope="col">{H.field}</TableHead>
+                            <TableHead scope="col">{H.source}</TableHead>
+                            <TableHead scope="col">{H.reference}</TableHead>
+                            <TableHead scope="col">{H.status}</TableHead>
+                            <TableHead scope="col">{H.reason}</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {pagedResults.shown.map((r, i) => (
+                            <TableRow key={i} data-status={r.status}>
+                              <TableCell data-label={H.result} className={cn(STACK_CELL, 'font-medium')}>{r.name}</TableCell>
+                              <TableCell data-label={H.field} className={STACK_CELL}>{r.field ? fieldName(r.field) : ''}</TableCell>
+                              <TableCell data-label={H.source} className={STACK_CELL}>{r.field ? sideValue(r.source) : ''}</TableCell>
+                              <TableCell data-label={H.reference} className={STACK_CELL}>{r.field ? sideValue(r.reference) : ''}</TableCell>
+                              <TableCell data-label={H.status} className={cn(STACK_CELL, statusTone(r.status))}>{cmpName(r.status)}</TableCell>
+                              <TableCell data-label={H.reason} className={STACK_CELL}>{r.reason}</TableCell>
+                            </TableRow>
                           ))}
-                        </tbody>
-                      </table>
+                        </TableBody>
+                      </Table>
+                      {pagedResults.bar()}
                     </div>
                   )}
                 </>

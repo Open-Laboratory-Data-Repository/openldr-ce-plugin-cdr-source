@@ -1,12 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun, HeldItem, HeldRow } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
+import { chooseOption, readOptions } from './testing/ui';
 
 // Layer proven here: the Held back tab's own logic against a fake SDK, in jsdom. Not proven:
 // CE's held store, the iframe, layout at phone width, real findings from a real decode.
-// Every value below is made up.
+// Every value below is made up. Selects and the sheet are Radix parts drawn into document.body.
 
 const copies = [copyRun({ id: 'cp1', connectorId: 'ms' }), copyRun({ id: 'cp2', connectorId: 'ref', options: { role: 'reference', requestIdPrefix: 'TZ' } })];
 const runs = [checkRun({ status: 'completed' })];
@@ -48,7 +49,7 @@ const item = (over: Partial<HeldItem> = {}): HeldItem => ({
 
 const pane = () => within(screen.getByTestId('held-panel'));
 const byId = (id: string) => screen.getByTestId(id);
-const choose = (id: string, value: string) => fireEvent.change(byId(id), { target: { value } });
+const choose = (id: string, value: string) => chooseOption(byId(id), value);
 const keysShown = () => within(byId('held-table')).getAllByRole('row').slice(1).map((r) => r.getAttribute('data-key'));
 
 async function openHeld(check: Partial<FakeCheck> = {}) {
@@ -107,7 +108,7 @@ describe('the Held back tab', () => {
     const held = heldOver(all);
     await openHeld({ held });
     await waitFor(() => expect(keysShown()).toHaveLength(25));
-    expect([...(byId('held-filter') as HTMLSelectElement).options].map((o) => o.textContent))
+    expect(readOptions(byId('held-filter')).map(([, text]) => text))
       .toEqual(['All', 'Held by rules', 'Held by check', 'Held by rules and check', 'Error']);
     fireEvent.click(byId('held-next'));
     await waitFor(() => expect(byId('held-range').textContent).toBe('26 to 32 of 32'));
@@ -148,11 +149,11 @@ describe('the Held back tab', () => {
     // The rule code sits small under the message, which already says it in words.
     expect(findings).toEqual([
       ['Error', 'No specimen is recorded for an ordered test.specimen_missing', ''],
-      ['Warning', 'Dates are out of order.dates_out_of_order', 'panel_code: FBCregistered: 03/04/2019 08:15analysed: 2019-03-03T10:00'],
+      ['Warning', 'Dates are out of order.dates_out_of_order', 'Test panel: FBCregistered: 03/04/2019 08:15analysed: 2019-03-03T10:00'],
       ['grave', 'Made up.new_rule', 'count: 2ok: falselist: a, b'],
     ]);
     expect(within(byId('held-findings')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Severity', 'Message', 'Values']);
-    expect(byId('held-findings').querySelector('.cs-code')!.textContent).toBe('specimen_missing');
+    expect(byId('held-findings').querySelector('[data-part="code"]')!.textContent).toBe('specimen_missing');
 
     expect(byId('held-check-status').textContent).toBe('Failed');
     const fieldTable = byId('held-check-fields');
@@ -255,7 +256,7 @@ describe('the Held back tab', () => {
 });
 
 describe('the Held back tab after review', () => {
-  const lines = (cell: Element) => [...cell.querySelectorAll('.cs-line')].map((l) => l.textContent);
+  const lines = (cell: Element) => [...cell.querySelectorAll('[data-part="line"]')].map((l) => l.textContent);
 
   it('reads the runs again when the tab comes back to the front', async () => {
     const list: CheckRun[] = [];
@@ -335,7 +336,7 @@ describe('the Held back tab after review', () => {
     await screen.findByTestId('held-results');
     for (const id of ['held-findings', 'held-check-fields', 'held-results']) {
       const table = byId(id);
-      expect(table.classList.contains('cs-stack')).toBe(true);
+      expect(table.hasAttribute('data-stack')).toBe(true);
       const heads = [...table.querySelectorAll('th')].map((h) => h.textContent);
       for (const row of table.querySelectorAll('tbody tr')) {
         expect([...row.querySelectorAll('td')].map((c) => c.getAttribute('data-label'))).toEqual(heads);
@@ -349,8 +350,8 @@ describe('the Held back tab after review', () => {
     await screen.findByTestId('held-results');
     const count = (id: string) => byId(id).querySelectorAll('tbody tr').length;
     for (const [box, table, all, diff] of [['held-check-diff', 'held-check-fields', 3, 2], ['held-results-diff', 'held-results', 3, 2]] as const) {
-      const input = byId(box) as HTMLInputElement;
-      expect(input.checked).toBe(false);
+      const input = byId(box);
+      expect(input.getAttribute('aria-checked')).toBe('false');
       expect(input.closest('label')!.textContent).toBe('Only differences');
       expect(count(table)).toBe(all);
       fireEvent.click(input);
@@ -359,3 +360,71 @@ describe('the Held back tab after review', () => {
     }
   });
 });
+
+describe('the Held back tab: fixes of P3', () => {
+  const lines = (cell: Element) => [...cell.querySelectorAll('[data-part="line"]')].map((l) => l.textContent);
+  const valueCells = () => [...byId('held-findings').querySelectorAll('tbody tr')].map((r) => r.querySelectorAll('td')[2]!);
+
+  it('goes back to the first page when the total drops to zero', async () => {
+    const all = rows(30);
+    const held = heldOver(all);
+    await openHeld({ held });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    fireEvent.click(byId('held-next'));
+    await waitFor(() => expect(keysShown()[0]).toBe('REQ0026'));
+    all.splice(0);
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-held'));
+    expect((await pane().findByTestId('held-empty')).textContent).toMatch(/Nothing is held back/);
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith({ copyId: 'cp1', offset: 0, limit: 25 }));
+  });
+
+  it('shows what CE answered when its total and its rows do not agree, not the old page', async () => {
+    // A CE that counts 30 but has no row past the first 25.
+    const held = vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => ({ rows: input.offset === 0 ? rows(25) : [], total: 30 }));
+    await openHeld({ held });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    fireEvent.click(byId('held-next'));
+    expect(await pane().findByTestId('held-empty')).toBeTruthy();
+    expect(pane().queryByTestId('held-table')).toBeNull();
+    expect(pane().queryByTestId('held-list-loading')).toBeNull();
+  });
+
+  it('draws details that are a plain list, names known keys and leaves out empty ones', async () => {
+    const heldItem = async () => item({
+      findings: [
+        { class: 'a', severity: 'warn', message: 'List.', details: ['A', 'B', 3] },
+        { class: 'b', severity: 'warn', message: 'Where.', panel_code: 'FBC', panel_index: 2, observation_code: 'WBC', details: { ward: 'W9', empty: [], none: {} } },
+      ],
+    });
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    const cells = valueCells();
+    expect(lines(cells[0]!)).toEqual(['A, B, 3']);
+    expect(lines(cells[1]!)).toEqual(['Test panel: FBC', 'Panel number: 2', 'Test code: WBC', 'Ward: W9']);
+  });
+
+  it('shows an empty source or reference value as (none), so its line still shows on a phone', async () => {
+    const heldItem = async () => item({
+      check: { status: 'failed', fields: [{ field: 'ward', status: 'mismatch', source: '', v1: 'Ward nine' }] },
+    });
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-check-fields');
+    const cells = [...byId('held-check-fields').querySelectorAll('tbody td')].map((c) => c.textContent);
+    expect(cells.slice(0, 3)).toEqual(['Ward', '(none)', 'Ward nine']);
+  });
+
+  it('pages a long list of findings in its sheet', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ class: `r${i}`, severity: 'info', message: `m${i}`, details: {} }));
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => item({ findings: many }) });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    expect(byId('held-findings').querySelectorAll('tbody tr')).toHaveLength(25);
+    const next = within(byId('held-detail')).getAllByRole('button', { name: 'Next page' })[0]!;
+    await act(async () => { fireEvent.click(next); });
+    expect(byId('held-findings').querySelectorAll('tbody tr')).toHaveLength(5);
+  });
+});
+

@@ -1,11 +1,14 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun } from './api';
+import { NO_REFERENCE } from './CheckPanel';
+import { chooseOption, pressMenu, readOptions, valueOf } from './testing/ui';
 import { checkRun, copyRun, setupFake, type FakeCheck } from './testing/fake';
 
 // Layer proven here: the Check tab's own logic against a fake SDK, in jsdom. Not proven: CE's
 // check operations, the iframe, layout at phone width. The browser check on a live CE covers those.
+// Selects and menus are Radix parts drawn into document.body; testing/ui.ts drives them.
 
 const source = copyRun({ id: 'cp1', connectorId: 'ms' });
 const reference = copyRun({ id: 'cp2', connectorId: 'ref', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
@@ -13,13 +16,13 @@ const unfinished = copyRun({ id: 'cp3', connectorId: 'ms2', status: 'running' })
 const unfinishedRef = copyRun({ id: 'cp4', connectorId: 'ms2', status: 'stopped', options: { role: 'reference', requestIdPrefix: 'X' } });
 const allCopies = [source, reference, unfinished, unfinishedRef];
 
-const pane = () => within(screen.getByTestId('check-panel'));
+const pane = () => screen;
 const byId = (id: string) => pane().getByTestId(id);
-const click = (id: string) => fireEvent.click(byId(id));
+const click = (id: string) => (id === 'check-actions' ? pressMenu(byId(id)) : fireEvent.click(byId(id)));
 const type = (id: string, value: string) => fireEvent.input(byId(id), { target: { value } });
-const choose = (id: string, value: string) => fireEvent.change(byId(id), { target: { value } });
-const optionTexts = (id: string) => [...(byId(id) as HTMLSelectElement).options].map((o) => o.textContent);
-const optionValues = (id: string) => [...(byId(id) as HTMLSelectElement).options].map((o) => o.value);
+const choose = (id: string, value: string) => chooseOption(byId(id), value);
+const optionTexts = (id: string) => readOptions(byId(id)).map(([, text]) => text);
+const optionValues = (id: string) => readOptions(byId(id)).map(([value]) => value);
 const menuItems = () => pane().queryAllByRole('menuitem').map((i) => i.getAttribute('data-testid'));
 
 async function openCheck(check: Partial<FakeCheck> = {}, copies = allCopies) {
@@ -44,7 +47,7 @@ describe('the Check tab', () => {
     await openCheck();
     expect(optionValues('check-source')).toEqual(['cp1']);
     expect(optionTexts('check-source')).toEqual(['Main source']);
-    expect(optionValues('check-reference')).toEqual(['', 'cp2']);
+    expect(optionValues('check-reference')).toEqual([NO_REFERENCE, 'cp2']);
     expect(optionTexts('check-reference')).toEqual(['This site has no reference', 'Old warehouse']);
   });
 
@@ -76,6 +79,8 @@ describe('the Check tab', () => {
   it('sends a null reference when the site has none, and the second point of care form when chosen', async () => {
     const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
     await openCheck({ start });
+    // The reference starts on the finished reference copy; this site says it has none.
+    choose('check-reference', NO_REFERENCE);
     fillGood();
     choose('check-opt-pocFormat', 'district_facility_ward');
     click('check-actions');
@@ -103,8 +108,8 @@ describe('the Check tab', () => {
     await openCheck({ list: async () => [live], status: async () => current, stop });
     expect((byId('check-opt-labCode') as HTMLInputElement).value).toBe('TDS');
     expect((byId('check-opt-labCode') as HTMLInputElement).readOnly).toBe(true);
-    expect((byId('check-reference') as HTMLSelectElement).value).toBe('cp2');
-    expect((byId('check-reference') as HTMLSelectElement).disabled).toBe(true);
+    expect(valueOf(byId('check-reference'))).toBe('cp2');
+    expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(true);
     click('check-actions');
     expect(menuItems()).toEqual(['check-stop']);
     click('check-stop');
@@ -206,8 +211,8 @@ describe('the Check tab after review', () => {
     choose('check-source', 'cp5');
     fireEvent.click(screen.getByTestId('tab-copy'));
     fireEvent.click(screen.getByTestId('tab-check'));
-    await new Promise((r) => setTimeout(r, 20));
-    expect((byId('check-source') as HTMLSelectElement).value).toBe('cp5');
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(valueOf(byId('check-source'))).toBe('cp5');
   });
 
   it('shows no problem under a field the user has not touched', async () => {
@@ -245,7 +250,7 @@ describe('the Check tab after review', () => {
     choose('check-reference', 'cp2');
     expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
     type('check-opt-requestIdPrefix', 'MINE');
-    choose('check-reference', '');
+    choose('check-reference', NO_REFERENCE);
     choose('check-reference', 'cp2');
     expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('MINE');
   });
@@ -287,7 +292,7 @@ describe('the Check tab after review', () => {
     const withTotal = copyRun({ id: 'cp1', connectorId: 'ms', sets: { requests: { keys: 20053, rows: 1, bytes: 1, skipped: 0, done: true } } });
     const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
     await openCheck({ list: async () => [run], status: async () => run }, [withTotal, reference]);
-    expect(byId('check-progress').textContent).toBe('18,500 of 20,053 requests read');
+    expect(byId('check-progress').textContent).toBe('18,500 of 20,053 requests read (92%)');
     const bar = byId('check-bar');
     expect(bar.getAttribute('role')).toBe('progressbar');
     expect(bar.getAttribute('aria-valuenow')).toBe('18500');
@@ -301,4 +306,115 @@ describe('the Check tab after review', () => {
     expect(byId('check-progress').textContent).toBe('18,500 requests read');
     expect(pane().queryByTestId('check-bar')).toBeNull();
   });
+
+  it('shows only the count read, with no bar, when the total is below the count read', async () => {
+    const small = copyRun({ id: 'cp1', connectorId: 'ms', sets: { requests: { keys: 18000, rows: 1, bytes: 1, skipped: 0, done: true } } });
+    const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
+    await openCheck({ list: async () => [run], status: async () => run }, [small, reference]);
+    expect(byId('check-progress').textContent).toBe('18,500 requests read');
+    expect(pane().queryByTestId('check-bar')).toBeNull();
+  });
 });
+
+describe('the Check tab: percent read', () => {
+  async function progressFor(read: number, total: number | null, status: CheckRun['status'] = 'running') {
+    const sets: Record<string, { keys: number; rows: number; bytes: number; skipped: number; done: boolean }> = total === null
+      ? { parameters: { keys: 5, rows: 5, bytes: 1, skipped: 0, done: true } }
+      : { requests: { keys: total, rows: 1, bytes: 1, skipped: 0, done: true } };
+    const src = copyRun({ id: 'cp1', connectorId: 'ms', sets, setOrder: Object.keys(sets) });
+    const run = checkRun({ status, counts: { ...checkRun().counts, read } });
+    await openCheck({ list: async () => [run], status: async () => run }, [src, reference]);
+    return { line: byId('check-progress').textContent, bar: pane().queryByTestId('check-bar') };
+  }
+
+  it('shows the whole percent, rounded down, and gives the bar the same value', async () => {
+    const { line, bar } = await progressFor(13000, 20053);
+    expect(line).toBe('13,000 of 20,053 requests read (64%)');
+    expect(bar!.getAttribute('data-percent')).toBe('64');
+    expect((bar!.firstElementChild as HTMLElement).style.width).toBe('64%');
+  });
+
+  it('shows 99% at 99.9%, never rounding up to 100%', async () => {
+    const { line, bar } = await progressFor(19980, 20000);
+    expect(line).toBe('19,980 of 20,000 requests read (99%)');
+    expect(bar!.getAttribute('data-percent')).toBe('99');
+  });
+
+  it('shows 100% for a finished run that read every request', async () => {
+    const { line, bar } = await progressFor(20053, 20053, 'completed');
+    expect(line).toBe('20,053 of 20,053 requests read (100%)');
+    expect(bar!.getAttribute('data-percent')).toBe('100');
+  });
+
+  it('shows no percent when the total is not known', async () => {
+    const { line, bar } = await progressFor(18500, null);
+    expect(line).toBe('18,500 requests read');
+    expect(line).not.toMatch(/%/);
+    expect(bar).toBeNull();
+  });
+
+  it('puts the percent in each language', async () => {
+    for (const [locale, want] of [['fr', /\(64\s%\)/], ['pt', /\(64%\)/]] as const) {
+      resetLocale();
+      const src = copyRun({ id: 'cp1', connectorId: 'ms', sets: { requests: { keys: 20053, rows: 1, bytes: 1, skipped: 0, done: true } } });
+      const run = checkRun({ counts: { ...checkRun().counts, read: 13000 } });
+      setupFake({ copies: [src, reference], check: { list: async () => [run], status: async () => run }, locale });
+      const view = render(<App pollMs={5} />);
+      await screen.findByTestId('copy-panel');
+      fireEvent.click(screen.getByTestId('tab-check'));
+      expect((await screen.findByTestId('check-progress')).textContent).toMatch(want);
+      view.unmount();
+    }
+  });
+});
+
+describe('the Check tab: fixes of P3', () => {
+  it('starts the reference on the first finished reference copy, with its prefix', async () => {
+    await openCheck();
+    expect(valueOf(byId('check-reference'))).toBe('cp2');
+    expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
+  });
+
+  it('starts on "no reference" when no reference copy has finished', async () => {
+    await openCheck({}, [source, unfinishedRef]);
+    expect(valueOf(byId('check-reference'))).toBe(NO_REFERENCE);
+  });
+
+  it('keeps the lists shown when a read on return to the tab fails', async () => {
+    let fail = false;
+    const run = checkRun({ status: 'completed' });
+    const list = vi.fn(async () => { if (fail) throw new Error('RUNS_DOWN'); return [run]; });
+    await openCheck({ list, status: async () => run });
+    expect(byId('check-status').textContent).toBe('Finished');
+    fail = true;
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await waitFor(() => expect(pane().queryByTestId('check-load-error')).not.toBeNull());
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // The run and the copies are still there: the tab did not fall back to "no copy has finished".
+    expect(byId('check-status').textContent).toBe('Finished');
+    expect(valueOf(byId('check-source'))).toBe('cp1');
+    expect(pane().queryByTestId('check-none')).toBeNull();
+  });
+
+  it('does not let a list read that a start overtook hide the run just started', async () => {
+    let answer: (v: CheckRun[]) => void = () => {};
+    let calls = 0;
+    const list = vi.fn(() => (calls++ === 0 ? Promise.resolve([] as CheckRun[]) : new Promise<CheckRun[]>((resolve) => { answer = resolve; })));
+    const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+    // Status reads never answer, so only the list read can change the run shown.
+    await openCheck({ list, start, status: () => new Promise<CheckRun | null>(() => {}) });
+    // Back to the tab: a read of the lists starts, and is slow.
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    fillGood();
+    click('check-actions');
+    click('check-start');
+    await waitFor(() => expect(byId('check-status').textContent).toMatch(/Queued/));
+    // The old read answers now, from before the start: no run.
+    await act(async () => { answer([]); await new Promise((r) => setTimeout(r, 20)); });
+    expect(pane().queryByTestId('check-status')?.textContent).toMatch(/Queued/);
+  });
+});
+

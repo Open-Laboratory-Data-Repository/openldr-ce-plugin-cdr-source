@@ -1,12 +1,18 @@
-import { Fragment } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { cn } from '@/lib/cn';
 import { api, type AllowedConnector, type DiagnoseResult } from './api';
 import { problems, ROLE_FIELDS, type CopyRole, type OptionsField, type OptionsForm } from './options';
 import { has, t } from './i18n';
+import { Dot, DotsMenu, FieldCell, FormGrid, Heading, Help, MenuItem, Note, Problem } from './parts';
+import { StripedEmpty } from '@/components/ui/striped-empty';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** Pick one of the connectors an admin allowed, and optionally test it. */
+/** Pick one of the connectors an admin allowed, and optionally test it from its dots menu. */
 export function SourceStep({ connectors, connectorId, onPick, disabled = false }: {
   connectors: AllowedConnector[];
   connectorId: string | null;
@@ -17,6 +23,9 @@ export function SourceStep({ connectors, connectorId, onPick, disabled = false }
   const [diag, setDiag] = useState<DiagnoseResult | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const statusLine = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => { setDiag(null); setError(null); }, [connectorId]);
 
@@ -35,9 +44,11 @@ export function SourceStep({ connectors, connectorId, onPick, disabled = false }
 
   if (connectors.length === 0) {
     return (
-      <section class="cs-section">
-        <h2>{t('source.heading')}</h2>
-        <p class="cs-empty" data-testid="source-none">{t('source.none')}</p>
+      <section className="flex flex-col gap-2">
+        <Heading>{t('source.heading')}</Heading>
+        <div data-testid="source-none" className="min-h-[8rem]">
+          <StripedEmpty className="min-h-[8rem] p-4 text-center">{t('source.none')}</StripedEmpty>
+        </div>
       </section>
     );
   }
@@ -46,50 +57,67 @@ export function SourceStep({ connectors, connectorId, onPick, disabled = false }
   const stepName = (id: string) => (has(`diag.${id}`) ? t(`diag.${id}`) : id);
 
   return (
-    <section class="cs-section">
-      <h2>{t('source.heading')}</h2>
-      <p class="cs-help">{t('source.help')}</p>
-      <div class="cs-choices" role="radiogroup" aria-label={t('source.heading')}>
-        {connectors.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            role="radio"
-            aria-checked={c.id === connectorId}
-            class={`cs-choice${c.id === connectorId ? ' cs-choice-on' : ''}`}
-            data-testid={`connector-${c.id}`}
-            disabled={disabled}
-            onClick={() => { if (!disabled) onPick(c.id); }}
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <Heading>{t('source.heading')}</Heading>
+        {connectorId ? (
+          <DotsMenu
+            testId="diag-menu"
+            label={t('source.menu')}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            disabled={running}
+            triggerRef={menuButton}
+            fallback={() => statusLine.current}
           >
-            <span class="cs-choice-name">{c.name}</span>
-            {c.type ? <span class="cs-muted">{c.type}</span> : null}
-          </button>
-        ))}
+            <MenuItem data-testid="diag-run" onSelect={() => { void check(connectorId); }}>{t('source.check')}</MenuItem>
+          </DotsMenu>
+        ) : null}
+      </div>
+      <Help>{t('source.help')}</Help>
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t('source.heading')}>
+        {connectors.map((c) => {
+          const on = c.id === connectorId;
+          return (
+            <Button
+              key={c.id}
+              type="button"
+              variant="outline"
+              role="radio"
+              aria-checked={on}
+              className={cn('h-auto min-w-0 max-w-full flex-col items-start gap-0 whitespace-normal py-2 text-left', on && 'border-primary bg-accent')}
+              data-testid={`connector-${c.id}`}
+              disabled={disabled}
+              onClick={() => { if (!disabled) onPick(c.id); }}
+            >
+              <span className="font-medium [overflow-wrap:anywhere]">{c.name}</span>
+              {c.type ? <span className="text-xs font-normal text-muted-foreground">{c.type}</span> : null}
+            </Button>
+          );
+        })}
       </div>
 
       {connectorId ? (
-        <div class="cs-block">
-          <button type="button" class="cs-btn cs-btn-plain" data-testid="diag-run" disabled={running} onClick={() => { void check(connectorId); }}>
-            {running ? t('source.checking') : t('source.check')}
-          </button>
-          {error ? <p class="cs-error" data-testid="diag-error">{t('source.checkError', { error })}</p> : null}
+        <div className="flex flex-col gap-2">
+          <Note tone="muted" ref={statusLine} role="status" tabIndex={-1} className="outline-none">{running ? t('source.checking') : null}</Note>
+          {error ? <Note tone="error" testId="diag-error">{t('source.checkError', { error })}</Note> : null}
           {diag ? (
             <>
-              <ul class="cs-rows">
+              <ul className="m-0 flex list-none flex-col gap-1 p-0">
                 {diag.steps.map((s) => (
-                  <li key={s.id} data-testid={`diag-step-${s.id}`} data-status={s.status}>
-                    <span class={`cs-dot cs-dot-${s.status}`} aria-hidden="true" />
-                    <span class="cs-row-main">
-                      <span class="cs-row-title">{stepName(s.id)}</span>
-                      {s.detail ? <span class="cs-muted cs-wrap">{s.detail}</span> : null}
+                  <li key={s.id} className="flex items-start gap-2 text-sm" data-testid={`diag-step-${s.id}`} data-status={s.status}>
+                    <Dot tone={s.status} />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="font-medium">{stepName(s.id)}</span>
+                      {s.detail ? <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{s.detail}</span> : null}
                     </span>
-                    <span class="cs-muted">{t(`status.${s.status}`)}</span>
+                    <span className="text-xs text-muted-foreground">{t(`status.${s.status}`)}</span>
                   </li>
                 ))}
               </ul>
-              <p class={failed ? 'cs-error' : 'cs-ok'} data-testid="diag-summary">
+              <Note tone={failed ? 'error' : 'ok'} testId="diag-summary">
                 {failed ? t('source.checkFailed', { step: stepName(failed.id) }) : t('source.checkPassed')}
-              </p>
+              </Note>
             </>
           ) : null}
         </div>
@@ -119,49 +147,51 @@ export function OptionsStep({ form, onChange, heading, readOnly = false, idPrefi
 }) {
   const wrong = readOnly ? {} : problems(form);
   return (
-    <section class="cs-section">
-      <h2>{heading}</h2>
-      <div class="cs-form">
-        <label for={`${idPrefix}-role`}>{t('options.role')}</label>
-        <div class="cs-field">
-          <select
-            id={`${idPrefix}-role`}
-            class="cs-input"
+    <section className="flex flex-col gap-3">
+      <Heading>{heading}</Heading>
+      <FormGrid>
+        <Label htmlFor={`${idPrefix}-role`} className="whitespace-nowrap">{t('options.role')}</Label>
+        <FieldCell>
+          {/* A select has no read-only state, so a locked form disables it. */}
+          <Select
             value={form.role}
-            data-testid="opt-role"
-            // A select has no read-only state, so a locked form disables it.
             disabled={readOnly}
-            onChange={(e) => { if (!readOnly) onChange({ ...form, role: (e.currentTarget as HTMLSelectElement).value === 'reference' ? 'reference' : 'source' }); }}
+            onValueChange={(v) => { if (!readOnly) onChange({ ...form, role: v === 'reference' ? 'reference' : 'source' }); }}
           >
-            {(['source', 'reference'] as const).map((r) => <option key={r} value={r}>{t(ROLE_NAMES[r])}</option>)}
-          </select>
-          <span class="cs-muted">{t('options.roleHelp')}</span>
-        </div>
+            <SelectTrigger id={`${idPrefix}-role`} data-testid="opt-role" data-value={form.role} className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(['source', 'reference'] as const).map((r) => <SelectItem key={r} value={r} data-value={r}>{t(ROLE_NAMES[r])}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Help>{t('options.roleHelp')}</Help>
+        </FieldCell>
         {ROLE_FIELDS[form.role].map((key) => {
           const problem = wrong[key];
           return (
             <Fragment key={key}>
-              <label for={`${idPrefix}-${key}`}>{t(`options.${key}`)}</label>
-              <div class="cs-field">
-                <input
+              <Label htmlFor={`${idPrefix}-${key}`} className="whitespace-nowrap">{t(`options.${key}`)}</Label>
+              <FieldCell>
+                <Input
                   id={`${idPrefix}-${key}`}
-                  class="cs-input"
                   type="text"
                   value={form[key]}
                   data-testid={`opt-${key}`}
                   aria-invalid={problem !== undefined}
                   readOnly={readOnly}
-                  autocomplete="off"
-                  spellcheck={false}
-                  onInput={(e) => { if (!readOnly) onChange({ ...form, [key]: (e.currentTarget as HTMLInputElement).value }); }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={cn(readOnly && 'bg-muted', problem && 'border-destructive')}
+                  onChange={(e) => { if (!readOnly) onChange({ ...form, [key]: e.currentTarget.value }); }}
                 />
-                {problem ? <span class="cs-problem" data-testid={`problem-${key}`}>{t(problem)}</span> : null}
-                <span class="cs-muted">{t(HELP[key])}</span>
-              </div>
+                {problem ? <Problem testId={`problem-${key}`}>{t(problem)}</Problem> : null}
+                <Help>{t(HELP[key])}</Help>
+              </FieldCell>
             </Fragment>
           );
         })}
-      </div>
+      </FormGrid>
     </section>
   );
 }

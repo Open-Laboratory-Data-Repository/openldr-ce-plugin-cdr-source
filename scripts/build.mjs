@@ -2,7 +2,7 @@
 // Run from the root of this repository with `pnpm build`.
 //
 // Needs the Rust wasm32-wasip1 target (rust-toolchain.toml asks rustup for it). The page imports
-// preact from ui/node_modules, so run `pnpm install` in ui/ once first.
+// React, Radix and Tailwind from ui/node_modules, so run `pnpm install` in ui/ once first.
 //
 // Install the result, with the CE API running, with:
 //   openldr plugin install dist/plugin.wasm
@@ -10,6 +10,8 @@ import { execSync } from 'node:child_process';
 import { mkdirSync, copyFileSync, writeFileSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { build as esbuild } from 'esbuild';
 
 const root = process.cwd();
@@ -26,26 +28,53 @@ const sha = createHash('sha256').update(readFileSync(staged)).digest('hex');
 const ver = (readFileSync(join(root, 'Cargo.toml'), 'utf8').match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
 if (!ver) throw new Error('no version found in Cargo.toml');
 
-// Bundle the page (Preact) and inline its JS and CSS into one ui.html. The host wraps that body
-// in a sandboxed iframe and injects window.openldr.
-const uiSrc = join(root, 'ui', 'src');
+// Bundle the page and inline its JS and CSS into one ui.html. The host wraps that body in a
+// sandboxed iframe and injects window.openldr. The page runs under a policy that loads nothing,
+// so the result holds no URL to fetch, no source map and no dynamic import.
+//
+// The JS: esbuild, as before. It reads ui/tsconfig.json, so the `@/` imports of the copied studio
+// components resolve to ui/src. React is built for production, with no console call.
+// The CSS: Tailwind 4's own compiler (@tailwindcss/node and @tailwindcss/oxide, the two parts the
+// studio's Vite plugin runs), so no Vite build is needed for one page. It reads ui/src/styles.css,
+// finds the class names the sources use, and writes only those, minified.
+const uiDir = join(root, 'ui');
+const uiSrc = join(uiDir, 'src');
 const bundle = await esbuild({
   entryPoints: [join(uiSrc, 'main.tsx')],
   bundle: true,
   minify: true,
   format: 'iife',
   jsx: 'automatic',
-  jsxImportSource: 'preact',
   target: 'es2020',
+  define: { 'process.env.NODE_ENV': '"production"' },
+  // React and Radix write warnings to the console. The page writes nothing there (a held request
+  // holds patient values), so every console call in the bundle is dropped.
+  drop: ['console'],
+  legalComments: 'none',
+  sourcemap: false,
   write: false,
   logLevel: 'info',
 });
 const js = bundle.outputFiles[0].text;
-const css = readFileSync(join(uiSrc, 'styles.css'), 'utf8');
-if (css.includes('</style>')) throw new Error('styles.css contains </style>, which would end the inlined <style> tag');
+
+const uiRequire = createRequire(join(uiDir, 'package.json'));
+const load = (name) => import(pathToFileURL(uiRequire.resolve(name)).href);
+const { compile, optimize } = await load('@tailwindcss/node');
+const { Scanner } = await load('@tailwindcss/oxide');
+const compiler = await compile(readFileSync(join(uiSrc, 'styles.css'), 'utf8'), { base: uiSrc, onDependency: () => {} });
+const sources = compiler.root === 'none' ? []
+  : compiler.root === null ? [{ base: uiSrc, pattern: '**/*', negated: false }]
+    : [{ ...compiler.root, negated: false }];
+const scanner = new Scanner({ sources: [...sources, ...compiler.sources] });
+const css = optimize(compiler.build(scanner.scan()), { minify: true }).code;
+
+if (css.includes('</style>')) throw new Error('the page CSS contains </style>, which would end the inlined <style> tag');
 if (js.includes('</script>')) throw new Error('the page bundle contains </script>, which would end the inlined <script> tag');
+if (/sourceMappingURL/.test(js + css)) throw new Error('the page holds a source map URL');
 const uiHtml = `<style>${css}</style><div id="app"></div><script>${js}</script>`;
+if (Buffer.byteLength(uiHtml) >= 1024 * 1024) throw new Error(`ui.html is ${Buffer.byteLength(uiHtml)} bytes, over the 1 MB limit`);
 writeFileSync(join(outDir, 'ui.html'), uiHtml);
+process.stdout.write(`ui.html: ${Buffer.byteLength(uiHtml)} bytes (css ${Buffer.byteLength(css)}, js ${Buffer.byteLength(js)})\n`);
 const uiSha = createHash('sha256').update(uiHtml).digest('hex');
 
 // importSource.entrypoints names the copy, the decode and the twin keys entrypoints.

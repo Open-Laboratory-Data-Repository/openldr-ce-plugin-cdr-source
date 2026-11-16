@@ -1,5 +1,5 @@
-import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getOpenldr } from './sdk';
 import { t } from './i18n';
 import { CopyPanel } from './CopyPanel';
@@ -9,9 +9,10 @@ import { HeldPanel } from './HeldPanel';
 const TABS = ['copy', 'check', 'held'] as const;
 type Tab = typeof TABS[number];
 const TAB_NAMES: Record<Tab, string> = { copy: 'tab.copy', check: 'tab.check', held: 'tab.held' };
+const isTab = (v: string): v is Tab => (TABS as readonly string[]).includes(v);
 
-/** The plugin page: its title and three tabs, Copy, Check and Held back, drawn as the v1 plugin's
- *  page draws its tabs. `pollMs` is how often a running copy or check is re-read. A tab's panel is
+/** The plugin page: its title and three tabs, Copy, Check and Held back, drawn as a studio page
+ *  draws its tabs. `pollMs` is how often a running copy or check is re-read. A tab's panel is
  *  added the first time it is opened and then stays, so switching keeps each one's place.
  *  Nothing is drawn until the host has sent the page language, so no string is read too early. */
 export function App({ pollMs = 2000 }: { pollMs?: number }) {
@@ -29,55 +30,46 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
 
   if (!ready) return null;
 
-  function open(next: Tab) {
+  function open(next: string) {
+    if (!isTab(next)) return;
     setTab(next);
     setOpened((o) => (o[next] ? o : { ...o, [next]: true }));
   }
 
-  const pane = (name: Tab, body: ComponentChildren) => (opened[name] ? (
-    <div class="cs-pane" role="tabpanel" id={`panel-${name}`} aria-labelledby={`tab-${name}`} hidden={tab !== name}>
-      <div class="cs-body">{body}</div>
-    </div>
+  // A panel is not in the page until its tab is first opened. Once opened it stays mounted, and
+  // the page marks it hidden while another tab is in front (Radix does not, for a forced mount).
+  const pane = (name: Tab, body: ReactNode) => (opened[name] ? (
+    <TabsContent value={name} forceMount hidden={tab !== name} id={`panel-${name}`} aria-labelledby={`tab-${name}`} className="mt-0 flex min-h-0 flex-col overflow-y-auto p-4">
+      {body}
+    </TabsContent>
   ) : null);
 
   return (
-    <div class="cs-shell">
-      <div class="cs-head">
-        <h1 class="cs-title">{t('title')}</h1>
+    <div className="flex h-dvh flex-col bg-background text-foreground">
+      <div className="border-b border-border px-4 py-3">
+        <h1 className="m-0 text-lg font-semibold">{t('title')}</h1>
       </div>
-      <div class="cs-tabs" role="tablist" aria-label={t('tabs.label')}>
-        {TABS.map((name, i) => (
-          <button
-            key={name}
-            type="button"
-            role="tab"
-            id={`tab-${name}`}
-            // A panel is not in the page until its tab is first opened.
-            aria-controls={opened[name] ? `panel-${name}` : undefined}
-            aria-selected={tab === name}
-            tabIndex={tab === name ? 0 : -1}
-            class={`cs-tab${tab === name ? ' cs-tab-on' : ''}`}
-            data-testid={`tab-${name}`}
-            onClick={() => open(name)}
-            onKeyDown={(e) => {
-              const at = e.key === 'ArrowRight' ? (i + 1) % TABS.length
-                : e.key === 'ArrowLeft' ? (i + TABS.length - 1) % TABS.length
-                  : e.key === 'Home' ? 0
-                    : e.key === 'End' ? TABS.length - 1 : null;
-              if (at === null) return;
-              e.preventDefault();
-              const next = TABS[at]!;
-              open(next);
-              document.getElementById(`tab-${next}`)?.focus();
-            }}
-          >
-            {t(TAB_NAMES[name])}
-          </button>
-        ))}
-      </div>
-      {pane('copy', <CopyPanel pollMs={pollMs} shown={tab === 'copy'} />)}
-      {pane('check', <CheckPanel pollMs={pollMs} shown={tab === 'check'} />)}
-      {pane('held', <HeldPanel pollMs={pollMs} shown={tab === 'held'} />)}
+      <Tabs value={tab} onValueChange={open} className="flex min-h-0 flex-1 flex-col">
+        <TabsList aria-label={t('tabs.label')} className="h-auto w-full overflow-x-auto px-4">
+          {TABS.map((name) => (
+            <TabsTrigger
+              key={name}
+              value={name}
+              id={`tab-${name}`}
+              aria-controls={opened[name] ? `panel-${name}` : undefined}
+              data-testid={`tab-${name}`}
+              // Radix selects on mousedown and on focus. A click with no mousedown (a script, an
+              // assistive tool) selects too.
+              onClick={() => open(name)}
+            >
+              {t(TAB_NAMES[name])}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {pane('copy', <CopyPanel pollMs={pollMs} shown={tab === 'copy'} />)}
+        {pane('check', <CheckPanel pollMs={pollMs} shown={tab === 'check'} />)}
+        {pane('held', <HeldPanel pollMs={pollMs} shown={tab === 'held'} />)}
+      </Tabs>
     </div>
   );
 }

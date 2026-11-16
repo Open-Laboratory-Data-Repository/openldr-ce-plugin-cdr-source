@@ -38,8 +38,10 @@ describe('page strings', () => {
     // Vite reads every source file as text. Its typings are not loaded here, so the call is cast.
     const files = (import.meta as unknown as {
       glob: (pattern: string[], opts: { query: string; import: string; eager: true }) => Record<string, string>;
-    }).glob(['./*.ts', './*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./i18n.ts'], { query: '?raw', import: 'default', eager: true });
-    expect(Object.keys(files).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './HeldPanel.tsx', './api.ts', './main.tsx', './names.ts', './options.ts', './sdk.ts', './steps.tsx']);
+    }).glob(['./*.ts', './*.tsx', './components/ui/*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./i18n.ts'], { query: '?raw', import: 'default', eager: true });
+    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './HeldPanel.tsx', './api.ts', './main.tsx', './names.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx']);
+    // The copied pagination bar reads its four strings from the page's bundle.
+    expect(Object.keys(files)).toContain('./components/ui/table-pagination.tsx');
     const source = Object.values(files).join('\n');
     const literals = new Set([...source.matchAll(/['"`]([A-Za-z][A-Za-z0-9.]*)['"`]/g)].map((m) => m[1]!));
     const built = new Set<string>([
@@ -133,7 +135,7 @@ describe('page strings', () => {
     'check.waiting', 'check.updated',
     'label.passed', 'label.unchecked', 'label.held_rules', 'label.held_check', 'label.held_both', 'label.other',
     'held.help', 'held.none', 'held.copy', 'held.filter', 'held.filter.all', 'held.filter.error', 'held.empty', 'held.emptyFiltered',
-    'held.col.request', 'held.col.why', 'held.col.when', 'held.why.held', 'held.why.error', 'held.range', 'held.prev', 'held.next', 'held.pages',
+    'held.col.request', 'held.col.why', 'held.col.when', 'held.why.held', 'held.why.error', 'table.range', 'table.unknownTotalRange', 'table.prev', 'table.next', 'table.rowsPerPage', 'detail.panel_index', 'detail.observation_code', 'source.menu',
     'held.detailLoading', 'held.detailError', 'held.gone', 'held.close', 'held.errorLine',
     'held.findings', 'held.findingsNone', 'held.col.severity', 'held.col.message', 'held.col.values',
     'severity.error', 'severity.warn', 'severity.info',

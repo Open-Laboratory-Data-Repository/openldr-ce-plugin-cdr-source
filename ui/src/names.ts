@@ -21,6 +21,8 @@ export const FIELD_NAMES = [
 ] as const;
 /** The steps the dates rule compares (`src/audit.rs`, `text_step` and `time_step`). */
 export const STEPS = ['specimen', 'received', 'registered', 'analysed', 'authorised'] as const;
+/** Keys a finding names where it is that are not request fields (`src/audit.rs`). */
+export const DETAIL_KEYS = ['panel_index', 'observation_code'] as const;
 
 /** Every key the page builds from a code. The i18n test checks each is in every language. */
 export const BUILT_KEYS: readonly string[] = [
@@ -31,6 +33,7 @@ export const BUILT_KEYS: readonly string[] = [
   ...CMP_STATUSES.map((s) => `cmp.${s}`),
   ...FIELD_NAMES.map((f) => `field.${f}`),
   ...STEPS.map((s) => `step.${s}`),
+  ...DETAIL_KEYS.map((k) => `detail.${k}`),
   ...SITES.map((s) => `check.site.${s}`),
   ...POC_FORMATS.map((p) => `check.poc.${p}`),
 ];
@@ -45,6 +48,8 @@ export const verdictName = (s: string) => named('verdict', s);
 export const cmpName = (s: string) => named('cmp', s);
 export const fieldName = (f: string) => named('field', f);
 export const stepName = (s: string) => named('step', s);
+/** A key in a finding's values: a request field's name, else a detail's name, else the key. */
+export const detailKeyName = (k: string) => (has(`field.${k}`) ? t(`field.${k}`) : named('detail', k));
 
 /** The text of an error, in the page language when it is one of the page's own codes. */
 export function errorText(e: unknown): string {
