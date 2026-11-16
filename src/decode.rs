@@ -427,6 +427,6 @@ mod tests {
                 assert!(!obj.contains_key("error"), "{name}");
             }
         }
-        assert_eq!((held, clean, errors), (39, 6, 1));
+        assert_eq!((held, clean, errors), (43, 6, 1));
     }
 }

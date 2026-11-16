@@ -1,0 +1,426 @@
+// Made-up OpenLDR v1 twins for the check fixtures in tests/check-fixtures.
+//
+// Each case names a source request (a fixture of tests/generate-fixtures.mts) and the v1 rows
+// its twin is made of. The generator runs the toolchain's check on the pair (tests/check-stages.mts)
+// and writes the answer as the case's fixture. Nothing here says what the answer is.
+//
+// A v1 row is written once, the way the SQL Server driver hands it to the toolchain: a datetime is
+// a Date whose UTC fields hold the stored wall clock. Every request row has the 36 columns the
+// toolchain selects (openldr.ts:110-125) and every result row the 21 (openldr.ts:264-274).
+//
+// Most cases change one thing in a twin that matches the source `check-full-request` on all 13
+// request fields and all three results. Every name, number and code is made up.
+
+export type PocFormat = 'facility_ward' | 'district_facility_ward';
+export type Row = Record<string, unknown>;
+
+export interface CheckCase {
+  name: string;
+  /** The fixture whose source request is checked. */
+  source: string;
+  pocFormat: PocFormat;
+  requests: Row[];
+  results: Row[];
+}
+
+export const REQUEST_COLUMNS = [
+  'RequestID', 'RequestingFacilityCode', 'TestingFacilityCode', 'LIMSPointOfCareDesc',
+  'LIMSPanelCode', 'LIMSPanelDesc', 'LIMSSpecimenSourceCode', 'LIMSSpecimenSourceDesc',
+  'SpecimenDateTime', 'ReceivedDateTime', 'RegisteredDateTime', 'AnalysisDateTime', 'AuthorisedDateTime',
+  'ClinicalInfo', 'ICD10ClinicalInfoCodes', 'Therapy', 'HL7PriorityCode', 'HL7SexCode', 'HL7PatientClassCode',
+  'HL7SectionCode', 'HL7ResultStatusCode', 'AgeInYears', 'AgeInDays', 'AttendingDoctor', 'TestedBy', 'AuthorisedBy',
+  'OBRSetID', 'RequestTypeCode', 'LIMSFacilityCode', 'RegisteredBy', 'OrderingNotes', 'LIMSAnalyzerCode',
+  'LIMSVendorCode', 'CollectionVolume', 'LIMSRejectionCode', 'LIMSRejectionDesc',
+] as const;
+
+export const RESULT_COLUMNS = [
+  'RequestID', 'OBRSetID', 'OBXSetID', 'OBXSubID', 'LIMSPanelCode', 'LIMSPanelDesc',
+  'LIMSObservationCode', 'LIMSObservationDesc', 'LIMSRptResult', 'LIMSCodedValue', 'HL7ResultTypeCode',
+  'HL7AbnormalFlagCodes', 'LIMSRptRange', 'SIValue', 'SIUnits', 'LIMSRptFlag', 'LIMSRptUnits',
+  'SILoRange', 'SIHiRange', 'CodedValue', 'ResultSemiquantitive',
+] as const;
+
+/** The lab number of every source a case uses. The generator checks each against its fixture. */
+export const SOURCE_LABS: Record<string, string> = {
+  'check-full-request': 'ZZFIX00047',
+  'check-bare-request': 'ZZFIX00048',
+  'check-two-panels': 'ZZFIX00049',
+  'check-viral-load': 'ZZFIX00050',
+  'no-test-rows': 'ZZFIX00008',
+  'taken-from-index': 'ZZFIX00013',
+  'location-not-found': 'ZZFIX00018',
+  'no-ordered-panels': 'ZZFIX00035',
+  'panel-codes-case-and-hyphen': 'ZZFIX00036',
+  'collected-date-all-ff': 'ZZFIX00044',
+};
+
+const PREFIX = 'TZDISA';
+const id = (source: string) => PREFIX + SOURCE_LABS[source]!;
+
+/** A stored wall clock as the driver gives it: a Date whose UTC fields hold it. */
+const wall = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(Date.UTC(y, mo - 1, d, h, mi));
+
+// ---- request rows ----
+
+/** A twin request row that matches `check-full-request` on all 13 request fields. */
+function fullRequest(source: string, over: Row = {}): Row {
+  return {
+    RequestID: id(source),
+    RequestingFacilityCode: 'FX001',
+    TestingFacilityCode: 'TDS',
+    LIMSPointOfCareDesc: 'Fake clinic one~Fake ward two direct',
+    LIMSPanelCode: 'FXP01',
+    LIMSPanelDesc: 'Fake panel one',
+    LIMSSpecimenSourceCode: 'FXS01',
+    LIMSSpecimenSourceDesc: 'Made up specimen',
+    SpecimenDateTime: wall(2019, 3, 4, 7, 0),
+    ReceivedDateTime: wall(2019, 3, 5, 9, 20),
+    RegisteredDateTime: wall(2019, 3, 5, 8, 15),
+    AnalysisDateTime: wall(2019, 3, 6, 10, 11),
+    AuthorisedDateTime: wall(2019, 3, 6, 14, 30),
+    ClinicalInfo: 'ZZNOT',
+    ICD10ClinicalInfoCodes: 'Z99.9',
+    Therapy: 'ZZTH',
+    HL7PriorityCode: 'R',
+    HL7SexCode: 'F',
+    HL7PatientClassCode: 'O',
+    HL7SectionCode: 'ZZ',
+    HL7ResultStatusCode: 'F',
+    AgeInYears: 30,
+    AgeInDays: 10957,
+    AttendingDoctor: 'DR TESTCASE',
+    TestedBy: 'ZQT',
+    AuthorisedBy: 'ZQR',
+    OBRSetID: 1,
+    RequestTypeCode: 'D',
+    LIMSFacilityCode: 'FX001',
+    RegisteredBy: 'ZZA',
+    OrderingNotes: '17',
+    LIMSAnalyzerCode: null,
+    LIMSVendorCode: null,
+    CollectionVolume: 0,
+    LIMSRejectionCode: null,
+    LIMSRejectionDesc: null,
+    ...over,
+  };
+}
+
+/** The full twin with no ICD-10 code: the base registration has none. */
+const plainRequest = (source: string, over: Row = {}) => fullRequest(source, { ICD10ClinicalInfoCodes: null, ...over });
+
+/** A twin request row that matches `check-bare-request`: facility, panel and nothing else. */
+const bareRequest = (over: Row = {}) => fullRequest('check-bare-request', {
+  LIMSPointOfCareDesc: 'Fake clinic one', LIMSSpecimenSourceCode: null, LIMSSpecimenSourceDesc: null,
+  SpecimenDateTime: null, ReceivedDateTime: null, ClinicalInfo: null, ICD10ClinicalInfoCodes: null, Therapy: null,
+  HL7PriorityCode: null, HL7SexCode: null, ...over,
+});
+
+/** A twin request row that matches `check-two-panels`. It has no taken time, so v1 holds the collected one. */
+const twoPanelsRequest = (over: Row = {}) =>
+  plainRequest('check-two-panels', { SpecimenDateTime: wall(2019, 3, 4, 7, 5), ...over });
+
+/** A twin request row that matches `check-viral-load`. */
+const viralRequest = (over: Row = {}) => plainRequest('check-viral-load', { LIMSPanelCode: 'FXPVL', LIMSPanelDesc: 'Made up viral load', ...over });
+
+// ---- result rows ----
+
+/** One twin result row. `over` sets the columns that differ from an empty row. */
+function result(source: string, over: Row): Row {
+  return {
+    RequestID: id(source),
+    OBRSetID: 1,
+    OBXSetID: 1,
+    OBXSubID: 1,
+    LIMSPanelCode: 'FXP01',
+    LIMSPanelDesc: 'Fake panel one',
+    LIMSObservationCode: null,
+    LIMSObservationDesc: null,
+    LIMSRptResult: null,
+    LIMSCodedValue: null,
+    HL7ResultTypeCode: null,
+    HL7AbnormalFlagCodes: null,
+    LIMSRptRange: null,
+    SIValue: null,
+    SIUnits: null,
+    LIMSRptFlag: null,
+    LIMSRptUnits: null,
+    SILoRange: 0,
+    SIHiRange: 0,
+    CodedValue: null,
+    ResultSemiquantitive: null,
+    ...over,
+  };
+}
+
+const FULL = 'check-full-request';
+
+/**
+ * The three results of `check-full-request`, each matching. `over` changes one result by its
+ * parameter code; `null` drops it. `extra` adds rows after them.
+ */
+function fullResults(over: Record<string, Row | null> = {}, extra: Row[] = []): Row[] {
+  const rows: Record<string, Row> = {
+    FXN01: { OBXSetID: 1, LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '12.5', HL7ResultTypeCode: 'NM', SIValue: 12.5, SIUnits: 'zzunits', LIMSRptUnits: 'zzunits', LIMSRptRange: '0 - 1 made up', HL7AbnormalFlagCodes: 'H', LIMSRptFlag: 'H', SIHiRange: 1 },
+    FXC01: { OBXSetID: 2, LIMSObservationCode: 'FXC01', LIMSObservationDesc: 'Made up coded', LIMSRptResult: 'Made up rod bacterium', LIMSCodedValue: 'FXECO', HL7ResultTypeCode: 'CE', CodedValue: 'FXECO', ResultSemiquantitive: -1 },
+    FXT01: { OBXSetID: 3, LIMSObservationCode: 'FXT01', LIMSObservationDesc: 'Made up text', LIMSRptResult: "ab'cd", HL7ResultTypeCode: 'TX' },
+  };
+  const out: Row[] = [];
+  for (const [code, row] of Object.entries(rows)) {
+    const o = over[code];
+    if (o === null) continue;
+    out.push(result(FULL, { ...row, ...(o ?? {}) }));
+  }
+  return [...out, ...extra.map((e) => result(FULL, e))];
+}
+
+const TWO = 'check-two-panels';
+/** The four results of `check-two-panels`, each matching, keyed `<panel>/<code>/<OBX>`. */
+function twoPanelsResults(over: Record<string, Row> = {}): Row[] {
+  const rows: Record<string, Row> = {
+    'FXP01/FXN01/1': { OBXSetID: 1, LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '2.5', HL7ResultTypeCode: 'NM' },
+    'FXP01/FXN01/2': { OBXSetID: 2, LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '-2.5', HL7ResultTypeCode: 'NM' },
+    'FXPCS/FXN02/1': { OBRSetID: 2, OBXSetID: 1, LIMSPanelCode: 'FXPCS', LIMSPanelDesc: 'Made up upper case panel', LIMSObservationCode: 'FXN02', LIMSObservationDesc: 'Made up ratio', LIMSRptResult: '0.006', HL7ResultTypeCode: 'NM' },
+    'FXPCS/FXN01/2': { OBRSetID: 2, OBXSetID: 2, LIMSPanelCode: 'FXPCS', LIMSPanelDesc: 'Made up upper case panel', LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '-10.5', HL7ResultTypeCode: 'NM' },
+  };
+  return Object.entries(rows).map(([k, row]) => result(TWO, { ...row, ...(over[k] ?? {}) }));
+}
+/** Both order rows of `check-two-panels`, one per panel. */
+const twoPanelsRequests = (over: Row = {}) => [
+  twoPanelsRequest(over),
+  twoPanelsRequest({ OBRSetID: 2, LIMSPanelCode: 'FXPCS', LIMSPanelDesc: 'Made up upper case panel', ...over }),
+];
+
+const VIRAL = 'check-viral-load';
+const vl = (over: Row) => result(VIRAL, { LIMSPanelCode: 'FXPVL', LIMSPanelDesc: 'Made up viral load', ...over });
+/** The comment and the text result of `check-viral-load`, each matching. */
+const viralBase = (text: Row = {}) => [
+  vl({ OBXSetID: 1, LIMSObservationCode: 'SCOM', LIMSObservationDesc: 'Made up comment', LIMSRptResult: 'Taqman log interpretation', LIMSCodedValue: 'TLINT', HL7ResultTypeCode: 'CE', CodedValue: 'TLINT' }),
+  vl({ OBXSetID: 6, LIMSObservationCode: 'FXT01', LIMSObservationDesc: 'Made up text', LIMSRptResult: '< 40', HL7ResultTypeCode: 'TX', ...text }),
+];
+
+// ---- the cases ----
+
+const cases: CheckCase[] = [];
+const add = (name: string, source: string, requests: Row[], results: Row[], pocFormat: PocFormat = 'facility_ward') =>
+  cases.push({ name, source, pocFormat, requests, results });
+/** A case on `check-full-request` whose twin request row changes `over`, with all three results matching. */
+const full = (name: string, over: Row) => add(name, FULL, [fullRequest(FULL, over)], fullResults());
+/** A case on `check-bare-request`, whose twin has `over` set and no results. */
+const bare = (name: string, over: Row) => add(name, 'check-bare-request', [bareRequest(over)], []);
+
+// Twin.
+add('no-twin', FULL, [], []);
+// The toolchain looks the twin up with SQL Server's equality, under the v1 column's collation, so
+// it would find this row. This script is handed the rows, so the check runs on it as found.
+add('twin-key-other-case-and-spaces', FULL, [fullRequest(FULL, { RequestID: `TzDisa${SOURCE_LABS[FULL]!.toLowerCase()}  ` })], fullResults());
+// Given highest first: the check must still take OBRSetID 1, and gather panel codes from both.
+add('two-order-rows-lowest-wins', FULL, [
+  fullRequest(FULL, { OBRSetID: 2, LIMSPanelCode: 'FXP01', RequestingFacilityCode: 'FX009', LIMSSpecimenSourceCode: 'FXS09' }),
+  fullRequest(FULL, { OBRSetID: 1, LIMSPanelCode: ' FXQ01 ', LIMSPanelDesc: 'Made up other panel' }),
+], fullResults({ FXN01: { OBRSetID: 2 }, FXC01: { OBRSetID: 2 }, FXT01: { OBRSetID: 2 } }));
+add('order-rows-panel-codes-deduplicated', FULL, [
+  fullRequest(FULL, { OBRSetID: 1, LIMSPanelCode: 'FXQ01' }),
+  fullRequest(FULL, { OBRSetID: 2, LIMSPanelCode: 'FXP01' }),
+  fullRequest(FULL, { OBRSetID: 3, LIMSPanelCode: ' FXP01 ' }),
+  fullRequest(FULL, { OBRSetID: 4, LIMSPanelCode: null }),
+  fullRequest(FULL, { OBRSetID: 5, LIMSPanelCode: '   ' }),
+], fullResults());
+
+// Each request field: match, mismatch, only in the source, only in v1.
+full('facility_code-match', {});
+full('facility_code-mismatch', { RequestingFacilityCode: 'FX002' });
+full('facility_code-only-source', { RequestingFacilityCode: null });
+// no-test-rows has an empty location, so no facility and no ward.
+add('facility_code-only-v1', 'no-test-rows', [plainRequest('no-test-rows', { LIMSPointOfCareDesc: null })], []);
+
+full('facility_name-match', {});
+full('facility_name-mismatch', { LIMSPointOfCareDesc: 'Other place~Fake ward two direct' });
+// facility_name-only-source: the comparator forgives it. See facility-name-v1-dropped.
+// location-not-found names a facility code the dictionary lacks, so no facility name.
+add('facility_name-only-v1', 'location-not-found', [plainRequest('location-not-found', { RequestingFacilityCode: 'FX999', LIMSPointOfCareDesc: 'Fake clinic one~FW09' })], []);
+
+full('ward-match', {});
+full('ward-mismatch', { LIMSPointOfCareDesc: 'Fake clinic one~Other room' });
+// ward-only-source: the comparator forgives it. See ward-v1-dropped.
+bare('ward-only-v1', { LIMSPointOfCareDesc: 'Fake clinic one~Fake ward two direct' });
+
+full('panel_code-match', {});
+full('panel_code-mismatch', { LIMSPanelCode: 'FXQ09' });
+full('panel_code-only-source', { LIMSPanelCode: null });
+add('panel_code-only-v1', 'no-ordered-panels', [plainRequest('no-ordered-panels')],
+  [result('no-ordered-panels', { LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '2', HL7ResultTypeCode: 'NM' })]);
+
+full('specimen_code-match', {});
+full('specimen_code-mismatch', { LIMSSpecimenSourceCode: 'FXS02' });
+full('specimen_code-only-source', { LIMSSpecimenSourceCode: null });
+bare('specimen_code-only-v1', { LIMSSpecimenSourceCode: 'FXS01' });
+
+full('taken_at-match', {});
+full('taken_at-mismatch', { SpecimenDateTime: wall(2019, 3, 4, 11, 30) });
+full('taken_at-only-source', { SpecimenDateTime: null });
+bare('taken_at-only-v1', { SpecimenDateTime: wall(2019, 3, 4, 7, 0) });
+
+full('collected_at-match', { SpecimenDateTime: wall(2019, 3, 4, 7, 5) });
+full('collected_at-mismatch', { SpecimenDateTime: wall(2019, 3, 4, 11, 30) });
+full('collected_at-only-source', { SpecimenDateTime: null });
+bare('collected_at-only-v1', { SpecimenDateTime: wall(2019, 3, 4, 7, 5) });
+
+full('received_at-match', {});
+full('received_at-mismatch', { ReceivedDateTime: wall(2019, 3, 7, 10, 0) });
+full('received_at-only-source', { ReceivedDateTime: null });
+// received_at-only-v1: cannot happen. An empty first candidate turns only_v1 into a match
+// (diff.ts:84-93). See received-at-no-source-value.
+
+full('priority-match', {});
+full('priority-mismatch', { HL7PriorityCode: 'S' });
+full('priority-only-source', { HL7PriorityCode: null });
+bare('priority-only-v1', { HL7PriorityCode: 'R' });
+
+full('sex-match', {});
+full('sex-mismatch', { HL7SexCode: 'M' });
+full('sex-only-source', { HL7SexCode: null });
+bare('sex-only-v1', { HL7SexCode: 'F' });
+
+full('icd10-match', {});
+full('icd10-mismatch', { ICD10ClinicalInfoCodes: 'A00.0' });
+// icd10-only-source: the comparator forgives it. See icd10-v1-dropped.
+bare('icd10-only-v1', { ICD10ClinicalInfoCodes: 'Z99.9' });
+
+full('therapy-match', {});
+full('therapy-mismatch', { Therapy: 'ZZXX' });
+full('therapy-only-source', { Therapy: null });
+bare('therapy-only-v1', { Therapy: 'ZZTH' });
+
+full('clinical_info-match', {});
+full('clinical_info-mismatch', { ClinicalInfo: 'unrelated words' });
+full('clinical_info-only-source', { ClinicalInfo: null });
+bare('clinical_info-only-v1', { ClinicalInfo: 'ZZNOT' });
+
+// Forgiven at the request level (map table 5.3).
+full('ward-v1-dropped', { LIMSPointOfCareDesc: 'Fake clinic one' });
+full('facility-name-v1-dropped', { LIMSPointOfCareDesc: '~Fake ward two direct' });
+full('icd10-v1-dropped', { ICD10ClinicalInfoCodes: null });
+full('ward-substring', { LIMSPointOfCareDesc: 'Fake clinic one~ward two' });
+full('clinical-info-substring', { ClinicalInfo: '[ZZNOT]' });
+full('taken-at-v1-midnight', { SpecimenDateTime: wall(2019, 3, 4) });
+// taken-from-index has a taken date with no time.
+add('taken-at-source-date-only', 'taken-from-index', [plainRequest('taken-from-index', { SpecimenDateTime: wall(2019, 3, 4, 9, 45) })], []);
+bare('received-at-no-source-value', { ReceivedDateTime: wall(2013, 2, 6) });
+full('facility-code-v1-prefixed', { RequestingFacilityCode: ' disaFX001 ' });
+
+// Second candidates.
+full('taken-at-from-collected', { SpecimenDateTime: wall(2019, 3, 4, 7, 5) });
+full('received-at-from-registered', { ReceivedDateTime: wall(2019, 3, 5, 8, 15) });
+full('clinical-info-from-diagnosis', { ClinicalInfo: 'ZZDIA' });
+full('therapy-from-therapy-text', { Therapy: 'MADE UP THERAPY TEXT' });
+// Map 7.2: Taken is empty and the collected time differs, so the pair (0,0) says only_v1 and the
+// mismatch of the second candidate never shows.
+add('taken-at-later-mismatch-hidden', TWO, twoPanelsRequests({ SpecimenDateTime: wall(2019, 3, 4, 11, 30) }), twoPanelsResults());
+// collected-date-all-ff has the collected text `11/10/65556 15:15`, a five-digit year, which takes
+// the Date.parse path of toWallClock (comparators.ts:231-240). v1 matches neither source time, so
+// the answer for that text is the one reported.
+add('collected-at-source-unparseable', 'collected-date-all-ff', [plainRequest('collected-date-all-ff', { SpecimenDateTime: wall(2019, 3, 4, 11, 30) })], []);
+
+// Point of care.
+full('poc-one-part', { LIMSPointOfCareDesc: 'Fake clinic one' });
+full('poc-facility-ward', { LIMSPointOfCareDesc: 'Fake clinic one~Fake ward two direct' });
+add('poc-district-facility-ward', FULL, [fullRequest(FULL, { LIMSPointOfCareDesc: 'Fake district~Fake clinic one~Fake ward two direct' })], fullResults(), 'district_facility_ward');
+add('poc-district-two-parts', FULL, [fullRequest(FULL, { LIMSPointOfCareDesc: 'Fake district~Fake clinic one' })], fullResults(), 'district_facility_ward');
+full('poc-control-byte-06', { LIMSPointOfCareDesc: '\x06Fake clinic one~Fake ward\x06 two direct\x06' });
+full('poc-extra-tilde', { LIMSPointOfCareDesc: 'Fake clinic one~Fake ward two~direct' });
+
+// Results.
+const fullWith = (name: string, over: Record<string, Row | null>, extra: Row[] = []) =>
+  add(name, FULL, [fullRequest(FULL)], fullResults(over, extra));
+fullWith('results-all-match', {});
+fullWith('result-number-within-half-percent', { FXN01: { LIMSRptResult: '12.46', SIValue: 12.46 } });
+add('result-number-rounds-to-same-hundredth', TWO, twoPanelsRequests(), twoPanelsResults({ 'FXPCS/FXN02/1': { LIMSRptResult: '0.014' } }));
+fullWith('result-number-rounds-to-same-whole', { FXN01: { LIMSRptResult: '12.9', SIValue: 12.9 } });
+fullWith('result-number-too-far', { FXN01: { LIMSRptResult: '13.9', SIValue: 13.9 } });
+add('result-half-rounds-up', TWO, twoPanelsRequests(), twoPanelsResults({ 'FXP01/FXN01/1': { LIMSRptResult: '3' }, 'FXP01/FXN01/2': { LIMSRptResult: '-2' } }));
+// -10.5 and -10 round to the same whole number in JavaScript and are within a tenth of each other.
+// "-10.0" is not a substring of "-10.5", so only the number rule can match.
+add('result-half-rounds-up-within-a-tenth', TWO, twoPanelsRequests(), twoPanelsResults({ 'FXPCS/FXN01/2': { LIMSRptResult: '-10.0' } }));
+fullWith('result-source-inside-v1-bound', { FXN01: { LIMSRptResult: '< 40', SIValue: null } });
+add('result-v1-inside-source-bound', VIRAL, [viralRequest()], viralBase({ LIMSRptResult: '20', HL7ResultTypeCode: 'T' }));
+fullWith('result-coded-description-match', { FXC01: { LIMSRptResult: 'MADE UP ROD BACTERIUM', LIMSCodedValue: 'ZZOTH' } });
+fullWith('result-coded-raw-code-match', { FXC01: { LIMSRptResult: 'fxeco', LIMSCodedValue: 'fxeco' } });
+fullWith('result-text-match', { FXT01: { LIMSRptResult: "AB'CD" } });
+fullWith('result-text-mismatch', { FXT01: { LIMSRptResult: 'other words' } });
+// Map 7.11: the source value 1 against v1 "10".
+const pcs = 'panel-codes-case-and-hyphen';
+add('result-one-matches-ten', pcs, [
+  plainRequest(pcs, { LIMSPanelCode: 'FXPCS', LIMSPanelDesc: 'Made up upper case panel' }),
+  plainRequest(pcs, { OBRSetID: 2, LIMSPanelCode: 'fxpcs', LIMSPanelDesc: 'Made up lower case panel' }),
+  plainRequest(pcs, { OBRSetID: 3, LIMSPanelCode: 'FX-P1', LIMSPanelDesc: 'Made up hyphen panel' }),
+], [
+  result(pcs, { OBRSetID: 1, LIMSPanelCode: 'FXPCS', LIMSPanelDesc: 'Made up upper case panel', LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '10', HL7ResultTypeCode: 'NM' }),
+  result(pcs, { OBRSetID: 2, LIMSPanelCode: 'fxpcs', LIMSPanelDesc: 'Made up lower case panel', LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '2', HL7ResultTypeCode: 'NM' }),
+  result(pcs, { OBRSetID: 3, LIMSPanelCode: 'FX-P1', LIMSPanelDesc: 'Made up hyphen panel', LIMSObservationCode: 'FXN02', LIMSObservationDesc: 'Made up ratio', LIMSRptResult: '3', HL7ResultTypeCode: 'NM' }),
+]);
+// Map 7.10: v1 holds the parameter's description as its result.
+fullWith('result-description-as-result', { FXN01: { LIMSRptResult: 'Made up count', SIValue: null } });
+fullWith('result-backtick-apostrophe', { FXT01: { LIMSRptResult: 'ab`cd' } });
+fullWith('result-only-in-source', { FXT01: null });
+fullWith('result-only-in-v1', {}, [{ OBXSetID: 4, LIMSObservationCode: 'FXN02', LIMSObservationDesc: 'Made up ratio', LIMSRptResult: '7', SIValue: 7, HL7ResultTypeCode: 'NM' }]);
+// Map 7.12: two more v1 rows for the numeric parameter, both wrong.
+fullWith('result-v1-overflow-rows', {}, [
+  { OBXSetID: 1, OBXSubID: 2, LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '99', HL7ResultTypeCode: 'NM' },
+  { OBXSetID: 1, OBXSubID: 3, LIMSObservationCode: 'FXN01', LIMSObservationDesc: 'Made up count', LIMSRptResult: '98', HL7ResultTypeCode: 'NM' },
+]);
+// Map 4.3 step 4: the source's 2.5 is paired with v1's second row, the one that matches.
+add('result-repeated-parameter-best-match', TWO, twoPanelsRequests(), twoPanelsResults({ 'FXP01/FXN01/1': { LIMSRptResult: '9' }, 'FXP01/FXN01/2': { LIMSRptResult: '2.5' } }));
+fullWith('result-v1-empty-row-dropped', {}, [
+  { OBXSetID: 4, LIMSObservationCode: 'FXN02', LIMSObservationDesc: 'Made up ratio', LIMSRptResult: '  ', HL7ResultTypeCode: 'NM' },
+  { OBXSetID: 5, LIMSObservationCode: 'FXN02', LIMSObservationDesc: 'Made up ratio', LIMSRptResult: null, LIMSCodedValue: '', SIValue: 2e-7 },
+  { OBXSetID: 6, LIMSObservationCode: '  ', LIMSObservationDesc: 'Made up nothing', LIMSRptResult: '5', HL7ResultTypeCode: 'NM' },
+]);
+fullWith('result-v1-zero-row-dropped', {}, [
+  { OBXSetID: 4, LIMSObservationCode: 'FXN02', LIMSObservationDesc: 'Made up ratio', LIMSRptResult: '0.00', SIValue: 0, HL7ResultTypeCode: 'NM' },
+]);
+fullWith('result-si-value-implausible', { FXN01: { LIMSRptResult: null, SIValue: 1.5e217 } });
+fullWith('result-si-value-only', { FXN01: { LIMSRptResult: null, SIValue: 12.5 } });
+// Map 7.14: bucket keys are case-sensitive.
+fullWith('result-panel-code-other-case', { FXN01: { LIMSPanelCode: 'fxp01' } });
+add('twin-with-no-results', FULL, [fullRequest(FULL)], []);
+
+// Below detection (result-diff.ts:287-334). check-viral-load has SCOM = TLINT, HIVVQ, HIVVM and
+// HIVTM not entered, and HIVTL entered as zero.
+const hiv = (obx: number, code: string, rpt: string, panel: Row = {}) =>
+  vl({ OBXSetID: obx, LIMSObservationCode: code, LIMSObservationDesc: `Made up ${code.toLowerCase()}`, LIMSRptResult: rpt, HL7ResultTypeCode: 'NM', ...panel });
+add('below-detection-v1-synthesised', VIRAL, [viralRequest()], [
+  ...viralBase(), hiv(2, 'HIVVQ', '< 40'), hiv(3, 'HIVVM', '< 20'), hiv(5, 'HIVTM', '< 20'),
+]);
+add('below-detection-source-zero', VIRAL, [viralRequest()], viralBase());
+// No source panel has the comment, so the rule must not fire.
+add('below-detection-no-comment', FULL, [fullRequest(FULL)], fullResults({}, [
+  { OBXSetID: 4, LIMSObservationCode: 'HIVVQ', LIMSObservationDesc: 'Made up hivvq', LIMSRptResult: '< 40', HL7ResultTypeCode: 'NM' },
+]));
+// The comment is on FXPVL, the v1 row on another panel: the rule must not fire for it.
+add('below-detection-other-panel', VIRAL, [viralRequest(), viralRequest({ OBRSetID: 2, LIMSPanelCode: 'FXP01', LIMSPanelDesc: 'Fake panel one' })], [
+  ...viralBase(), hiv(1, 'HIVVQ', '< 40', { OBRSetID: 2, LIMSPanelCode: 'FXP01', LIMSPanelDesc: 'Fake panel one' }),
+]);
+
+// Odd text: JavaScript's trim strips U+00A0 and U+FEFF but not U+0085, and toLowerCase is full
+// Unicode lower-casing. The source's diagnosis text ends in U+00E9.
+full('text-nbsp-and-feff-ends', { HL7SexCode: ' F﻿' });
+full('text-u0085-end', { HL7SexCode: 'F\u0085' });
+full('text-unicode-case', { ClinicalInfo: 'MADE UP DIAGNOSIS É' });
+
+/** Throws unless every row has exactly the toolchain's columns and every name is new. */
+function validate(list: CheckCase[]): CheckCase[] {
+  const names = new Set<string>();
+  const same = (row: Row, cols: readonly string[]) =>
+    Object.keys(row).length === cols.length && cols.every((c) => c in row);
+  for (const c of list) {
+    if (names.has(c.name)) throw new Error(`two cases are named ${c.name}`);
+    names.add(c.name);
+    if (!(c.source in SOURCE_LABS)) throw new Error(`${c.name}: no lab for source ${c.source}`);
+    for (const r of c.requests) if (!same(r, REQUEST_COLUMNS)) throw new Error(`${c.name}: a request row lacks a column or has an extra one`);
+    for (const r of c.results) if (!same(r, RESULT_COLUMNS)) throw new Error(`${c.name}: a result row lacks a column or has an extra one`);
+  }
+  if (REQUEST_COLUMNS.length !== 36 || RESULT_COLUMNS.length !== 21) throw new Error('the column lists are not 36 and 21');
+  return list;
+}
+
+export const checkCases: CheckCase[] = validate(cases);

@@ -5,6 +5,9 @@
 // the rows CE hands the plugin, the site options and the pinned clock (`input`), and the
 // toolchain's value for every stage (`expected`), from tests/stages.mts.
 //
+// It also writes one file per case of tests/check-cases.mts to ./check-fixtures: the toolchain's
+// check of a source request against a made-up OpenLDR v1 twin (tests/check-stages.mts).
+//
 // It also writes tests/data/classify-golden.json: the toolchain's organism classifier over the
 // toolchain's own list of organism names, plus a few edge cases.
 //
@@ -34,6 +37,8 @@ import { fileURLToPath } from 'node:url';
 import { MARKER_TABLE, mayDrop, refuseConnection } from './fixture-guard.mts';
 import { asPluginRow, fetchRecpt, fill, loadToolchain } from './plugin-rows.mts';
 import { FIXTURE_NOW, TANZANIA, loadStageContext, loadStageFunctions, refuseUnlessUtc, stages } from './stages.mts';
+import { SOURCE_LABS, checkCases } from './check-cases.mts';
+import { checkStages } from './check-stages.mts';
 
 const CONNECTION = process.env.CDR_FIXTURE_DB ?? '';
 const refused = refuseConnection(CONNECTION);
@@ -53,6 +58,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const crate = dirname(here);
 const outDir = join(here, 'fixtures');
 const dataDir = join(here, 'data');
+const checkDir = join(here, 'check-fixtures');
 
 // ---- bytes ----
 
@@ -630,6 +636,46 @@ const cases: Case[] = [
     name: 'numeric-infinite', lab: 'ZZFIX00046', reg: base({ name: 'TESTCASE,,PE' }),
     tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [{ code: 'FXN01', type: 1, entered: true, result: [0, 0, 0x80, 0x7f, 0] }] }],
   },
+  // The next four are sources for the check fixtures (tests/check-cases.mts). They keep clear of
+  // the six faults the plugin fixes: no parameter at context 9 to 13 or 160, no birth row, no
+  // middle name, no number whose exponent ends in 0.
+  {
+    // Every request field the check reads is set, and one result of each kind.
+    name: 'check-full-request', lab: 'ZZFIX00047', reg: base({ name: 'TESTCASE,,CHECKFULL' }),
+    tests: [{ code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 12.5), coded('FXC01', 'FXECO'), text('FXT01', "ab'cd")] }],
+    texts: [
+      { code: '.....', index: 0, frame: 11, value: 'Z99.9' },
+      { code: '.....', index: 0, frame: 12, value: [...ascii('Made up diagnosis '), 0xe9] },
+      { code: '.....', index: 0, frame: 21, value: 'Made up therapy text' },
+      { code: '.....', index: 0, frame: 31, value: 'Made up notes text' },
+    ],
+  },
+  {
+    // The fewest fields a registration can have: a facility, a panel and the registered time.
+    name: 'check-bare-request', lab: 'ZZFIX00048',
+    reg: { inner: 'ZZIN000048', unique: 'ZZU000048', name: 'TESTCASE,,CHECKBARE', location: 'FX001', panels: ['FXP01'], registered: longDate(2019, 3, 5), registeredTime: longTime(8, 15) },
+  },
+  {
+    // Two panels with two results each, one parameter twice in a panel. No taken time.
+    name: 'check-two-panels', lab: 'ZZFIX00049', reg: base({ name: 'TESTCASE,,CHECKTWO', panels: ['FXP01', 'FXPCS'], taken: [0, 0, 0, 0] }),
+    tests: [
+      { code: 'FXP01', index: 1, datestamp: RUN, slots: [num('FXN01', 2.5), num('FXN01', -2.5)] },
+      { code: 'FXPCS', index: 1, datestamp: RUN, slots: [num('FXN02', 0.006), num('FXN01', -10.5)] },
+    ],
+  },
+  {
+    // A resulted comment SCOM = TLINT. HIVVQ, HIVVM and HIVTM are not entered; HIVTL is entered as
+    // zero, so the check's below-detection rule has a zero to forgive.
+    name: 'check-viral-load', lab: 'ZZFIX00050', reg: base({ name: 'TESTCASE,,CHECKVL', panels: ['FXPVL'] }),
+    tests: [{ code: 'FXPVL', index: 1, datestamp: RUN, slots: [
+      coded('SCOM', 'TLINT'),
+      { code: 'HIVVQ', type: 1, entered: false, result: [0, 0, 0, 0, 0] },
+      { code: 'HIVVM', type: 1, entered: false, result: [0, 0, 0, 0, 0] },
+      num('HIVTL', 0),
+      { code: 'HIVTM', type: 1, entered: false, result: [0, 0, 0, 0, 0] },
+      text('FXT01', '< 40'),
+    ] }],
+  },
 ];
 
 // ---- run ----
@@ -681,6 +727,7 @@ const server = { config: { database: { driver: 'mssql', connection_string: CONNE
 const ctx = await loadStageContext(server, FIXTURE_NOW);
 
 const written: { name: string; fixture: unknown }[] = [];
+const checkWritten: { name: string; fixture: unknown }[] = [];
 for (const c of cases) {
   const rows: Record<string, unknown[]> = {};
   for (const d of requests.detailQueries) rows[d.name] = await run(fill(d.sql, { keys: [c.lab] }));
@@ -694,12 +741,36 @@ for (const c of cases) {
 
   written.push({ name: c.name, fixture: { input: { key: c.lab, rows, dictionaries, options: TANZANIA, now: FIXTURE_NOW }, expected } });
   console.log(`${c.name}: ${Object.entries(rows).map(([k, v]) => `${k}=${v.length}`).join(' ')}`);
+
+  // The check fixtures of this source. The check runs on a fresh live object, so nothing the
+  // stages above did to theirs can reach it.
+  for (const k of checkCases.filter((k) => k.source === c.name)) {
+    if (SOURCE_LABS[c.name] !== c.lab) throw new Error(`${k.name}: source ${c.name} has lab ${c.lab}, not ${SOURCE_LABS[c.name]}`);
+    const live = await fetchRecpt(tc, c.lab, server);
+    const checked = checkStages(live, k.requests, k.results, { key: c.lab, prefix: TANZANIA.requestIdPrefix, pocFormat: k.pocFormat });
+    const twin = (r: Record<string, unknown>) => ({ ...asPluginRow(r), __key: r.RequestID });
+    checkWritten.push({
+      name: k.name,
+      fixture: {
+        input: {
+          key: c.lab, rows, dictionaries, options: { ...TANZANIA, poc_format: k.pocFormat }, now: FIXTURE_NOW,
+          twins: { requests: k.requests.map(twin), results: k.results.map(twin) },
+        },
+        expected: checked,
+      },
+    });
+  }
 }
+const lost = checkCases.filter((k) => !checkWritten.some((w) => w.name === k.name));
+if (lost.length > 0) throw new Error(`check cases with no source fixture: ${lost.map((k) => k.name).join(', ')}`);
 
 // Written only when every case has run, so a failed run leaves the old files in place.
 mkdirSync(outDir, { recursive: true });
 for (const f of readdirSync(outDir)) if (f.endsWith('.json')) rmSync(join(outDir, f));
 for (const { name, fixture } of written) writeFileSync(join(outDir, `${name}.json`), JSON.stringify(fixture, null, 1) + '\n');
+mkdirSync(checkDir, { recursive: true });
+for (const f of readdirSync(checkDir)) if (f.endsWith('.json')) rmSync(join(checkDir, f));
+for (const { name, fixture } of checkWritten) writeFileSync(join(checkDir, `${name}.json`), JSON.stringify(fixture, null, 1) + '\n');
 
 // The organism classifier over the toolchain's own list of organism names (no patient data),
 // then the edge cases by hand.
@@ -710,5 +781,5 @@ const edges = ['', 'No growth', 'NOGROWTH after 48h', 'Normal flora', 'sterile',
 const classified = [...names.map((n) => n.description), ...edges].map((description) => ({ description, category: classify(description) }));
 mkdirSync(dataDir, { recursive: true });
 writeFileSync(join(dataDir, 'classify-golden.json'), JSON.stringify(classified, null, 1) + '\n');
-console.log(`fixtures: ${written.length}, classifier cases: ${classified.length}`);
+console.log(`fixtures: ${written.length}, check fixtures: ${checkWritten.length}, classifier cases: ${classified.length}`);
 process.exit(0);
