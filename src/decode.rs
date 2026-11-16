@@ -14,7 +14,7 @@ use crate::payload::PayloadCtx;
 use crate::observations::{flatten, supersede};
 use crate::payload_results::to_payload;
 use crate::request::{decode_request, PageRows};
-use crate::twin::{find_twin, row_key, twin_key};
+use crate::twin::{row_key, twin_key, TwinIndex};
 use serde_json::{json, Value};
 
 const NOW_MESSAGE: &str = "now must be a time like 2026-01-01T00:00:00.000Z";
@@ -100,9 +100,9 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
         return Err("twins must hold requests and results".into());
     };
     check_twin_rows(twin_requests, twin_results)?;
-    let twins = Twins { requests: twin_requests, results: twin_results };
+    let ctx = PageCtx { dict: &dict, cb: &cb, twins: TwinIndex::new(twin_requests, twin_results), options: &options, now, now_ms };
 
-    let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &dict, &cb, &twins, &options, now, now_ms)).collect();
+    let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &ctx)).collect();
     Ok(json!({ "groups": groups }))
 }
 
@@ -125,10 +125,15 @@ fn check_twin_rows(requests: &[Value], results: &[Value]) -> Result<(), String> 
     Ok(())
 }
 
-/// The v1 rows of a page: its `Requests` rows and its `LabResults` rows.
-struct Twins<'a> {
-    requests: &'a [Value],
-    results: &'a [Value],
+/// What every request of a page is decoded with: the dictionaries, the v1 rows grouped by key,
+/// the options and the clock.
+struct PageCtx<'a> {
+    dict: &'a Dictionaries,
+    cb: &'a Codebook,
+    twins: TwinIndex<'a>,
+    options: &'a DecodeOptions,
+    now: &'a str,
+    now_ms: i64,
 }
 
 /// Adds the mark of the check to every ServiceRequest, in the shape of any request attribute.
@@ -148,24 +153,24 @@ fn add_mark(list: &mut [Value], value: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn decode_one(key: &str, page: &PageRows, dict: &Dictionaries, cb: &Codebook, twins: &Twins, options: &DecodeOptions, now: &str, now_ms: i64) -> Value {
+fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
+    let PageCtx { dict, cb, twins, options, now, now_ms } = ctx;
     let req = match decode_request(key, page, dict) {
         Ok(r) => r,
         Err(code) => return json!({ "key": key, "held": false, "findings": [], "error": code }),
     };
     let (kept, _) = supersede(flatten(&req, false));
-    let twin = twin_key(key, &options.prefix).and_then(|k| find_twin(&k, twins.requests, twins.results));
+    let twin = twin_key(key, &options.prefix).and_then(|k| twins.find(&k));
     let verdict: Check = check(&SourceFields::from_request(&req), &kept, twin.as_ref(), options.poc_format);
     let check_json = verdict.to_json();
-    let report = audit(&req, &options.prefix, cb, options.site.doc_panels, now_ms);
+    let report = audit(&req, &options.prefix, cb, options.site.doc_panels, *now_ms);
     let findings = report.to_json()["anomalies"].take();
     if report.held() || verdict.status() == "failed" {
         return json!({ "key": key, "held": true, "findings": findings, "check": check_json });
     }
-    let ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: now };
-    let payload = to_payload(&req, &ctx);
-    match resources(&req, &payload, &ctx) {
+    let payload_ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: now };
+    let payload = to_payload(&req, &payload_ctx);
+    match resources(&req, &payload, &payload_ctx) {
         Ok(mut list) => {
             add_mark(&mut list, verdict.status());
             json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list })

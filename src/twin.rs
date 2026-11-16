@@ -14,6 +14,7 @@ use crate::sqlcmp::sql_key;
 use crate::text::js_trim;
 use serde_json::{json, Map, Number, Value};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 /// `normalizeLabNumber` (`lab-number.ts:10-29`), v1 side: the `RequestID` to look for. A lab
 /// number that already starts with the prefix, in any case, is kept as typed. Otherwise the
@@ -209,31 +210,61 @@ fn panel_codes(ordered: &[&Value]) -> Vec<String> {
     out
 }
 
-/// Finds the twin of `key` among the v1 rows the caller handed over. A row belongs to the key
-/// by SQL Server's equality on its `RequestID`. A result row also needs a request row of the same
-/// `OBRSetID`, which gives it its panel code. None when no request row matches.
+/// The v1 rows of a page, grouped once by the key each row answers to. A row belongs to a key by
+/// SQL Server's equality on its `RequestID`, so the group's key is `sql_key` of it. Each group
+/// keeps its rows in arrival order. A row that answers to no key is in no group. The map is only
+/// looked up by key, so its order never reaches the output.
+pub struct TwinIndex<'a> {
+    groups: BTreeMap<String, (Vec<&'a Value>, Vec<&'a Value>)>,
+}
+
+impl<'a> TwinIndex<'a> {
+    pub fn new(requests: &'a [Value], results: &'a [Value]) -> Self {
+        let mut groups: BTreeMap<String, (Vec<&'a Value>, Vec<&'a Value>)> = BTreeMap::new();
+        for row in requests {
+            if let Some(k) = row_key(row) {
+                groups.entry(sql_key(k)).or_default().0.push(row);
+            }
+        }
+        for row in results {
+            if let Some(k) = row_key(row) {
+                groups.entry(sql_key(k)).or_default().1.push(row);
+            }
+        }
+        TwinIndex { groups }
+    }
+
+    /// The twin of `key`. A result row also needs a request row of the same `OBRSetID`, which
+    /// gives it its panel code. None when no request row matches.
+    pub fn find(&self, key: &str) -> Option<Twin<'a>> {
+        let (own_requests, own_results) = self.groups.get(&sql_key(key))?;
+        // `ORDER BY [OBRSetID]` (`openldr.ts:146`).
+        let ordered = sorted_by(own_requests.clone(), &["OBRSetID"]);
+        let request = *ordered.first()?;
+        // `ORDER BY lr.[OBRSetID], lr.[OBXSetID], lr.[OBXSubID]` (`openldr.ts:290`).
+        let result_rows = sorted_by(own_results.clone(), &["OBRSetID", "OBXSetID", "OBXSubID"]);
+        // The query joins `LabResults` to `Requests` on `RequestID` and `OBRSetID` (`openldr.ts:280-292`).
+        // The result row takes its panel from that request row. A result with no such request row is
+        // dropped. v1 has a unique index on (RequestID, OBRSetID), so a result has at most one request
+        // row. If a caller hands two, the first in arrival order is taken and the result is not doubled:
+        // `ordered` is a stable sort by `OBRSetID`, so its first row of a number is the first to arrive.
+        // NULL equals nothing in SQL, so a row with no numeric `OBRSetID` joins nothing.
+        let joined: Vec<(&Value, &Value)> = result_rows
+            .into_iter()
+            .filter_map(|r| {
+                let obr = number_of(r, "OBRSetID")?;
+                let req = ordered.iter().copied().find(|q| number_of(q, "OBRSetID") == Some(obr))?;
+                Some((r, req))
+            })
+            .collect();
+        Some(Twin { request, all_panel_codes: panel_codes(&ordered), observations: flatten_v1(&joined) })
+    }
+}
+
+/// Finds the twin of `key` among the v1 rows the caller handed over, as `TwinIndex::find` does.
+/// For one request. A page builds one index and looks each key up in it.
 pub fn find_twin<'a>(key: &str, requests: &'a [Value], results: &'a [Value]) -> Option<Twin<'a>> {
-    let wanted = sql_key(key);
-    let belongs = |row: &&Value| row_key(row).is_some_and(|k| sql_key(k) == wanted);
-    // `ORDER BY [OBRSetID]` (`openldr.ts:146`).
-    let ordered = sorted_by(requests.iter().filter(belongs).collect(), &["OBRSetID"]);
-    let request = *ordered.first()?;
-    // `ORDER BY lr.[OBRSetID], lr.[OBXSetID], lr.[OBXSubID]` (`openldr.ts:290`).
-    let result_rows = sorted_by(results.iter().filter(belongs).collect(), &["OBRSetID", "OBXSetID", "OBXSubID"]);
-    // The query joins `LabResults` to `Requests` on `RequestID` and `OBRSetID` (`openldr.ts:280-292`).
-    // The result row takes its panel from that request row. A result with no such request row is
-    // dropped. v1 has a unique index on (RequestID, OBRSetID), so a result has at most one request
-    // row. If a caller hands two, the first in arrival order is taken and the result is not doubled.
-    // NULL equals nothing in SQL, so a row with no numeric `OBRSetID` joins nothing.
-    let joined: Vec<(&Value, &Value)> = result_rows
-        .into_iter()
-        .filter_map(|r| {
-            let obr = number_of(r, "OBRSetID")?;
-            let req = requests.iter().filter(belongs).find(|q| number_of(q, "OBRSetID") == Some(obr))?;
-            Some((r, req))
-        })
-        .collect();
-    Some(Twin { request, all_panel_codes: panel_codes(&ordered), observations: flatten_v1(&joined) })
+    TwinIndex::new(requests, results).find(key)
 }
 
 /// A number as JSON: a whole number prints without a decimal point. A number JSON cannot hold
@@ -460,6 +491,40 @@ mod tests {
         let results = [lr("k  ", 1, 1)];
         let twin = find_twin("K", &requests, &results).unwrap();
         assert_eq!(twin.observations.len(), 1);
+    }
+
+    /// A twin as plain values, so two twins found from different lists can be compared.
+    fn plain(t: &Twin) -> Value {
+        json!({ "request": t.request, "codes": t.all_panel_codes,
+            "obs": t.observations.iter().map(V1Obs::to_json).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn a_page_index_gives_the_same_twins_as_one_request_at_a_time() {
+        let a_req = [
+            json!({ "RequestID": "A", "OBRSetID": 2, "LIMSPanelCode": "A2" }),
+            json!({ "RequestID": "a ", "OBRSetID": 1, "LIMSPanelCode": "A1" }),
+        ];
+        let b_req = [
+            json!({ "RequestID": "B", "OBRSetID": 1, "LIMSPanelCode": "B1" }),
+            json!({ "RequestID": "B", "OBRSetID": 1, "LIMSPanelCode": "B1-SECOND" }),
+        ];
+        let a_res = [lr("A", 2, 1), lr("a", 1, 2), lr("A  ", 1, 1), lr("A", 3, 1)];
+        let b_res = [lr("B", 1, 2), lr("b", 1, 1)];
+        // The page interleaves the two requests in both lists.
+        let requests = [b_req[0].clone(), a_req[0].clone(), b_req[1].clone(), a_req[1].clone(), json!(5)];
+        let results =
+            [a_res[0].clone(), b_res[0].clone(), a_res[1].clone(), b_res[1].clone(), a_res[2].clone(), a_res[3].clone()];
+        let index = TwinIndex::new(&requests, &results);
+        for (key, own_req, own_res) in [("A", &a_req[..], &a_res[..]), ("B", &b_req[..], &b_res[..])] {
+            let alone = find_twin(key, own_req, own_res).unwrap();
+            let paged = index.find(key).unwrap();
+            assert_eq!(plain(&paged), plain(&alone), "{key}");
+            assert_eq!(plain(&find_twin(key, &requests, &results).unwrap()), plain(&alone), "{key}");
+        }
+        assert_eq!(index.find("a").unwrap().all_panel_codes, ["A1", "A2"]);
+        assert_eq!(index.find("B").unwrap().observations.len(), 2);
+        assert!(index.find("C").is_none());
     }
 
     #[test]
