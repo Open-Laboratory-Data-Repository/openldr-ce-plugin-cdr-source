@@ -24,6 +24,7 @@ pub mod site;
 pub mod request;
 pub mod sqlcmp;
 pub mod text;
+pub mod v1;
 pub mod twin;
 
 use serde_json::Value;

@@ -11,6 +11,30 @@ pub struct CopyOptions {
     pub global_db: String,
     pub dict_db: String,
     pub reference: Option<ReferenceOptions>,
+    /// Set for a source of kind `openldr-v1`. The three lab-system names then hold their defaults.
+    pub v1_source: Option<V1SourceOptions>,
+}
+
+/// An OpenLDR v1 database read as a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V1SourceOptions {
+    pub database: String,
+    /// Whether the database has a `Patients` table. A missing table stops the read.
+    pub has_patients: bool,
+    /// Whether the database has an `ASTResults` table.
+    pub has_ast: bool,
+}
+
+fn switch(v: &Value, key: &str) -> Result<bool, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{key} must be true or false")),
+    }
+}
+
+fn v1_source_options(v: &Value) -> Result<V1SourceOptions, String> {
+    Ok(V1SourceOptions { database: db_name(v, "database", "OpenLDRData")?, has_patients: switch(v, "hasPatients")?, has_ast: switch(v, "hasAst")? })
 }
 
 /// The v1 rows the check reads: the database and the request id prefix.
@@ -43,8 +67,8 @@ fn db_name(v: &Value, key: &str, default: &str) -> Result<String, String> {
     }
 }
 
-/// Checks `kind` against the role. A source is `lab-system`, the default. A reference is
-/// `openldr-v1`, the default. An `openldr-v1` source is not built yet, so it is refused.
+/// Checks `kind` against the role. A source is `lab-system`, the default, or `openldr-v1`. A
+/// reference is `openldr-v1`, the default.
 fn check_kind(v: &Value, is_reference: bool) -> Result<(), String> {
     let kind = match v.get("kind") {
         None | Some(Value::Null) => return Ok(()),
@@ -52,7 +76,6 @@ fn check_kind(v: &Value, is_reference: bool) -> Result<(), String> {
         Some(_) => return Err("kind must be lab-system or openldr-v1".to_string()),
     };
     match (is_reference, kind) {
-        (false, "openldr-v1") => Err("an OpenLDR v1 source is not supported yet".to_string()),
         (true, "lab-system") => Err("a reference must be OpenLDR v1".to_string()),
         _ => Ok(()),
     }
@@ -60,7 +83,8 @@ fn check_kind(v: &Value, is_reference: bool) -> Result<(), String> {
 
 /// Reads `dataDb`, `globalDb` and `dictDb`, `role` and `kind`. With `role` = `reference` it also
 /// reads `v1Db` and `requestIdPrefix`. Without that role those two are not read. Unknown names
-/// are ignored. The kind changes no statement: a source is a lab system and a reference is v1.
+/// are ignored. A source of kind `openldr-v1` reads `database`, `hasPatients` and `hasAst` only.
+/// Any other kind changes no statement: a source is a lab system and a reference is v1.
 pub fn parse_copy_options(v: &Value) -> Result<CopyOptions, String> {
     let is_reference = match v.get("role") {
         None | Some(Value::Null) => false,
@@ -69,12 +93,22 @@ pub fn parse_copy_options(v: &Value) -> Result<CopyOptions, String> {
         Some(_) => return Err("role must be source, reference or left out".to_string()),
     };
     check_kind(v, is_reference)?;
+    if !is_reference && v.get("kind").and_then(Value::as_str) == Some("openldr-v1") {
+        return Ok(CopyOptions {
+            data_db: "DisalabData".to_string(),
+            global_db: "DisaGlobal".to_string(),
+            dict_db: "DisalabDict".to_string(),
+            reference: None,
+            v1_source: Some(v1_source_options(v)?),
+        });
+    }
     let reference = if is_reference { Some(reference_options(v)?) } else { None };
     Ok(CopyOptions {
         data_db: db_name(v, "dataDb", "DisalabData")?,
         global_db: db_name(v, "globalDb", "DisaGlobal")?,
         dict_db: db_name(v, "dictDb", "DisalabDict")?,
         reference,
+        v1_source: None,
     })
 }
 
@@ -188,10 +222,19 @@ mod tests {
         }
     }
     #[test]
-    fn an_openldr_v1_source_is_refused_for_now() {
+    fn an_openldr_v1_source_reads_its_three_options() {
         for o in [json!({"kind": "openldr-v1"}), json!({"role": "source", "kind": "openldr-v1"})] {
-            assert_eq!(parse_copy_options(&o).unwrap_err(), "an OpenLDR v1 source is not supported yet", "{o}");
+            let got = parse_copy_options(&o).unwrap();
+            assert_eq!(got.v1_source, Some(V1SourceOptions { database: "OpenLDRData".into(), has_patients: true, has_ast: true }), "{o}");
+            assert!(got.reference.is_none(), "{o}");
         }
+        let got = parse_copy_options(&json!({"kind": "openldr-v1", "database": "V1", "hasPatients": false, "hasAst": null})).unwrap();
+        assert_eq!(got.v1_source, Some(V1SourceOptions { database: "V1".into(), has_patients: false, has_ast: true }));
+    }
+    #[test]
+    fn a_lab_system_and_a_reference_have_no_v1_source_options() {
+        assert_eq!(parse_copy_options(&json!({})).unwrap().v1_source, None);
+        assert_eq!(parse_copy_options(&json!({"role": "reference", "requestIdPrefix": "TZ"})).unwrap().v1_source, None);
     }
     #[test]
     fn a_reference_is_openldr_v1_by_default_and_by_name() {

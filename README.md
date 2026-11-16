@@ -40,10 +40,16 @@ Two dictionary rows with one key stop the copy.
 `role must be source, reference or left out`.
 
 `kind` says what the connector holds: `lab-system` or `openldr-v1`. Any other value is refused
-with `kind must be lab-system or openldr-v1`. The kind changes no statement.
+with `kind must be lab-system or openldr-v1`. A lab-system source and a reference keep their
+statements, whatever the kind says.
 
-- A source is `lab-system`, the default. `openldr-v1` is refused with
-  `an OpenLDR v1 source is not supported yet`.
+- A source is `lab-system`, the default, or `openldr-v1`. An OpenLDR v1 source reads one set,
+  `requests`, keyed by request id, with whole rows of `Requests` and `LabResults`. Its options
+  are `database` (letters, digits and `_`, default `OpenLDRData`), `hasPatients` and `hasAst`
+  (true or false, default true). `Patients` and `ASTResults` are read only when their switch is
+  on. The decode for this kind takes `options.kind` = `openldr-v1` and `options.tz`, and reads
+  only `keys` and `rows`. It maps each request with CE's own v1 mapping, holds a request whose
+  dates are out of order (class `dates_out_of_order`), and compares nothing.
 - A reference is `openldr-v1`, the default. `lab-system` is refused with
   `a reference must be OpenLDR v1`.
 

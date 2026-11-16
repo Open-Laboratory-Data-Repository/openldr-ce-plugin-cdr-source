@@ -500,9 +500,9 @@ fn detect(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
 
 /// One step of a request's dates: its name, its value as the request or the payload holds it,
 /// and the instant it reads as. `timed` is false for a date with no time of day.
-struct DateStep {
-    name: &'static str,
-    value: String,
+pub(crate) struct DateStep {
+    pub(crate) name: &'static str,
+    pub(crate) value: String,
     ms: i64,
     timed: bool,
 }
@@ -510,7 +510,7 @@ struct DateStep {
 /// A request date, read by `parse_disa_date` as the other date rules read it. A text that does
 /// not read as a date is no step. It has a time when its text holds one: `MM/DD/YYYY HH:MM`, or
 /// an ISO text with `T` and a time; a date only (`MM/DD/YYYY`, `YYYY-MM-DD`) has none.
-fn text_step(name: &'static str, raw: Option<&str>) -> Option<DateStep> {
+pub(crate) fn text_step(name: &'static str, raw: Option<&str>) -> Option<DateStep> {
     let value = raw?;
     let ms = parse_disa_date(Some(value))?;
     Some(DateStep { name, value: value.to_string(), ms, timed: value.contains(':') })
@@ -529,7 +529,7 @@ const ALLOWED_MINUTES: i64 = 10;
 /// The later step is before the earlier. When both have a time, compared to the minute, and out
 /// of order only when the later is more than `ALLOWED_MINUTES` before the earlier. When either has
 /// none, by calendar day. Equal is in order.
-fn out_of_order(earlier: &DateStep, later: &DateStep) -> bool {
+pub(crate) fn out_of_order(earlier: &DateStep, later: &DateStep) -> bool {
     if earlier.timed && later.timed {
         return earlier.ms.div_euclid(60_000) - later.ms.div_euclid(60_000) > ALLOWED_MINUTES;
     }

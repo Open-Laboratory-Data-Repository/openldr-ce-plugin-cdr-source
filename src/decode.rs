@@ -76,6 +76,9 @@ fn holds_lists(v: Option<&Value>, names: &[&str]) -> bool {
 /// missing set or detail fails it too, so a host that leaves one out learns of it. A request that
 /// fails gives its own group an `error` code. Neither holds a row value.
 pub fn source_decode(input: &Value) -> Result<Value, String> {
+    if input.get("options").and_then(|o| o.get("kind")).and_then(Value::as_str) == Some("openldr-v1") {
+        return crate::v1::decode(input);
+    }
     let options = parse_decode_options(input.get("options").unwrap_or(&Value::Null))?;
     let now = input.get("now").and_then(Value::as_str).ok_or(NOW_MESSAGE)?;
     let now_ms = parse_now(now).ok_or(NOW_MESSAGE)?;

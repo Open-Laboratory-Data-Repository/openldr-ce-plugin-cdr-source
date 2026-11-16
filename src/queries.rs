@@ -87,6 +87,9 @@ pub fn copy(o: &CopyOptions) -> Value {
     if let Some(r) = &o.reference {
         return json!({ "sets": [twins(r)] });
     }
+    if let Some(v) = &o.v1_source {
+        return crate::v1::read::copy(v);
+    }
     let g = |n: &str| table(&o.global_db, n);
     let comment_key = "RIGHT('0000000000' + CAST([CONTEXT] AS varchar(10)), 10) + '|' + [CODE]";
     json!({
@@ -376,7 +379,6 @@ mod tests {
 
     #[test]
     fn a_kind_the_role_forbids_is_refused_by_the_copy() {
-        assert_eq!(crate::import_copy(&json!({ "options": { "kind": "openldr-v1" } })).unwrap_err(), "an OpenLDR v1 source is not supported yet");
         assert_eq!(reference_copy(json!({ "kind": "lab-system" })).unwrap_err(), "a reference must be OpenLDR v1");
     }
 
