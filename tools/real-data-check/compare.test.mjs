@@ -1829,6 +1829,119 @@ test('taken-date-by-collected: every lab request holds the taken date', () => {
   assert.match(kept.stdout, takenNotHeld(1));
 });
 
+// The taken date also reaches the audit's dob_after_specimen_date, ages and FHIR times. Each is
+// worked out again from the plugin's own values.
+
+/** dob_after_specimen_date as `patient` in `src/audit.rs` writes it. */
+const afterEvents = (dob, taken, collected, received = null) => ({
+  class: 'dob_after_specimen_date', severity: 'error',
+  message: `Patient DOB "${dob}" is after the earliest specimen-event date.`,
+  details: { dob_raw: dob, taken_at_raw: taken, collected_at_raw: collected, received_at_raw: received },
+});
+/**
+ * One request with taken rows, compared in the audit stage, its payload block the same findings.
+ * `req` is the plugin's own request stage, on both sides.
+ */
+const takenAudit = (ts, rs, { taken = TWO_TAKEN, reg = TAKEN_REG, req } = {}) =>
+  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, taken, req, also: bothFindingStages('audit', ts, rs, { p: 'x' }) }], { stage: 'audit' }), ownAllowed);
+
+test('taken-date-by-collected: the finding that reads the taken date holds the plugin\'s own taken date', () => {
+  // Collected 4 March 2019 07:05. The tool took 1 February 2019, the first row; the plugin takes
+  // 4 March, the row on the collected day. A date of birth of 10 March is after both, so the
+  // finding is on both sides and only its taken_at_raw moves.
+  const taken = takenRows('2019-02-01', '2019-03-04');
+  const req = asked('03/10/2019', '2019-03-04', '03/04/2019 07:05');
+  const tool = afterEvents('03/10/2019', '2019-02-01', '03/04/2019 07:05');
+  const own = afterEvents('03/10/2019', '2019-03-04', '03/04/2019 07:05');
+  const ok = takenAudit(audit([OTHER, tool], 'error'), audit([OTHER, own], 'error'), { taken, req });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /== stage audit ==[\s\S]*allowed taken-date-by-collected: requests 1, fields 1\n  findings that appear or go: 1 requests/);
+  assert.match(ok.stdout, takenNotHeld(0));
+  // A wrong taken_at_raw: another date, or the tool's own left in place, which is no difference.
+  const wrong = takenAudit(audit([OTHER, tool], 'error'), audit([OTHER, afterEvents('03/10/2019', '2019-03-05', '03/04/2019 07:05')], 'error'), { taken, req });
+  assert.equal(wrong.status, 1, wrong.stdout);
+  const kept = takenAudit(audit([OTHER, tool], 'error'), audit([OTHER, tool], 'error'), { taken, req });
+  assert.equal(kept.status, 1, kept.stdout);
+  assert.match(kept.stdout, /== stage audit ==[\s\S]*taken date from two or more taken dates not held: 1 requests/);
+  // The plugin's own request stage holds another taken date.
+  assert.equal(takenAudit(audit([OTHER, tool], 'error'), audit([OTHER, own], 'error'), { taken, req: { ...req, TakenDateTime: '2019-02-01' } }).status, 1);
+  // Another finding changed beside it.
+  assert.equal(takenAudit(audit([OTHER, tool], 'error'), audit([{ ...OTHER, message: 'CHANGED' }, own], 'error'), { taken, req }).status, 1);
+});
+
+test('taken-date-by-collected: the finding appears or goes as the plugin\'s own taken date gives it', () => {
+  // No collected date: the plugin takes the earliest row, 4 March; the tool took 9 March. A date of
+  // birth of 6 March is two days after the plugin's earliest event and before the tool's, so the
+  // finding appears.
+  const noCollected = regRecord([]);
+  const req = asked('03/06/2019', '2019-03-04', null);
+  const appeared = afterEvents('03/06/2019', '2019-03-04', null);
+  const ok = takenAudit(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), { reg: noCollected, req });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed taken-date-by-collected: requests 1, fields \d+\n  findings that appear or go: 1 requests/);
+  // Missing where it belongs: no field differs, and the run still fails.
+  const missing = takenAudit(audit([OTHER], 'warn'), audit([OTHER], 'warn'), { reg: noCollected, req });
+  assert.equal(missing.status, 1, missing.stdout);
+  assert.match(missing.stdout, /== stage audit ==[\s\S]*taken date from two or more taken dates not held: 1 requests/);
+  // With the wrong worst severity.
+  assert.equal(takenAudit(audit([OTHER], 'warn'), audit([OTHER, appeared], 'warn'), { reg: noCollected, req }).status, 1);
+
+  // Collected 4 March. The tool took 1 March, the first row; the plugin takes 4 March. A date of
+  // birth of 3 March is two days after the tool's 1 March and before the plugin's 4 March, so the
+  // finding goes.
+  const taken = takenRows('2019-03-01', '2019-03-04');
+  const goneReq = asked('03/03/2019', '2019-03-04', '03/04/2019 07:05');
+  const toolFinding = afterEvents('03/03/2019', '2019-03-01', '03/04/2019 07:05');
+  const gone = takenAudit(audit([OTHER, toolFinding], 'error'), audit([OTHER], 'warn'), { taken, req: goneReq });
+  assert.equal(gone.status, 0, gone.stdout + gone.stderr);
+  // Left where it should have gone: no field differs, and the run still fails.
+  const stays = takenAudit(audit([OTHER, toolFinding], 'error'), audit([OTHER, toolFinding], 'error'), { taken, req: goneReq });
+  assert.equal(stays.status, 1, stays.stdout);
+  assert.match(stays.stdout, /== stage audit ==[\s\S]*taken date from two or more taken dates not held: 1 requests/);
+  // The same lists outside the gate: the registration's own taken date wins, so nothing moves.
+  const own = regRecord([...COLLECTED_TIMED, [615, [0x05, 0x38, 0x64, 0x4e]]]);
+  assert.equal(takenAudit(audit([OTHER, toolFinding], 'error'), audit([OTHER], 'warn'), { taken, reg: own, req: goneReq }).status, 1);
+});
+
+test('taken-date-by-collected: an age whose reference is the taken date', () => {
+  // No received, registered or collected date: the reference is the taken date. Born 1 January
+  // 2019: 62 days to 4 March (31 + 28 + 3), 67 to the tool's 9 March, and 0 years either way.
+  const lab = (taken) => [{ taken_datetime: taken, collected_datetime: null, received_at: null }];
+  const pay = (taken, days) => ({ patient: { date_of_birth: '2019-01-01', patient_data: { age_years_at_received: 0 } }, lab_requests: lab(taken), isolates: [{ patient_age_days: days }] });
+  const run = (ts, rs, reg = regRecord([])) => takenRun(ts, rs, { stage: 'payload', reg });
+  const ok = run(pay('2019-03-09', 67), pay('2019-03-04', 62));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed taken-date-by-collected: requests 1, fields 2/);
+  assert.equal(run(pay('2019-03-09', 67), pay('2019-03-04', 63)).status, 1);
+  const old = run(pay('2019-03-09', 67), { ...pay('2019-03-04', 67) });
+  assert.equal(old.status, 1, old.stdout);
+  assert.match(old.stdout, takenNotHeld(1));
+  // With a received date the reference is not the taken date, so the age may not move.
+  const received = (taken, days) => ({ ...pay(taken, days), lab_requests: [{ ...lab(taken)[0], received_at: '2019-03-05' }] });
+  assert.equal(run(received('2019-03-09', 67), received('2019-03-04', 62)).status, 1);
+});
+
+test('taken-date-by-collected: a FHIR time that falls back to the taken date', () => {
+  // No collected or received date: a report's and an observation's effectiveDateTime, and a form's
+  // authored, are the taken date as a date. The plugin's payload says so.
+  const resources = (d) => ({ resources: [{ resourceType: 'DiagnosticReport', effectiveDateTime: d }, { resourceType: 'Observation', effectiveDateTime: d }, { resourceType: 'QuestionnaireResponse', authored: d }] });
+  const lab = (taken, collected = null) => ({ lab_requests: [{ taken_datetime: taken, collected_datetime: collected, received_at: null }] });
+  const run = (ts, rs, { payTool = lab('2019-03-09'), payPlugin = lab('2019-03-04') } = {}) =>
+    takenRun(ts, rs, { stage: 'fhir', reg: regRecord([]), also: { payload: { ts: payTool, rs: payPlugin } } });
+  const ok = run(resources('2019-03-09'), resources('2019-03-04'));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /== stage fhir ==[\s\S]*allowed taken-date-by-collected: requests 1, fields 3/);
+  assert.equal(run(resources('2019-03-09'), resources('2019-03-05')).status, 1);
+  assert.equal(run(resources('2019-03-09'), resources('2019-03-04T00:00:00+03:00')).status, 1);
+  const old = run(resources('2019-03-09'), resources('2019-03-09'));
+  assert.equal(old.status, 1, old.stdout);
+  assert.match(old.stdout, /== stage fhir ==[\s\S]*taken date from two or more taken dates not held: 1 requests/);
+  // On another resource type, or where the plugin's payload holds a collected date, it may not move.
+  assert.equal(run({ resources: [{ resourceType: 'Specimen', effectiveDateTime: '2019-03-09' }] }, { resources: [{ resourceType: 'Specimen', effectiveDateTime: '2019-03-04' }] }).status, 1);
+  const collected = lab('2019-03-04', '2019-03-04T07:05:00');
+  assert.equal(run(resources('2019-03-09'), resources('2019-03-04'), { payTool: lab('2019-03-09', '2019-03-04T07:05:00'), payPlugin: collected }).status, 1);
+});
+
 test('taken-date-by-collected: the plugin\'s own check reads the taken date as its source', () => {
   const row = (disa, note) => ({ field: 'taken_at', status: 'match', disa, openldr_v1: '2019-03-04T09:45:00.000Z', ...(note ? { note } : {}) });
   const check = (r) => ({ twin_key: 'TZDISAZZFIX00001', v1: { found: true }, request: { fields: [r], summary: {} }, results: { observations: [], summary: {} }, passed: true });

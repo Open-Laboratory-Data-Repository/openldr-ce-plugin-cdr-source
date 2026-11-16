@@ -20,8 +20,9 @@ rule reads <dir>/dict.json, and exits with 2 when that file cannot be read; so d
 runs-per-order rule. The date-with-no-time, no-age-no-birth-date, age-in-days,
 birth-date-estimated, birth-date-by-age, taken-date-by-collected and runs-per-order rules read
 each request's registration record, birth rows, taken rows and test rows in <dir>/raw.ndjson. The
-dates-out-of-order, age-in-days and birth-date-by-age rules read the plugin's own request and
-payload stages of the same request, and taken-date-by-collected its own check. The runs-per-order
+dates-out-of-order, age-in-days, birth-date-by-age and taken-date-by-collected rules read the
+plugin's own request and payload stages of the same request, and taken-date-by-collected its own
+check too. The runs-per-order
 rule reads every stage of both sides of the same request.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
@@ -1097,12 +1098,15 @@ def finding_lists_hold(f, fault, base):
     only under `date-with-no-time`; one that goes passes `gone_holds`, and only under
     `no-age-no-birth-date`. The findings the plugin adds at the end of its list are left out when
     each is its own (`without_own_findings`), and fail the lists when one is not. Under
-    `age-in-days` the lists are checked by `age_finding_lists_hold` instead, and under
-    `birth-date-by-age` by `births_finding_lists_hold`."""
+    `age-in-days` the lists are checked by `age_finding_lists_hold` instead, under
+    `birth-date-by-age` by `births_finding_lists_hold`, and under `taken-date-by-collected` by
+    `taken_finding_lists_hold`."""
     if fault == AGE_FAULT:
         return age_finding_lists_hold(f, base)
     if fault == BIRTHS_FAULT:
         return births_finding_lists_hold(f, base)
+    if fault == TAKEN_FAULT:
+        return taken_finding_lists_hold(f, base)
     tool, plugin = findings(f.tool, base), without_own_findings(f, base)
     if plugin is None:
         return False
@@ -1518,19 +1522,101 @@ def births_dob_wrong(f):
 # (`Facts.index_taken`: no taken date on the registration, two or more distinct taken days),
 # works the date out again from the taken rows and the record's bytes (`taken_from_index`), and
 # holds the plugin's value at the request's `TakenDateTime` and each lab request's
-# `taken_datetime`. `taken_wrong` checks both, and the source value of the plugin's own check
-# against v1, on every request in the gate.
+# `taken_datetime`. The taken date reaches more than those two fields, and each is worked out
+# again from the plugin's own values, never allowed as a bare path:
+# - the audit's `dob_after_specimen_date` (`patient` in `src/audit.rs`) reads the earliest of the
+#   taken, collected and received dates and writes `details.taken_at_raw`, so that detail moves
+#   and the finding can appear or go. The plugin's findings that read the date of birth must be the
+#   ones `own_finding` gives for its own request stage (`taken_finding_lists_hold`);
+# - with no collected date, an age's reference date can be the taken date (`age_reference`); the
+#   age must then be the one `age_holds` works out;
+# - with no collected date, FHIR's `effectiveDateTime` of a DiagnosticReport or an Observation
+#   (`collection_time` in `src/fhir.rs`) and, with no received date either, a
+#   QuestionnaireResponse's `authored`, are the taken date as `fhir_datetime` writes it.
+# The dates rule's specimen step falls back to the taken date when there is no collected date;
+# that finding is the `dates-out-of-order` rule's, worked out again from the plugin's own request
+# stage, whose `TakenDateTime` this rule checks. `taken_wrong` checks all of these, and the source
+# value of the plugin's own check against v1, on every request in the gate.
 
 TAKEN_FAULT = 'taken-date-by-collected'
 TAKEN_PATHS = {('request', '.TakenDateTime'), ('payload', '.lab_requests[].taken_datetime')}
+# The FHIR times that fall back to the taken date: path -> (resource types, the payload fields that
+# come before the taken date in the chain).
+TAKEN_FHIR = {
+    '.resources[].effectiveDateTime': ({'DiagnosticReport', 'Observation'}, ('collected_datetime',)),
+    '.resources[].authored': ({'QuestionnaireResponse'}, ('received_at', 'collected_datetime')),
+}
+TAKEN_ISO = re.compile(r'(\d{4})-(\d{2})-(\d{2})', re.ASCII)
+
+
+def taken_fhir_text(taken):
+    """`fhir_datetime` in `src/text.rs` of a taken date `YYYY-MM-DD`: kept as it is when the year
+    has four digits and the day is real, else None."""
+    m = TAKEN_ISO.fullmatch(taken)
+    return taken if m is not None and real_date(int(m[1]), int(m[2]), int(m[3])) else None
+
+
+def payload_lacks(payload, keys):
+    """True when the plugin's own payload has lab requests and none holds a value at any of `keys`.
+    The fields are the request's own, the same on every lab request."""
+    rows = payload.get('lab_requests') if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return False
+    return all(isinstance(lr, dict) and all(lr.get(k) is None for k in keys) for lr in rows)
+
+
+def taken_fhir_holds(f, path, value, taken):
+    """`value`, the plugin's at `path` of this FHIR stage, is the taken date as FHIR writes it, or
+    absent where it writes none, on a resource of the path's type, where the plugin's payload holds
+    none of the fields before the taken date in the chain."""
+    types, before = TAKEN_FHIR[generic(path)]
+    m = re.match(r'\.resources\[\d+\]', path)
+    if m is None or f.plugin.get(m[0] + '.resourceType') not in types or not payload_lacks(f.payload, before):
+        return False
+    want = taken_fhir_text(taken)
+    return absent(value) if want is None else value == want
+
+
+def taken_age_holds(f, taken):
+    """An age whose reference date is the taken date: the first lab request has no received or
+    collected date, its taken date is `taken`, and the age is what `age_holds` works out."""
+    first = '.lab_requests[0].'
+    if any(isinstance(f.plugin.get(first + k), str) for k in ('received_at', 'collected_datetime')):
+        return False
+    return f.plugin.get(first + 'taken_datetime') == taken and age_holds(f)
+
+
+def taken_finding_lists_hold(f, base):
+    """The plugin's own request stage holds the taken date the rows give. With the findings the
+    plugin adds left out (`without_own_findings`), its findings that do not read the date of birth
+    are the tool's, in order, and those that read it are exactly the ones `own_finding` gives for
+    its own request stage: its date of birth, taken, collected and received dates."""
+    taken = f.facts.index_taken
+    if taken is None or not isinstance(f.request, dict) or f.request.get('TakenDateTime') != taken:
+        return False
+    plugin = without_own_findings(f, base)
+    if plugin is None or rest_of(findings(f.tool, base)) != rest_of(plugin):
+        return False
+    return age_dob_findings_hold(f, findings(f.plugin, base))
 
 
 def taken_date_by_collected(f):
     """The taken rows give two or more distinct days and the registration none of its own. The
     request's taken date, and each lab request's (`disa_to_iso` passes a `YYYY-MM-DD` text as it
-    is), is the date `taken_from_index` gives."""
+    is), is the date `taken_from_index` gives. An age is `taken_age_holds`, a FHIR time
+    `taken_fhir_holds`, and a finding list `taken_finding_lists_hold`, with the worst severity and
+    the payload's block."""
     taken = f.facts.index_taken
-    return taken is not None and (f.stage, f.generic) in TAKEN_PATHS and f.b == taken
+    if taken is None:
+        return False
+    key = (f.stage, f.generic)
+    if key in TAKEN_PATHS:
+        return f.b == taken
+    if key in AGE_PATHS:
+        return taken_age_holds(f, taken)
+    if f.stage == 'fhir':
+        return f.generic in TAKEN_FHIR and taken_fhir_holds(f, f.path, f.b, taken)
+    return block_moves(f, TAKEN_FAULT) or findings_appear_or_go(f, TAKEN_FAULT)
 
 
 def check_source_wrong(check, taken, request):
@@ -1553,9 +1639,12 @@ def check_source_wrong(check, taken, request):
 
 def taken_wrong(f):
     """True when a request in the `taken-date-by-collected` gate does not hold the date its taken
-    rows give: the request's `TakenDateTime`, with the source of the plugin's own check, or a lab
-    request's `taken_datetime`. `f` is a probe of the request; a rule runs only for a field that
-    differs."""
+    rows give: the request's `TakenDateTime`, with the source of the plugin's own check, a lab
+    request's `taken_datetime`, an age whose reference is the taken date (`taken_age_holds`), a
+    FHIR time that falls back to it (`taken_fhir_holds`), or the findings that read the date of
+    birth in the audit and the payload's block (`own_finding`), with a worst severity that is the
+    worst of the plugin's own list. `f` is a probe of the request; a rule runs only for a field
+    that differs."""
     taken = f.facts.index_taken
     if taken is None:
         return False
@@ -1566,8 +1655,29 @@ def taken_wrong(f):
         n = f.plugin.get('.lab_requests[#len]', 0)
         if kind(n) != 'number':
             return True
-        return any(f.plugin.get(f'.lab_requests[{i}].taken_datetime', MISSING) != taken for i in range(n))
-    return False
+        if any(f.plugin.get(f'.lab_requests[{i}].taken_datetime', MISSING) != taken for i in range(n)):
+            return True
+        on_taken = not any(isinstance(f.plugin.get('.lab_requests[0].' + k), str) for k in ('received_at', 'collected_datetime'))
+        for p in set(f.tool) | set(f.plugin):
+            if on_taken and (f.stage, generic(p)) in AGE_PATHS and not taken_age_holds(f.at(p), taken):
+                return True
+    if f.stage == 'fhir':
+        count = f.plugin.get('.resources[#len]', 0)
+        if kind(count) != 'number':
+            return True
+        for i in range(count):
+            for path, (types, before) in TAKEN_FHIR.items():
+                at = path.replace('[]', f'[{i}]', 1)
+                if f.plugin.get(f'.resources[{i}].resourceType') in types and payload_lacks(f.payload, before):
+                    if not taken_fhir_holds(f, at, f.plugin.get(at, MISSING), taken):
+                        return True
+        return False
+    base = FINDING_LISTS.get(f.stage)
+    if base is None:
+        return False
+    plugin = findings(f.plugin, base)
+    shown = f.plugin.get(SEVERITY_PATHS[f.stage], MISSING)
+    return (None if absent(shown) else shown) != worst(plugin) or not age_dob_findings_hold(f, plugin)
 
 
 # ---- runs-per-order ----
@@ -2308,7 +2418,7 @@ RULES = {
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
-FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT}
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT, TAKEN_FAULT}
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}

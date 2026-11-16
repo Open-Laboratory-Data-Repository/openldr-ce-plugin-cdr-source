@@ -315,7 +315,7 @@ all its differing fields are listed under `fields different`.
 | `age-in-days` | The record holds days above 0 at bytes 417 and 418, and a collected date the plugin reads (with or without a time), and the birth rows give no date. The date of birth is the collected day less the days. A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and FHIR, the raw text only for a year that is not four digits), whatever `a` is. An age: `b` is the age the plugin's own date of birth and reference date give, and the stage's date of birth passed. A finding: see below |
 | `birth-date-estimated` | The birth rows give no date, and the stored age gives a date of birth from a collected date the plugin reads: days above 0, or days 0 and years above 0, with or without a time. The field is in a lab request's `source_payload.request_facts` (payload) or a ServiceRequest's `extension` (FHIR). That object or list on the plugin's side is the tool's with exactly one item added last to the list: `{ code: "birth-date-estimated", valueBoolean: true }` in `attributes`, or the `urn:openldr:ext:request-attribute` extension with the code `birth-date-estimated` in `urn:openldr:cs:request-attribute` and `valueBoolean` true. A request facts object the tool has empty may gain `attributes` with that one item. Nothing else in it may change |
 | `birth-date-by-age` | The birth rows give two or more distinct days. The date of birth is the first of them, earliest first, that is the collected day less the stored days, else the earliest (`birth_date`). A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` with the year padded to four digits in the request, `YYYY-MM-DD` in the payload, and in FHIR for a real date with a year of 1000 or more, no raw text), whatever `a` is. An age: as under `age-in-days`, against this date. A finding list may end with `birth_dates_disagree` exactly when no day was confirmed: see below |
-| `taken-date-by-collected` | The registration has no taken date of its own (bytes 615 to 618) and the taken rows give two or more distinct days. The taken date is the first of them, earliest first, on the collected day, else the earliest, as `YYYY-MM-DD` with the year not padded. `.TakenDateTime` and each `lab_requests[].taken_datetime`: `b` is that text, whatever `a` is |
+| `taken-date-by-collected` | The registration has no taken date of its own (bytes 615 to 618) and the taken rows give two or more distinct days. The taken date is the first of them, earliest first, on the collected day, else the earliest, as `YYYY-MM-DD` with the year not padded. `.TakenDateTime` and each `lab_requests[].taken_datetime`: `b` is that text, whatever `a` is. An age, where the first lab request has no `received_at` and no `collected_datetime` and its `taken_datetime` is that text: `b` is the age the plugin's own date of birth and that date give. A FHIR `effectiveDateTime` of a DiagnosticReport or an Observation, where no lab request of the plugin's payload has a `collected_datetime`, or a QuestionnaireResponse's `authored`, where none has a `received_at` either: `b` is the taken text, or absent when it is not a real date with a four-digit year. A finding: see below |
 | `runs-per-order` | A test code whose `tests` rows hold two or more order numbers (`TESTINDEX`, less 100 above 100) is ordered on the registration at least once. The kept runs and the dropped runs are worked out again from the tool's own `observations.all` (below). The field is in the part of its stage this fault moves, and the whole of that part holds: the observations' `kept` and `superseded`; the audit's and the payload block's findings, worst severity and `scanned_observations`; the payload's `lab_requests[].result_status` and `lab_results`; the FHIR reports' `status` and `result`, the Observations of the results and the resources after them |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
@@ -448,6 +448,11 @@ the ones its own request stage gives, in every key and value (`dob_future_dated`
 received dates). Every other finding is the same on both sides and in order. What the tool's
 findings of the date of birth said is not checked.
 
+Under `taken-date-by-collected` the lists are checked the same way, against the plugin's own
+request stage, whose `TakenDateTime` must be the taken date the rows give: the
+`dob_after_specimen_date` finding reads the earliest of the taken, collected and received dates,
+so its `taken_at_raw` can change and the finding can appear or go.
+
 Under `birth-date-by-age` the lists are checked the same way, against the date the birth rows give,
 and one more finding is allowed. The plugin's list ends with `birth_dates_disagree` exactly when no
 day was confirmed, and holds it nowhere else. That finding equals, in every key and value, the one
@@ -489,12 +494,15 @@ count:
   severity is not the worst of its own list, its findings that read the date of birth are not its
   own, or its list does not end with exactly the `birth_dates_disagree` finding the rows give (or
   holds one where they give none).
-- `taken date from two or more taken dates not held: N requests`, in the request and payload
-  stages when the allowed file names `taken-date-by-collected` for them, on each request in that
-  fault's gate. The plugin's `TakenDateTime`, where either side holds it, or a lab request's
-  `taken_datetime` is not the taken date the rule works out. In a twin run the request stage also
-  reads the plugin's own `check`: its `taken_at` row's source (`disa`) must be that taken date, or
-  the request's collected date where the row notes a source fallback matched.
+- `taken date from two or more taken dates not held: N requests`, in every stage the allowed
+  file names `taken-date-by-collected` for, on each request in that fault's gate. The plugin's
+  `TakenDateTime`, where either side holds it, or a lab request's `taken_datetime` is not the taken
+  date the rule works out; an age counted from the taken date, or a FHIR time that falls back to
+  it, is not the one the rule works out; or, in the audit and the payload's block, its findings
+  that read the date of birth are not its own, or its worst severity is not the worst of its own
+  list. In a twin run the request stage also reads the plugin's own `check`: its `taken_at` row's
+  source (`disa`) must be that taken date, or the request's collected date where the row notes a
+  source fallback matched.
 - `kept runs of each order not held: N requests`, in the observations, audit, payload and FHIR
   stages when the allowed file names `runs-per-order` for them, on each request in that fault's
   gate. The stage does not pass every check of the rule above, or the tool's own lists cannot be
