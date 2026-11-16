@@ -26,8 +26,9 @@ A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 compares the tool's `check` with the `check` of rs.ndjson, the whole plugin (layer 3). Its
 differences are reported, with a table of verdicts and, for the requests whose verdict differs,
 the differing fields by name. Under the requests the tool failed and the plugin passed, it counts
-each request field that went from not a match to a match. They do not fail the run, but a request missing on either side
-does. An --allowed entry naming either check stage exits with 2.
+each request field that went from not a match to a match. They do not fail the run. A request
+missing on either side does, and so does one with a verdict on one side only, or one that passed in
+the tool and failed in the plugin. An --allowed entry naming either check stage exits with 2.
 """
 import base64
 import collections
@@ -740,6 +741,11 @@ VERDICTS = [
 ]
 
 
+def both_verdicts(pair):
+    """True when both sides give a verdict: a bool each. A number 1 is not `true`."""
+    return all(isinstance(v, bool) for v in pair)
+
+
 def print_counts(counter, indent):
     """One line per name, most first, or `none`."""
     if not counter:
@@ -796,17 +802,27 @@ def print_verdicts(pairs, differing_names, failures, fixed):
     """The verdict table of layer 3, then the differing fields of the requests whose verdict
     differs, then what the tool's check found on the requests it failed. Under the requests the
     tool failed and the plugin passed, each request field that went from not a match to a match.
-    Counts and names only."""
+    Counts and names only. Returns True when no verdict is missing on a side and no request went
+    from passed in the tool to failed in the plugin. Each such count above 0 gets its own line."""
     counted = collections.Counter(pairs)
     for pair, label in VERDICTS:
         print(f'verdict {label}: {counted[pair]}')
         if pair == (False, True):
             print('  by request field that went from not a match to a match:')
             print_counts(fixed, '    ')
-    print(f'verdict missing on a side: {sum(n for p, n in counted.items() if p not in dict(VERDICTS))}')
+    one_sided = sum(n for p, n in counted.items() if not both_verdicts(p))
+    print(f'verdict missing on a side: {one_sided}')
     print('requests whose verdict differs, by differing field:')
     print_counts(differing_names, '  ')
     failures.print()
+    # In a twin run every request has a twin, so a verdict on one side only is a request one
+    # side did not check. A request the tool passed and the plugin failed goes to the operator.
+    newly_failed = sum(n for p, n in counted.items() if both_verdicts(p) and p == (True, False))
+    if one_sided:
+        print(f'layer 3 fails: {one_sided} requests have a verdict on one side only')
+    if newly_failed:
+        print(f'layer 3 fails: {newly_failed} requests passed in the tool and failed in the plugin')
+    return not one_sided and not newly_failed
 
 
 def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False, regs=None):
@@ -926,10 +942,10 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
-    if verdicts:
-        print_verdicts(pairs, differing_names, failures, fixed)
+    verdicts_clean = print_verdicts(pairs, differing_names, failures, fixed) if verdicts else True
     return (
         compared > 0
+        and verdicts_clean
         and (verdicts or identical + known + allowed_requests == compared)
         and not missing_in_rust
         and not not_in_rust_line

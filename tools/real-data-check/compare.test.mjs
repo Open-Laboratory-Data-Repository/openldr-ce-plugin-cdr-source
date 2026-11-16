@@ -21,7 +21,7 @@ const temp = () => {
 after(() => temps.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const NOW = '2026-01-01T00:00:00.000Z';
-const OPTIONS = { site: 'tanzania' };
+const OPTIONS = { site: 'tanzania', tz: '+03:00' };
 
 /** A made-up run of one request on which both sides agree. `run` is what run.json holds, or null for none. */
 function folder(run) {
@@ -454,18 +454,43 @@ test('a tool line with no check, in a twin run, fails the run', () => {
   assert.match(r.stdout, /requests missing in the toolchain output: 1/);
 });
 
-test('a verdict the whole plugin changes is reported by field and does not fail the run', () => {
+test('a verdict the whole plugin changes is reported by field, and passed to failed fails the run', () => {
   const r = compare(twinRun([
     { key: 'ZZFIX00001', ts: verdict(false, 'mismatch'), rs: verdict(true), alone: verdict(false, 'mismatch') },
     { key: 'ZZFIX00002', ts: verdict(true), rs: verdict(false, 'mismatch'), alone: verdict(true) },
     { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
   ]));
-  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
+  assert.match(r.stdout, /result: FAIL/);
   assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 3\nrequests identical: 1/);
   assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 1\nverdict failed in the tool, passed in the plugin: 1\n  by request field that went from not a match to a match:\n    ward: 1\nverdict missing on a side: 0/);
   assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  passed: 2\n  request\.summary\.match: 2\n  request\.ward: 2\n/);
   assert.doesNotMatch(r.stdout, /ZZFIX/);
+});
+
+test('M4: a request the tool failed and the plugin passed does not fail the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(false, 'mismatch'), rs: verdict(true), alone: verdict(false, 'mismatch') },
+    { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
   assert.match(r.stdout, /result: pass/);
+});
+
+test('M4: a verdict missing on a side fails the run, and its line names the count', () => {
+  const unchecked = { twin_key: 'TZDISAZZFIX00001', v1: { found: false } };
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: unchecked, alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: verdict(true), rs: { ...verdict(true), passed: null }, alone: verdict(true) },
+    { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /verdict missing on a side: 2\n/);
+  assert.match(r.stdout, /layer 3 fails: 2 requests have a verdict on one side only\n/);
+  assert.doesNotMatch(r.stdout, /passed in the tool and failed in the plugin\n/);
+  assert.match(r.stdout, /result: FAIL/);
 });
 
 test('a request missing from the whole plugin\'s check fails the run', () => {
@@ -701,3 +726,4 @@ test('no-age-no-birth-date: the payload values from that date are gone, and so a
   const kept = { ...ts, patient: { date_of_birth: '2019-03-04', patient_data: {} } };
   assert.equal(one(ts, kept, NO_AGE).status, 1);
 });
+

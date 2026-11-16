@@ -203,9 +203,14 @@ then prints two more blocks after the five stages:
 The header of `compare.py` also prints the `prefixed` count when `run.json` has it.
 
 A twin run passes when the five stages pass as above, `check_alone` is identical for every request,
-and no request is missing from either side of `check`. A difference in `check` does not fail the
-run. It is the evidence of layer 3: each request whose verdict differs must be put down to one of
-the fixes, by its field names. One that cannot be is a defect. On real data the run should cover at
+no request is missing from either side of `check`, every request has a verdict on both sides, and
+no request passed in the tool and failed in the plugin. Each of the last two counts, when above 0,
+gets its own line that starts `layer 3 fails:`. In a twin run every request has a twin, so a
+verdict on one side only is a request that side did not check. A request the tool passed and the
+plugin failed goes to the operator. Any other difference in `check` does not fail the run. A request
+the tool failed and the plugin passed is reported and does not fail it. It is the evidence of
+layer 3: each request whose verdict differs must be put down to one of the fixes, by its field
+names. One that cannot be is a defect. On real data the run should cover at
 least 20,000 requests.
 
 The tools were proven on made-up data. `tests/generate-fixtures.mts` with `CDR_FIXTURE_V1_DB` set
