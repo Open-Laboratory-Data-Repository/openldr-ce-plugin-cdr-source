@@ -144,8 +144,8 @@ export const pt: Guide = {
       blocks: [
         { terms: [
           { term: [{ ui: 'copy.status.waiting' }], text: ['A cópia perdeu a ligação à origem. Espera e volta a tentar sozinha, e a linha mostra as tentativas até agora. Se a espera for longa, peça a um administrador para executar ', { studio: 'Diagnosticar' }, ' no conector.'] },
-          { term: [{ ui: 'copy.status.failed' }], text: ['A linha mostra o último erro. Corrija a causa, abra o menu de três pontos da linha e escolha ', { ui: 'copy.readAgain' }, '. A cópia volta a ler a origem, o que numa base de dados grande pode levar horas ou dias.'] },
-          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Algumas chaves não puderam ser lidas. São tentadas de novo no fim de cada passagem e sempre que a cópia é iniciada. Para as tentar já, escolha ', { ui: 'copy.readAgain' }, ' no menu da linha. A cópia volta à origem, o que numa base de dados grande pode levar horas ou dias.'] },
+          { term: [{ ui: 'copy.status.failed' }], text: ['A linha mostra o último erro. Corrija a causa, abra o menu de três pontos da linha e escolha ', { ui: 'copy.readAgain' }, '. A cópia continua onde parou. Não lê de novo os conjuntos já terminados.'] },
+          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Algumas chaves não puderam ser lidas. São tentadas de novo no fim de cada passagem e sempre que a cópia é iniciada. Para as tentar já, escolha ', { ui: 'copy.readAgain' }, ' no menu da linha. Só essas chaves são lidas de novo a partir da origem.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['O servidor teve uma falha na base de dados. A verificação espera e lê de novo a mesma página, até 5 vezes. Não precisa de fazer nada.'] },
           { term: [{ ui: 'check.status.failed' }], text: ['A falha continuou depois de 5 tentativas e a verificação parou. A linha de estado mostra o último erro. Corrija a causa e escolha ', { ui: 'check.restart' }, '.'] },
           { term: ['O servidor reiniciou'], text: ['Não precisa de fazer nada. Uma cópia continua sozinha, e uma verificação retoma após cerca de dois minutos.'] },
@@ -159,7 +159,7 @@ export const pt: Guide = {
     {
       id: 'after-fix',
       title: 'Depois de uma correção do plugin',
-      lead: 'Quando uma nova versão do plugin corrige a forma como os pedidos são descodificados ou as regras que os retêm, execute a verificação de novo sobre a mesma cópia. A origem não é lida de novo. Uma nova versão que muda o que o plugin copia é outro caso: uma verificação recusa a cópia até ela ser lida de novo a partir da origem.',
+      lead: 'Quando uma nova versão do plugin corrige a forma como os pedidos são descodificados ou as regras que os retêm, execute a verificação de novo sobre a mesma cópia. A origem não é lida de novo. Uma nova versão que muda o que o plugin copia é outro caso: uma verificação recusa a cópia até ela ser lida de novo a partir da origem. Só os conjuntos cujas instruções mudaram são lidos de novo.',
       blocks: [
         { steps: [
           ['Peça a um administrador para instalar a nova versão do plugin.'],
@@ -168,7 +168,7 @@ export const pt: Guide = {
           ['Abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['a verificação corre de novo sobre a mesma cópia. Um pedido que passa agora é guardado.'] },
-        { para: ['Se o início for recusado porque a cópia tem de ser lida de novo, abra o separador ', { ui: 'tab.copy' }, '. No menu de três pontos da linha, escolha ', { ui: 'copy.readAgain' }, '. Isto elimina as linhas copiadas que a mudança afeta e lê-as de novo a partir da origem. Numa base de dados grande, pode levar horas ou dias. Se a página perguntar ', { ui: 'copy.rereadTitle' }, ', escolha ', { ui: 'copy.rereadYes' }, '. Quando a cópia mostrar ', { ui: 'copy.status.completed' }, ', inicie a verificação de novo.'] },
+        { para: ['Se o início for recusado porque a cópia tem de ser lida de novo, abra o separador ', { ui: 'tab.copy' }, '. No menu de três pontos da linha, escolha ', { ui: 'copy.readAgain' }, '. A página pergunta ', { ui: 'copy.rereadTitle' }, ' e lista os conjuntos cujas instruções mudaram. Escolha ', { ui: 'copy.rereadYes' }, ' para confirmar. Isto elimina as linhas copiadas desses conjuntos e lê-as de novo a partir da origem. Numa base de dados grande, pode levar horas ou dias. Quando a cópia mostrar ', { ui: 'copy.status.completed' }, ', inicie a verificação de novo.'] },
       ],
     },
   ],

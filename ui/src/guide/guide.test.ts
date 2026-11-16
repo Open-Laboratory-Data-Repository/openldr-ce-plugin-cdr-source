@@ -144,16 +144,32 @@ describe('fix round 1', () => {
     }
   });
 
-  it('warns wherever Read again is named that it reads the source again (I2)', () => {
+  it('says what Read again does in each of its three cases (I2, fix round 2)', () => {
+    // import-copy.ts: same statements, a plain start that carries on from the saved position
+    // (:555, :564, :870-875); a finished copy retries only the keys left out (:615-); changed
+    // statements empty only the changed sets, after the confirm (:861, :873).
+    const CARRY: Record<Locale, RegExp> = { en: /carries on from where it stopped/, fr: /reprend là où elle s’est arrêtée/, pt: /continua onde parou/ };
+    const ONLY: Record<Locale, RegExp> = { en: /Only those keys are read again/, fr: /Seules ces clés sont relues/, pt: /Só essas chaves são lidas de novo/ };
+    const ONLY_CHANGED: Record<Locale, RegExp> = { en: /Only the sets whose statements changed/, fr: /Seuls les ensembles dont les instructions ont changé/, pt: /Só os conjuntos cujas instruções mudaram/ };
     for (const l of LOCALES) {
-      const withReadAgain = allLines(guides[l]).filter((x) => quotes(x).includes('copy.readAgain'));
-      expect(withReadAgain.length).toBeGreaterThan(0);
-      for (const x of withReadAgain) expect(words(x), `${l}: ${words(x)}`).toMatch(WARN[l]);
-      // After a fix: both cases, Start again over the same copy, and Read again when the copy changed.
+      const terms = guides[l].sections.find((s) => s.id === 'stops')!.blocks.flatMap((b) => ('terms' in b ? b.terms : []));
+      const textOf = (key: string) => words(terms.find((x) => quotes(x.term).includes(key))!.text);
+      expect(textOf('copy.status.failed'), l).toMatch(CARRY[l]);
+      expect(textOf('copy.status.failed'), l).not.toMatch(WARN[l]);
+      expect(textOf('copy.status.completedSkipped'), l).toMatch(ONLY[l]);
+      expect(textOf('copy.status.completedSkipped'), l).not.toMatch(WARN[l]);
+
       const after = guides[l].sections.find((s) => s.id === 'after-fix')!;
+      expect(after.lead ?? '', l).toMatch(ONLY_CHANGED[l]);
       const keys = after.blocks.flatMap(lines).flatMap(quotes);
       expect(keys).toContain('check.restart');
-      expect(keys).toContain('copy.readAgain');
+      // The delete and the long read come after the confirm, not at the menu click.
+      const para = after.blocks.flatMap((b) => ('para' in b ? [b.para] : [])).find((x) => quotes(x).includes('copy.readAgain'))!;
+      const at = (pred: (p: Part) => boolean) => para.findIndex(pred);
+      const confirm = at((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'copy.rereadYes');
+      expect(at((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'copy.readAgain')).toBeLessThan(confirm);
+      const warn = at((p) => typeof p === 'string' && WARN[l].test(p));
+      expect(warn, l).toBeGreaterThan(confirm);
     }
   });
 

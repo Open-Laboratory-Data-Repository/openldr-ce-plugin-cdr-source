@@ -144,8 +144,8 @@ export const fr: Guide = {
       blocks: [
         { terms: [
           { term: [{ ui: 'copy.status.waiting' }], text: ['La copie a perdu sa connexion à la source. Elle attend et réessaie d’elle-même, et la ligne affiche le nombre d’essais. Si l’attente dure, demandez à un administrateur de lancer ', { studio: 'Diagnostiquer' }, ' sur le connecteur.'] },
-          { term: [{ ui: 'copy.status.failed' }], text: ['La ligne affiche la dernière erreur. Corrigez la cause, puis ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.readAgain' }, '. La copie relit alors la source, ce qui peut prendre des heures, voire des jours, pour une grande base.'] },
-          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Certaines clés n’ont pas pu être lues. Elles sont réessayées à la fin de chaque passage et à chaque lancement de la copie. Pour les réessayer tout de suite, choisissez ', { ui: 'copy.readAgain' }, ' dans le menu de la ligne. La copie retourne alors à la source, ce qui peut prendre des heures, voire des jours, pour une grande base.'] },
+          { term: [{ ui: 'copy.status.failed' }], text: ['La ligne affiche la dernière erreur. Corrigez la cause, puis ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.readAgain' }, '. La copie reprend là où elle s’est arrêtée. Elle ne relit pas les ensembles déjà terminés.'] },
+          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Certaines clés n’ont pas pu être lues. Elles sont réessayées à la fin de chaque passage et à chaque lancement de la copie. Pour les réessayer tout de suite, choisissez ', { ui: 'copy.readAgain' }, ' dans le menu de la ligne. Seules ces clés sont relues depuis la source.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['Le serveur a eu une erreur de base de données. La vérification attend et relit la même page, jusqu’à 5 fois. Vous n’avez rien à faire.'] },
           { term: [{ ui: 'check.status.failed' }], text: ['L’erreur a persisté après 5 essais, et la vérification s’est arrêtée. La ligne d’état affiche la dernière erreur. Corrigez la cause, puis choisissez ', { ui: 'check.restart' }, '.'] },
           { term: ['Le serveur a redémarré'], text: ['Vous n’avez rien à faire. Une copie reprend d’elle-même, et une vérification repart après deux minutes environ.'] },
@@ -159,7 +159,7 @@ export const fr: Guide = {
     {
       id: 'after-fix',
       title: 'Après une correction du plugin',
-      lead: 'Quand une nouvelle version du plugin corrige le décodage des demandes ou les règles qui les retiennent, relancez la vérification sur la même copie. La source n’est pas relue. Une nouvelle version qui change ce que copie le plugin, c’est autre chose : une vérification refuse la copie tant qu’elle n’a pas été relue depuis la source.',
+      lead: 'Quand une nouvelle version du plugin corrige le décodage des demandes ou les règles qui les retiennent, relancez la vérification sur la même copie. La source n’est pas relue. Une nouvelle version qui change ce que copie le plugin, c’est autre chose : une vérification refuse la copie tant qu’elle n’a pas été relue depuis la source. Seuls les ensembles dont les instructions ont changé sont relus.',
       blocks: [
         { steps: [
           ['Demandez à un administrateur d’installer la nouvelle version du plugin.'],
@@ -168,7 +168,7 @@ export const fr: Guide = {
           ['Ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['la vérification repasse sur la même copie. Une demande qui passe maintenant est enregistrée.'] },
-        { para: ['Si le lancement est refusé parce que la copie doit être relue, ouvrez l’onglet ', { ui: 'tab.copy' }, '. Dans le menu à trois points de la ligne, choisissez ', { ui: 'copy.readAgain' }, '. Cela supprime les lignes copiées que le changement touche et les relit depuis la source. Pour une grande base, cela peut prendre des heures, voire des jours. Si la page demande ', { ui: 'copy.rereadTitle' }, ', choisissez ', { ui: 'copy.rereadYes' }, '. Quand la copie affiche ', { ui: 'copy.status.completed' }, ', relancez la vérification.'] },
+        { para: ['Si le lancement est refusé parce que la copie doit être relue, ouvrez l’onglet ', { ui: 'tab.copy' }, '. Dans le menu à trois points de la ligne, choisissez ', { ui: 'copy.readAgain' }, '. La page demande ', { ui: 'copy.rereadTitle' }, ' et liste les ensembles dont les instructions ont changé. Choisissez ', { ui: 'copy.rereadYes' }, ' pour confirmer. Cela supprime les lignes copiées de ces ensembles et les relit depuis la source. Pour une grande base, cela peut prendre des heures, voire des jours. Quand la copie affiche ', { ui: 'copy.status.completed' }, ', relancez la vérification.'] },
       ],
     },
   ],

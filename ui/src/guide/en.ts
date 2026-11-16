@@ -144,8 +144,8 @@ export const en: Guide = {
       blocks: [
         { terms: [
           { term: [{ ui: 'copy.status.waiting' }], text: ['The copy lost its link to the source. It waits and tries again by itself, and the row shows the tries so far. If it waits a long time, ask an admin to run ', { studio: 'Diagnose' }, ' on the connector.'] },
-          { term: [{ ui: 'copy.status.failed' }], text: ['The row shows the last error. Fix the cause, then open the row’s dots menu and select ', { ui: 'copy.readAgain' }, '. It reads from the source again, which for a large database can take hours or days.'] },
-          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Some keys could not be read. They are tried again at the end of each pass and each time the copy starts. To try them now, select ', { ui: 'copy.readAgain' }, ' in the row’s menu. It goes back to the source, which for a large database can take hours or days.'] },
+          { term: [{ ui: 'copy.status.failed' }], text: ['The row shows the last error. Fix the cause, then open the row’s dots menu and select ', { ui: 'copy.readAgain' }, '. The copy carries on from where it stopped. It does not read finished sets again.'] },
+          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Some keys could not be read. They are tried again at the end of each pass and each time the copy starts. To try them now, select ', { ui: 'copy.readAgain' }, ' in the row’s menu. Only those keys are read again from the source.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['The server had a database fault. The check waits and tries the same page again, up to 5 times. You need do nothing.'] },
           { term: [{ ui: 'check.status.failed' }], text: ['The fault did not clear after 5 tries, and the check stopped. The status line shows the last error. Fix the cause, then select ', { ui: 'check.restart' }, '.'] },
           { term: ['The server restarted'], text: ['You need do nothing. A copy carries on by itself, and a check picks up again after about two minutes.'] },
@@ -159,7 +159,7 @@ export const en: Guide = {
     {
       id: 'after-fix',
       title: 'After a fix to the plugin',
-      lead: 'When a new version of the plugin fixes how requests are decoded or which rules hold them, run the check again over the same copy. The source is not read again. A new version that changes what the plugin copies is different: a check refuses the copy until it is read again from the source.',
+      lead: 'When a new version of the plugin fixes how requests are decoded or which rules hold them, run the check again over the same copy. The source is not read again. A new version that changes what the plugin copies is different: a check refuses the copy until it is read again from the source. Only the sets whose statements changed are read again.',
       blocks: [
         { steps: [
           ['Ask an admin to install the new version of the plugin.'],
@@ -168,7 +168,7 @@ export const en: Guide = {
           ['Open the dots menu on the tab line and select ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['the check runs again over the same copy. A request that passes now is saved.'] },
-        { para: ['If the start is refused because the copy must be read again, open the ', { ui: 'tab.copy' }, ' tab. In the row’s dots menu, select ', { ui: 'copy.readAgain' }, '. This deletes the copied rows the change affects and reads them from the source again. For a large database that can take hours or days. If the page asks ', { ui: 'copy.rereadTitle' }, ', select ', { ui: 'copy.rereadYes' }, '. When the copy shows ', { ui: 'copy.status.completed' }, ', start the check again.'] },
+        { para: ['If the start is refused because the copy must be read again, open the ', { ui: 'tab.copy' }, ' tab. In the row’s dots menu, select ', { ui: 'copy.readAgain' }, '. The page asks ', { ui: 'copy.rereadTitle' }, ' and lists the sets whose statements changed. Select ', { ui: 'copy.rereadYes' }, ' to confirm. This deletes the copied rows of those sets and reads them from the source again. For a large database that can take hours or days. When the copy shows ', { ui: 'copy.status.completed' }, ', start the check again.'] },
       ],
     },
   ],
