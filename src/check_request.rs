@@ -368,9 +368,11 @@ mod tests {
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 50, "the normal fixtures");
+        assert!(names.len() >= 50, "only {} normal fixtures", names.len());
+        let mut ran = 0;
         let mut failures = Vec::new();
         for name in &names {
+            ran += 1;
             let f: Value = serde_json::from_str(&fs::read_to_string(dir.join(format!("{name}.json"))).unwrap()).unwrap();
             let input = &f["input"];
             let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
@@ -381,6 +383,7 @@ mod tests {
                 failures.push(format!("{name}:\n  tool: {want:?}\n  rust: {got:?}"));
             }
         }
+        assert_eq!(ran, names.len(), "every fixture file found");
         assert!(failures.is_empty(), "{} of {} differ:\n{}", failures.len(), names.len(), failures.join("\n"));
     }
 

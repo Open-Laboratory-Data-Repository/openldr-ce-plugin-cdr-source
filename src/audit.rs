@@ -1282,7 +1282,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(fixtures, 50, "every fixture is checked");
+        assert_eq!(fixtures, 51, "every fixture is checked");
         assert!(messages > 0, "no finding was checked");
         for class in ["panel_specimen_mismatch", "result_format_invalid_decoded", "result_unrealistic_numeric"] {
             assert!(classes.contains(class), "no fixture produced {class}");

@@ -75,6 +75,7 @@ export const SOURCE_LABS: Record<string, string> = {
   'check-bare-request': 'ZZFIX00048',
   'check-two-panels': 'ZZFIX00049',
   'check-viral-load': 'ZZFIX00050',
+  'check-viral-load-other-triggers': 'ZZFIX00051',
   'no-test-rows': 'ZZFIX00008',
   'taken-from-index': 'ZZFIX00013',
   'location-not-found': 'ZZFIX00018',
@@ -504,9 +505,42 @@ add('below-detection-no-comment', FULL, [fullRequest(FULL)], fullResults({}, [
 add('below-detection-other-panel', VIRAL, [viralRequest(), viralRequest({ OBRSetID: 2, LIMSPanelCode: 'FXP01', LIMSPanelDesc: 'Fake panel one' })], [
   ...viralBase(), hiv(VIRAL, 1, 'HIVVQ', '< 40', { OBRSetID: 2 }),
 ]);
-// Not covered: the VCOM trigger and the "taqman log" value trigger (result-diff.ts:287-299). Both
-// need a source with those comments, and a fifth source changes the fixture counts two Rust tests
-// pin.
+// check-viral-load-other-triggers has four panels, one per order row: FXPVL (VCOM = TLINT),
+// FXP01 (VCOM = tlint), FXPCS (VCOM = TLINX) and FX-P1 (XCOM = TLINT). Every case gives v1 the
+// four comment rows and one v1-only "< 40" row under one panel, for a parameter that panel does
+// not hold in the source. The panel decides whether the rule forgives it.
+// Two shapes of the rule have no case. A comment whose value starts "taqman log" without the
+// code TLINT needs a dictionary description: a result slot holds 5 bytes, and only a parameter
+// dictionary row lets a comment description or a text row replace it (orderitem.ts:117-150). A
+// new dictionary row would change every existing fixture. And a comment that is present but not
+// resulted cannot be stored for a coded result: for a coded type the decoder calls a result
+// resulted when its value is not empty (orderitem.ts:57), so a raw code is always resulted.
+const VLT = 'check-viral-load-other-triggers';
+const vltRequests = () => [
+  plainRequest(VLT, { LIMSPanelCode: 'FXPVL', LIMSPanelDesc: 'Made up viral load' }),
+  plainRequest(VLT, { OBRSetID: 2 }),
+  plainRequest(VLT, { OBRSetID: 3, LIMSPanelCode: 'FXPCS', LIMSPanelDesc: 'Made up upper case panel' }),
+  plainRequest(VLT, { OBRSetID: 4, LIMSPanelCode: 'FX-P1', LIMSPanelDesc: 'Made up hyphen panel' }),
+];
+const vltComment = (obr: number, code: string, coded: string) => result(VLT, {
+  OBRSetID: obr, OBXSetID: 1, LIMSObservationCode: code, LIMSObservationDesc: 'Made up comment', LIMSRptResult: coded,
+  LIMSCodedValue: coded, CodedValue: coded, HL7ResultTypeCode: 'C',
+});
+const vltCase = (name: string, obr: number, param: string) => add(name, VLT, vltRequests(), [
+  vltComment(1, 'VCOM', 'TLINT'),
+  vltComment(2, 'VCOM', 'tlint'),
+  vltComment(3, 'VCOM', 'TLINX'),
+  vltComment(4, 'XCOM', 'TLINT'),
+  hiv(VLT, 2, param, '< 40', { OBRSetID: obr }),
+]);
+// VCOM with raw TLINT is a trigger, as SCOM is.
+vltCase('below-detection-vcom', 1, 'HIVVQ');
+// The raw code is trimmed and upper-cased, so tlint is the trigger too.
+vltCase('below-detection-raw-code-lower-case', 2, 'HIVVQ');
+// A raw code that is not TLINT: the rule must not fire.
+vltCase('below-detection-raw-code-not-tlint', 3, 'HIVVQ');
+// TLINT under a comment code other than SCOM or VCOM: the rule must not fire.
+vltCase('below-detection-other-comment-code', 4, 'HIVVM');
 
 // Odd text: JavaScript's trim strips U+00A0 and U+FEFF but not U+0085, and toLowerCase is full
 // Unicode lower-casing. The source's diagnosis text ends in U+00E9.

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
-/// The fewest check fixtures a stage test accepts. There are 106. A smaller count means files
+/// Each stage test asserts it reads at least this many check fixtures. A smaller count means files
 /// went missing.
 const MIN_FIXTURES: usize = 100;
 
@@ -173,6 +173,8 @@ fn request_check_stage() {
             failures.push(d);
         }
     }
-    assert_eq!(ran, 114, "check fixtures with a twin");
+    let with_twin = fixtures().iter().filter(|(_, f)| f["expected"]["v1"]["found"] == json!(true)).count();
+    assert_eq!(ran, with_twin, "every check fixture with a twin");
+    assert!(ran >= 100, "only {ran} check fixtures with a twin");
     assert!(failures.is_empty(), "{} of {ran} differ:\n{}", failures.len(), failures.join("\n"));
 }

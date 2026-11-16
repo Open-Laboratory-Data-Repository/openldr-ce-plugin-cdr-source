@@ -677,6 +677,25 @@ const cases: Case[] = [
       text('FXT01', '< 40'),
     ] }],
   },
+  {
+    // The below-detection rule's other trigger shapes (result-diff.ts:287-299), one panel each,
+    // two where it fires and two where it must not. Each panel has its own viral-load parameter
+    // entered as zero, so no parameter repeats across panels.
+    //   FXPVL: VCOM coded TLINT. HIVTL 0.
+    //   FXP01: VCOM coded tlint, in lower case. HIVTM 0.
+    //   FXPCS: VCOM coded TLINX, not the trigger code. HIVVM 0.
+    //   FX-P1: XCOM coded TLINT, a comment code the rule does not read. HIVVQ 0.
+    // A value starting "taqman log" cannot be built here: a 5-byte slot cannot hold it, and only
+    // a parameter dictionary row lets a text row or a comment description replace the slot
+    // (orderitem.ts:117-150). A new dictionary row would change every fixture's input.
+    name: 'check-viral-load-other-triggers', lab: 'ZZFIX00051', reg: base({ name: 'TESTCASE,,CHECKVLT', panels: ['FXPVL', 'FXP01', 'FXPCS', 'FX-P1'] }),
+    tests: [
+      { code: 'FXPVL', index: 1, datestamp: RUN, slots: [coded('VCOM', 'TLINT'), num('HIVTL', 0)] },
+      { code: 'FXP01', index: 1, datestamp: RUN, slots: [coded('VCOM', 'tlint'), num('HIVTM', 0)] },
+      { code: 'FXPCS', index: 1, datestamp: RUN, slots: [coded('VCOM', 'TLINX'), num('HIVVM', 0)] },
+      { code: 'FX-P1', index: 1, datestamp: RUN, slots: [coded('XCOM', 'TLINT'), num('HIVVQ', 0)] },
+    ],
+  },
 ];
 
 // ---- run ----
