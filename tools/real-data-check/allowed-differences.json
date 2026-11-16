@@ -774,5 +774,29 @@
       ".resources[].valueQuantity.value",
       ".resources[].valueString"
     ]
+  },
+  {
+    "fault": "frame-11-clinical-info",
+    "stage": "request",
+    "paths": [
+      ".ClinicalDiagnosisText",
+      ".ICD10"
+    ]
+  },
+  {
+    "fault": "frame-11-clinical-info",
+    "stage": "payload",
+    "paths": [
+      ".lab_requests[].clinical_info",
+      ".lab_requests[].icd10_codes"
+    ]
+  },
+  {
+    "fault": "frame-11-clinical-info",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].note[#len]",
+      ".resources[].note[].text"
+    ]
   }
 ]

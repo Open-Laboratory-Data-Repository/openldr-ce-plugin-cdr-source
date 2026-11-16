@@ -70,6 +70,24 @@ pub fn is_empty(s: &str) -> bool {
     js_trim(s).is_empty()
 }
 
+/// True when the text has at least one part and every part is shaped like an ICD-10 code: one
+/// ASCII letter of either case, two digits, then nothing or a point and one or two digits. Parts
+/// are split on commas, semicolons, slashes and spaces.
+pub fn is_icd10_shaped(text: &str) -> bool {
+    fn code(p: &[u8]) -> bool {
+        match p {
+            [l, a, b, rest @ ..] if l.is_ascii_alphabetic() && a.is_ascii_digit() && b.is_ascii_digit() => match rest {
+                [] => true,
+                [b'.', d @ ..] => (1..=2).contains(&d.len()) && d.iter().all(u8::is_ascii_digit),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    let mut parts = text.split([',', ';', '/', ' ']).filter(|p| !p.is_empty()).peekable();
+    parts.peek().is_some() && parts.all(|p| code(p.as_bytes()))
+}
+
 // ---- FHIR primitives ----
 //
 // Copied from openldr_ce `wasm/openldr-v1-import/src/text.rs` (`text` :32, `fhir_id` :126,
@@ -274,6 +292,20 @@ mod tests {
         assert_eq!(fix_text(&e, usize::MAX, 0), "");
     }
     #[test] fn fix_bytes_turns_nul_into_space() { assert_eq!(fix_bytes(&latin1(&[0, 65, 0])), vec![' ', 'A', ' ']); }
+    #[test]
+    fn is_icd10_shaped_takes_only_texts_whose_every_part_is_a_code() {
+        for t in ["A09", "a09", "B20.1", "B20.12", "A09;B20"] {
+            assert!(is_icd10_shaped(t), "{t:?} is code-shaped");
+        }
+        for t in ["", "A9", "A091", "B20.", "B20.123", "AB1", "A09 fever", "09A"] {
+            assert!(!is_icd10_shaped(t), "{t:?} is not code-shaped");
+        }
+        // Every separator, and empty parts between them; a tab is not a separator.
+        assert!(is_icd10_shaped("A09, B20.1"));
+        assert!(is_icd10_shaped("A09/B20 C99.9;"));
+        assert!(!is_icd10_shaped("A09\tB20"));
+        assert!(!is_icd10_shaped(" , ;/"));
+    }
     #[test] fn is_empty_follows_js_trim() { assert!(is_empty("")); assert!(is_empty(" \t\u{a0}\u{feff}")); assert!(!is_empty("\u{85}")); assert!(!is_empty(" a ")); }
     // The next four are copied from openldr_ce `wasm/openldr-v1-import/src/text.rs`, with the
     // calendar and range checks added.

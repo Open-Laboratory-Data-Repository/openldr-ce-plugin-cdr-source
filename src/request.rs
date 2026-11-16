@@ -10,7 +10,7 @@ use crate::records::{
     audit, born_by_age_days, collected_day, registration, slots, stored_age_days, test_header, text_value, AuditRow, Registration, Slot,
 };
 use crate::sqlcmp::sql_key;
-use crate::text::{base64_decode, is_empty, js_trim, Chars};
+use crate::text::{base64_decode, is_empty, is_icd10_shaped, js_trim, Chars};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -324,7 +324,8 @@ struct RegistrationTexts {
     notes: Option<String>,
     therapy: Option<String>,
     diagnosis: Option<String>,
-    icd10: Option<String>,
+    /// The text of frame 11: an ICD-10 code or clinical information (`clinical_texts`).
+    frame_11: Option<String>,
     specimen: Option<String>,
 }
 
@@ -372,12 +373,27 @@ fn registration_texts(texts: &[TextRow]) -> RegistrationTexts {
             31 if frameless => f.notes = whole(),
             21 if frameless => f.therapy = whole(),
             12 if frameless => f.diagnosis = whole(),
-            11 if frameless => f.icd10 = whole(),
+            11 if frameless => f.frame_11 = whole(),
             1 if frameless => f.specimen = whole(),
             _ => {}
         }
     }
     f
+}
+
+/// (ICD-10 code, diagnosis text) from the trimmed texts of frame 11 and frame 12. Frame 11 is
+/// clinical information, and an ICD-10 code only when it is code-shaped (`is_icd10_shaped`). A
+/// clinical text goes after the frame 12 text, joined by `; `, or alone when frame 12 is blank or
+/// missing. A blank frame 11 gives neither. Frame 12 is otherwise as it was.
+fn clinical_texts(frame_11: Option<String>, frame_12: Option<String>) -> (Option<String>, Option<String>) {
+    match frame_11 {
+        Some(t) if is_icd10_shaped(&t) => (Some(t), frame_12),
+        Some(t) if !is_empty(&t) => match frame_12 {
+            Some(d) if !is_empty(&d) => (None, Some(format!("{d}; {t}"))),
+            _ => (None, Some(t)),
+        },
+        _ => (None, frame_12),
+    }
 }
 
 /// The three postal lines, each trimmed and ended with CRLF. None when all three are empty.
@@ -530,6 +546,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         })
         .collect();
     let t = registration_texts(&texts);
+    let (icd10, clinical_diagnosis_text) = clinical_texts(t.frame_11, t.diagnosis);
 
     let audit_rows = rows
         .of("audit", key)
@@ -599,13 +616,13 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         mobile: t.mobile,
         email: t.email,
         address: address(&t.postal),
-        icd10: t.icd10,
+        icd10,
         therapy: non_empty(reg.therapy.clone()),
         therapy_text: t.therapy,
         notes: non_empty(reg.notes.clone()),
         notes_text: t.notes,
         clinical_diagnosis: non_empty(reg.diagnosis.clone()),
-        clinical_diagnosis_text: t.diagnosis,
+        clinical_diagnosis_text,
         specimen: non_empty(reg.specimen.clone()),
         specimen_info: t.specimen,
         condition: non_empty(reg.condition.clone()),
@@ -765,6 +782,87 @@ mod tests {
         rows["births"] = births;
         let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
         decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap()
+    }
+
+    /// The `registration-text-rows` fixture's request, decoded with the text of its frame 11 and
+    /// frame 12 rows replaced. `None` removes that row. The text goes after the row's 16 bytes of
+    /// key, padded with NUL to the frame's 96 bytes. Gives (ICD10, ClinicalDiagnosisText) as the
+    /// request stage prints them, after checking the request holds the same.
+    fn frames(frame_11: Option<&[u8]>, frame_12: Option<&[u8]>) -> (Value, Value) {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/registration-text-rows.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        let texts: Vec<Value> = rows["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| {
+                let text = match (r["TESTCODE"].as_str(), r["FRAMEREF"].as_i64()) {
+                    (Some("....."), Some(11)) => frame_11,
+                    (Some("....."), Some(12)) => frame_12,
+                    _ => return Some(r.clone()),
+                };
+                let mut b = bytes(r.as_object().unwrap(), "TXT1DATA_STATUS");
+                b[16..].fill(0);
+                b[16..16 + text?.len()].copy_from_slice(text?);
+                let mut r = r.clone();
+                r["TXT1DATA_STATUS"] = json!(b64(&b));
+                Some(r)
+            })
+            .collect();
+        rows["texts"] = Value::Array(texts);
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap();
+        let j = req.to_toolchain_json();
+        assert_eq!(j["ICD10"], json!(req.icd10));
+        assert_eq!(j["ClinicalDiagnosisText"], json!(req.clinical_diagnosis_text));
+        (j["ICD10"].clone(), j["ClinicalDiagnosisText"].clone())
+    }
+
+    #[test]
+    fn a_free_text_in_frame_11_is_clinical_information() {
+        assert_eq!(frames(Some(b"Fever and cough"), None), (Value::Null, json!("Fever and cough")));
+    }
+
+    #[test]
+    fn a_code_in_frame_11_stays_a_code() {
+        assert_eq!(frames(Some(b"A09"), None), (json!("A09"), Value::Null));
+    }
+
+    #[test]
+    fn a_code_with_a_decimal_stays_a_code() {
+        assert_eq!(frames(Some(b"b20.1"), None), (json!("b20.1"), Value::Null));
+    }
+
+    #[test]
+    fn two_codes_stay_codes() {
+        assert_eq!(frames(Some(b"A09, B20.1"), None), (json!("A09, B20.1"), Value::Null));
+    }
+
+    #[test]
+    fn a_code_and_a_word_are_clinical_information() {
+        assert_eq!(frames(Some(b"A09 fever"), None), (Value::Null, json!("A09 fever")));
+    }
+
+    #[test]
+    fn both_frames_keep_both_texts() {
+        assert_eq!(frames(Some(b"Cough"), Some(b"Pneumonia")), (Value::Null, json!("Pneumonia; Cough")));
+    }
+
+    #[test]
+    fn a_blank_frame_11_gives_nothing() {
+        assert_eq!(frames(Some(b"  \0 \0\0  "), None), (Value::Null, Value::Null));
+    }
+
+    #[test]
+    fn frame_12_alone_or_beside_a_code_is_as_before() {
+        // A blank frame 12 row is the empty text it was; a frame 11 text then stands alone.
+        assert_eq!(frames(Some(b"Cough"), Some(b"  \0 ")), (Value::Null, json!("Cough")));
+        assert_eq!(frames(None, Some(b"  \0 ")), (Value::Null, json!("")));
+        // Beside a code or a blank frame 11, frame 12 is the diagnosis text as before.
+        assert_eq!(frames(Some(b"A09"), Some(b"Pneumonia")), (json!("A09"), json!("Pneumonia")));
+        assert_eq!(frames(Some(b" \0 "), Some(b"Pneumonia")), (Value::Null, json!("Pneumonia")));
+        assert_eq!(frames(None, Some(b" Pneumonia ")), (Value::Null, json!("Pneumonia")));
     }
 
     fn birth(dob: Value) -> Value {

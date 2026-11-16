@@ -23,7 +23,9 @@ each request's registration record, birth rows, taken rows and test rows in <dir
 dates-out-of-order, age-in-days, birth-date-by-age and taken-date-by-collected rules read the
 plugin's own request and payload stages of the same request, and taken-date-by-collected its own
 check too. The runs-per-order
-rule reads every stage of both sides of the same request.
+rule reads every stage of both sides of the same request. The frame-11-clinical-info rule reads
+each request's text rows in <dir>/raw.ndjson, and the plugin's own request stage and check of the
+same request.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -429,17 +431,64 @@ def code_bases(runs):
     return {code: sorted(bases) for code, bases in out.items()}
 
 
+# One part of a code-shaped text: one ASCII letter of either case, two digits, then nothing or a
+# point and one or two digits.
+ICD10_PART = re.compile(r'[A-Za-z][0-9]{2}(?:\.[0-9]{1,2})?', re.ASCII)
+
+
+def is_icd10_shaped(text):
+    """`is_icd10_shaped` in `src/text.rs`: at least one part, and every part is shaped like an
+    ICD-10 code. Parts are split on commas, semicolons, slashes and spaces; an empty part is
+    skipped."""
+    parts = [p for p in re.split(r'[,;/ ]', text) if p]
+    return bool(parts) and all(ICD10_PART.fullmatch(p) for p in parts)
+
+
+def lenient_base64(text):
+    """`base64_decode` in `src/text.rs`: characters outside the alphabet, `=` among them, are
+    skipped, and bits left over at the end are dropped."""
+    clean = re.sub(r'[^A-Za-z0-9+/]', '', text, flags=re.ASCII)
+    clean = clean[:len(clean) - len(clean) % 4] if len(clean) % 4 == 1 else clean
+    return base64.b64decode(clean + '=' * (-len(clean) % 4))
+
+
+def frame_text(row):
+    """The text of a text row as `registration_texts` in `src/request.rs` holds it: the row's
+    `TXT1DATA_STATUS` bytes as Latin-1, NUL read as space (`text_value` in `src/records.rs`), from
+    character 16 on, trimmed as JavaScript trims. A missing or non-text column is no bytes."""
+    data = row.get('TXT1DATA_STATUS')
+    text = lenient_base64(data).decode('latin-1').replace('\0', ' ') if isinstance(data, str) else ''
+    return js_trim(text[16:])
+
+
+def registration_frames(rows):
+    """(frame 11 text, frame 12 text) of the request's text rows, each None when no row gives it.
+    A row gives a frame when its `TESTCODE` is the text `.....` and its `FRAMEREF` the number 11 or
+    12. A later row for a frame wins, as in `registration_texts` in `src/request.rs`."""
+    texts = rows.get('texts') if isinstance(rows, dict) else None
+    out = {11: None, 12: None}
+    for row in texts if isinstance(texts, list) else []:
+        if not isinstance(row, dict) or row.get('TESTCODE') != '.....':
+            continue
+        frame = row.get('FRAMEREF')
+        if isinstance(frame, (int, float)) and not isinstance(frame, bool) and frame in out:
+            out[int(frame)] = frame_text(row)
+    return out[11], out[12]
+
+
 class Facts:
     """What the request's own registration record, birth rows and taken rows hold. `zero_time`,
     `timed` and `datetimes` are as `record_dates` gives them. `age` is as `age_of` gives it. `birth`
     is the date `birth_date` gives, or None. `birth_count` is how many distinct days the birth rows
     give, `birth_skipped` whether a birth row gives none (`birth_row_skipped`), and `noted` what
     `births_noted` gives. `taken_count` is how many distinct days the taken rows give
-    (`taken_days`) and `taken` the date `taken_from_index` takes from them."""
+    (`taken_days`) and `taken` the date `taken_from_index` takes from them. `frames` is what
+    `registration_frames` gives, the texts of frames 11 and 12."""
 
     def __init__(self, zero_time=None, age=(1, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None,
-                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None, iterations=None, birth_skipped=False):
+                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None, iterations=None, birth_skipped=False, frames=None):
         self.birth = birth
+        self.frames = frames
         self.birth_skipped = birth_skipped
         # The registration's test orders (`registration_orders`) and every run's test code and
         # index (`run_keys_of`), for `runs-per-order`. `cache` keeps that rule's recompute.
@@ -530,6 +579,15 @@ class Facts:
             return False
         return any(len(bases) >= 2 and code in self.orders for code, bases in code_bases(self.runs).items())
 
+    @property
+    def clinical_frames(self):
+        """The gate of `frame-11-clinical-info`: the request has a frame 11 row whose text is not
+        code-shaped (`is_icd10_shaped`), blank or a clinical text. Then (frame 11 text, frame 12
+        text or None). Else None."""
+        if not self.readable or self.frames is None or self.frames[0] is None or is_icd10_shaped(self.frames[0]):
+            return None
+        return self.frames
+
 
 # A request with no readable record: neither gate holds.
 NO_FACTS = Facts()
@@ -555,6 +613,7 @@ def registration_facts(path):
                     zero_time, age_of(record), birth is not None, True, timed, datetimes, birth,
                     len(birth_days(rows)), births_noted(rows, record), len(taken), taken_from_index(taken, record),
                     registration_orders(record), run_keys_of(rows), run_iterations(rows), birth_row_skipped(rows),
+                    registration_frames(rows),
                 )
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
@@ -3386,6 +3445,149 @@ def context_9_to_13(f):
     return code is not None and code.upper().rstrip() in f.context_codes
 
 
+# ---- frame-11-clinical-info ----
+#
+# The tool filed the text of registration frame 11 as the ICD-10 code. The plugin reads it as
+# clinical information, and as the code only when it is code-shaped (`clinical_texts` in
+# `src/request.rs`): the request's `ICD10` is then null and its `ClinicalDiagnosisText` is the
+# frame 12 text, `; `, the frame 11 text, or the one of them that is not blank; a blank frame 11
+# gives neither. The payload's `clinical_info` and `icd10_codes` and each ServiceRequest's `note`
+# follow. The rule is gated on the request's own text rows (`Facts.clinical_frames`) and works each
+# value out again from them, and `frame_11_wrong` checks every request in the gate, whether or not
+# a field differs. A code-shaped frame 11 moves nothing, so it is outside the gate and any
+# difference there fails.
+
+FRAME11_FAULT = 'frame-11-clinical-info'
+FRAME11_NOTE = re.compile(r'\.resources\[(\d+)\]\.note(?:\[#len\]|\[(\d+)\]\.text)')
+
+
+def frame_texts(frames):
+    """(ICD10, ClinicalDiagnosisText) as `clinical_texts` in `src/request.rs` gives them from
+    (frame 11 text, frame 12 text), each already trimmed or None."""
+    f11, f12 = frames
+    if f11 is not None and is_icd10_shaped(f11):
+        return f11, f12
+    if f11:
+        return None, f'{f12}; {f11}' if f12 else f11
+    return None, f12
+
+
+def not_blank(text):
+    """`nz` in `src/payload.rs`: the trimmed text, or None when it is blank or not a text."""
+    t = js_trim(text) if isinstance(text, str) else ''
+    return t or None
+
+
+def frame_clinical_info(f, text):
+    """A lab request's `clinical_info` (`lab_requests` in `src/payload.rs`): the diagnosis text,
+    else the plugin's own request stage's `ClinicalDiagnosis`, trimmed, or None. MISSING when the
+    plugin has no request stage."""
+    if not isinstance(f.request, dict):
+        return MISSING
+    return not_blank(text) or not_blank(f.request.get('ClinicalDiagnosis'))
+
+
+def held(value, want):
+    """`value` is `want`, a text or None, and not a missing key or another kind."""
+    return value is not MISSING and want is not MISSING and kind(value) == kind(want) and value == want
+
+
+def frame_note_holds(f, path, info):
+    """The plugin's value at `path`, a note of a ServiceRequest, is what `info` gives: one note
+    whose text is `info` (`fhir_text`, which keeps a trimmed text), or no note when `info` is None."""
+    m = FRAME11_NOTE.fullmatch(path)
+    if m is None or info is MISSING or f.plugin.get(f'.resources[{m[1]}].resourceType') != 'ServiceRequest':
+        return False
+    value = f.plugin.get(path, MISSING)
+    if info is None:
+        return value is MISSING
+    if m[2] is None:
+        return kind(value) == 'number' and value == 1
+    return m[2] == '0' and held(value, info)
+
+
+def frame_11_clinical_info(f):
+    """The request has a frame 11 row that is not code-shaped (`Facts.clinical_frames`). Its
+    `ICD10` and each lab request's `icd10_codes` are null. Its `ClinicalDiagnosisText` is what
+    `frame_texts` gives, and the tool's side there is the frame 12 text, as the rows give it; the
+    tool's `ICD10` is the frame 11 text. Each lab request's `clinical_info` is
+    `frame_clinical_info`, and each ServiceRequest's note `frame_note_holds`."""
+    frames = f.facts.clinical_frames
+    if frames is None:
+        return False
+    _, text = frame_texts(frames)
+    key = (f.stage, f.generic)
+    if key == ('request', '.ICD10'):
+        return held(f.a, frames[0]) and held(f.b, None)
+    if key == ('request', '.ClinicalDiagnosisText'):
+        return held(f.a, frames[1]) and held(f.b, text)
+    if key == ('payload', '.lab_requests[].clinical_info'):
+        return held(f.b, frame_clinical_info(f, text))
+    if key == ('payload', '.lab_requests[].icd10_codes'):
+        return held(f.b, None)
+    return f.stage == 'fhir' and frame_note_holds(f, f.path, frame_clinical_info(f, text))
+
+
+def frame_check_wrong(check, request):
+    """True when the plugin's own check of the request does not read its own request stage: the
+    source (`disa`) of its `icd10` row is not null, or the source of its `clinical_info` row is not
+    the candidate it names (`check_request.rs`: notes, notes text, clinical diagnosis, diagnosis
+    text; the first, unless the row notes that a later source candidate matched). No check stage,
+    or a check with no twin (`v1.found` not true): nothing to check, as under
+    `taken-date-by-collected`."""
+    if not isinstance(check, dict):
+        return False
+    v1 = check.get('v1') if isinstance(check.get('v1'), dict) else {}
+    if v1.get('found') is not True:
+        return False
+    req = check.get('request') if isinstance(check.get('request'), dict) else {}
+    rows = req.get('fields') if isinstance(req.get('fields'), list) else []
+    row = lambda name: next((r for r in rows if isinstance(r, dict) and r.get('field') == name), None)
+    icd10, info = row('icd10'), row('clinical_info')
+    if icd10 is None or info is None or not isinstance(request, dict) or not held(icd10.get('disa', MISSING), None):
+        return True
+    candidates = [request.get(k, MISSING) for k in ('Notes', 'NotesText', 'ClinicalDiagnosis', 'ClinicalDiagnosisText')]
+    note = info.get('note')
+    allowed = candidates[1:] if isinstance(note, str) and 'DISA' in note else candidates[:1]
+    return not any(held(info.get('disa', MISSING), c) for c in allowed)
+
+
+def frame_11_wrong(f):
+    """True when a request in the `frame-11-clinical-info` gate does not hold what its rows give:
+    in the request stage, `ICD10` null, `ClinicalDiagnosisText` as `frame_texts` gives it, the
+    tool's values the frame 11 and frame 12 texts, and the source of the plugin's own check
+    (`frame_check_wrong`); in the payload, each lab request's `clinical_info` and `icd10_codes`; in
+    FHIR, each ServiceRequest's note. `f` is a probe of the request; a rule runs only for a field
+    that differs, so a request that did not move would pass without this."""
+    frames = f.facts.clinical_frames
+    if frames is None:
+        return False
+    _, text = frame_texts(frames)
+    if f.stage == 'request':
+        values = [(f.tool, '.ICD10', frames[0]), (f.tool, '.ClinicalDiagnosisText', frames[1]),
+                  (f.plugin, '.ICD10', None), (f.plugin, '.ClinicalDiagnosisText', text)]
+        return not all(held(side.get(path, MISSING), want) for side, path, want in values) or frame_check_wrong(f.check, f.request)
+    info = frame_clinical_info(f, text)
+    if f.stage == 'payload':
+        n = f.plugin.get('.lab_requests[#len]', 0)
+        if kind(n) != 'number' or info is MISSING:
+            return True
+        return not all(held(f.plugin.get(f'.lab_requests[{i}].clinical_info', MISSING), info)
+                       and held(f.plugin.get(f'.lab_requests[{i}].icd10_codes', MISSING), None) for i in range(n))
+    if f.stage == 'fhir':
+        n = f.plugin.get('.resources[#len]', 0)
+        if kind(n) != 'number':
+            return True
+        for i in range(n):
+            if f.plugin.get(f'.resources[{i}].resourceType') != 'ServiceRequest':
+                continue
+            paths = [f'.resources[{i}].note[#len]'] + ([f'.resources[{i}].note[0].text'] if info is not None else [])
+            if not all(frame_note_holds(f, p, info) for p in paths):
+                return True
+        return False
+    return False
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -3401,6 +3603,7 @@ RULES = {
     BIRTHS_FAULT: birth_date_by_age,
     TAKEN_FAULT: taken_date_by_collected,
     RUNS_FAULT: runs_per_order,
+    FRAME11_FAULT: frame_11_clinical_info,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -3657,7 +3860,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_births = any(e['fault'] == BIRTHS_FAULT for e in here)
     check_taken = any(e['fault'] == TAKEN_FAULT for e in here)
     check_runs = any(e['fault'] == RUNS_FAULT for e in here)
+    check_frame11 = any(e['fault'] == FRAME11_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
+    frame11_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -3722,6 +3927,13 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 runs_missing += 1
                 missing = True
                 failed_rules.add(RUNS_FAULT)
+        if check_frame11:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'))
+            if frame_11_wrong(probe):
+                frame11_missing += 1
+                missing = True
+                failed_rules.add(FRAME11_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -3805,6 +4017,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'taken date from two or more taken dates not held: {taken_missing} requests')
     if check_runs:
         print(f'kept runs of each order not held: {runs_missing} requests')
+    if check_frame11:
+        print(f'clinical text of frame 11 not held: {frame11_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -3824,6 +4038,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not births_missing
         and not taken_missing
         and not runs_missing
+        and not frame11_missing
     )
 
 

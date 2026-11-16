@@ -76,7 +76,8 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
 /**
  * A made-up run. `requests` is a list of { key, ts, rs, births, reg } where `ts` and `rs` are the
  * payload stage and request stage values for that request, `births` the number of birth rows (or
- * the rows themselves), `taken` the taken rows when given, `tests` the test rows when given, and
+ * the rows themselves), `taken` the taken rows when given, `tests` the test rows when given,
+ * `texts` the text rows when given, and
  * `reg` the registration record, a Buffer, or undefined for no registration row. `req` and `pay`,
  * when given, are the request and payload stages of both sides, under the compared stage. `also`,
  * when given, is { stage: { ts, rs } }, one more stage per side, under the compared stage.
@@ -97,7 +98,8 @@ function runOf(requests, { stage = 'payload' } = {}) {
   const births = (r) => (Array.isArray(r.births) ? r.births : Array(r.births ?? 0).fill({}));
   const taken = (r) => (r.taken ? { taken: r.taken } : {});
   const tests = (r) => (r.tests ? { tests: r.tests } : {});
-  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: births(r), ...taken(r), ...tests(r), ...registration(r) } }) + '\n').join('');
+  const texts = (r) => (r.texts ? { texts: r.texts } : {});
+  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: births(r), ...taken(r), ...tests(r), ...texts(r), ...registration(r) } }) + '\n').join('');
   writeFileSync(join(d, 'raw.ndjson'), raw);
   return d;
 }
@@ -3262,4 +3264,192 @@ test('explain: a number that is not finite is written as its kind, and the file 
   sameAsPlain(out);
   assert.doesNotMatch(out.text, /NaN|Infinity/);
   assert.equal(out.rows[0].paths.find((p) => p.path === '.all[].value').type_code, 'number');
+});
+
+// ---- frame-11-clinical-info ----
+//
+// Made-up requests with registration text rows. A text row is 96 bytes: 16 bytes of key (a
+// made-up prefix, NULs, and the letter R at byte 15), then the text, NUL-padded. The plugin reads
+// a frame 11 text that is not code-shaped as clinical information: the request's `ICD10` is null
+// and its `ClinicalDiagnosisText` is the frame 12 text, `; `, the frame 11 text, or the one that is
+// not blank. The tool filed the frame 11 text as `ICD10`.
+
+/** A frameless text row of `frame` holding `text`, NUL-padded to 96 bytes. */
+function textRow(frame, text, code = '.....') {
+  const b = Buffer.alloc(96);
+  b.write('ZZPRE', 0, 'latin1');
+  b[15] = 0x52;
+  b.write(text, 16, 'latin1');
+  return { TESTCODE: code, TESTINDEX: 0, FRAMEREF: frame, TXT1DATA_STATUS: b.toString('base64') };
+}
+const FEVER = [textRow(11, 'Fever and cough')];
+const frameNotHeld = (n) => new RegExp(`clinical text of frame 11 not held: ${n} requests`);
+/** A request stage with the four texts the check reads and the frame 11 and 12 keys. */
+const clinical = (icd10, text, more = {}) => ({ ICD10: icd10, ClinicalDiagnosisText: text, Notes: 'ZZNOT', NotesText: null, ClinicalDiagnosis: null, ...more });
+const TOOL_FEVER = clinical('Fever and cough', null);
+const PLUGIN_FEVER = clinical(null, 'Fever and cough');
+/** One request with text rows, compared at `stage`. `also` is { stage: { ts, rs } } for other stages. */
+const frameRun = (ts, rs, { stage = 'request', texts = FEVER, also } = {}) =>
+  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg: regRecord([]), texts, also }], { stage }), ownAllowed);
+
+test('frame-11-clinical-info: a clinical text in frame 11 is the diagnosis text and no code', () => {
+  const ok = frameRun(TOOL_FEVER, PLUGIN_FEVER);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed frame-11-clinical-info: requests 1, fields 2/);
+  assert.match(ok.stdout, frameNotHeld(0));
+  // A wrong text: another text, another case, the code kept, an empty code, the text missing.
+  for (const plugin of [clinical(null, 'Fever and coug'), clinical(null, 'fever and cough'), clinical('Fever and cough', 'Fever and cough'),
+    clinical('', 'Fever and cough'), clinical(null, null)]) {
+    assert.equal(frameRun(TOOL_FEVER, plugin).status, 1, JSON.stringify(plugin));
+  }
+  // A text with a code-shaped word in it is clinical information.
+  const word = [textRow(11, 'A09 fever')];
+  assert.equal(frameRun(clinical('A09 fever', null), clinical(null, 'A09 fever'), { texts: word }).status, 0);
+  // The tool's side is the rows' own reading: frame 11 its ICD10, frame 12 its diagnosis text.
+  assert.equal(frameRun(clinical('Fever', null), PLUGIN_FEVER).status, 1);
+  assert.equal(frameRun(clinical('Fever and cough', 'Made up'), PLUGIN_FEVER).status, 1);
+});
+
+test('frame-11-clinical-info: frame 12 comes first, joined by a semicolon, and a blank one is left out', () => {
+  const both = [textRow(11, 'Cough'), textRow(12, 'Pneumonia')];
+  const ok = frameRun(clinical('Cough', 'Pneumonia'), clinical(null, 'Pneumonia; Cough'), { texts: both });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const text of ['Cough; Pneumonia', 'Pneumonia;Cough', 'Pneumonia', 'Cough']) {
+    assert.equal(frameRun(clinical('Cough', 'Pneumonia'), clinical(null, text), { texts: both }).status, 1, text);
+  }
+  // A frame 12 row of spaces and NULs: the tool's diagnosis text is empty, and frame 11 stands alone.
+  const blank12 = [textRow(11, 'Cough'), textRow(12, ' \0 ')];
+  assert.equal(frameRun(clinical('Cough', ''), clinical(null, 'Cough'), { texts: blank12 }).status, 0);
+  assert.equal(frameRun(clinical('Cough', ''), clinical(null, '; Cough'), { texts: blank12 }).status, 1);
+});
+
+test('frame-11-clinical-info: a blank frame 11 gives no code, and the diagnosis text stays', () => {
+  const blank = [textRow(11, '  \0 \0  '), textRow(12, 'Pneumonia')];
+  const ok = frameRun(clinical('', 'Pneumonia'), clinical(null, 'Pneumonia'), { texts: blank });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed frame-11-clinical-info: requests 1, fields 1/);
+  // The empty code kept is a request that did not move.
+  const kept = frameRun(clinical('', 'Pneumonia'), clinical('', 'Pneumonia'), { texts: blank });
+  assert.equal(kept.status, 1, kept.stdout);
+  assert.match(kept.stdout, frameNotHeld(1));
+  assert.equal(frameRun(clinical('', 'Pneumonia'), clinical(null, null), { texts: blank }).status, 1);
+});
+
+test('frame-11-clinical-info: a gated request that did not move fails', () => {
+  const r = frameRun(TOOL_FEVER, TOOL_FEVER);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, frameNotHeld(1));
+  // A plugin request stage that lacks the keys fails too.
+  assert.equal(frameRun({ a: 1 }, { a: 1 }).status, 1);
+});
+
+test('frame-11-clinical-info: a code-shaped frame 11, or a row the plugin does not read, is outside the gate', () => {
+  const code = (text, texts) => [frameRun(clinical(text, null), clinical(null, text), { texts }).status, frameRun(clinical(text, null), clinical(text, null), { texts }).status];
+  // Code-shaped, as `is_icd10_shaped` in `src/text.rs` is tested: nothing moves, so a move fails
+  // and no move passes. Not code-shaped: in the gate, so the move passes and no move fails.
+  for (const text of ['A09', 'a09', 'b20.1', 'B20.12', 'A09;B20', 'A09, B20.1', 'A09/B20 C99.9']) {
+    assert.deepEqual(code(text, [textRow(11, text)]), [1, 0], text);
+  }
+  for (const text of ['A9', 'A091', 'B20.', 'B20.123', 'AB1', 'A09 fever', '09A', 'B20.12/C1', 'A09\tB20']) {
+    assert.deepEqual(code(text, [textRow(11, text)]), [0, 1], text);
+  }
+  // Another test code, a frame given as text, another frame, or no text row: not read.
+  for (const texts of [[textRow(11, 'Fever and cough', 'FXP01')], [{ ...textRow(11, 'Fever and cough'), FRAMEREF: '11' }], [textRow(12, 'Fever and cough')], []]) {
+    assert.equal(frameRun(TOOL_FEVER, PLUGIN_FEVER, { texts }).status, 1, JSON.stringify(texts));
+  }
+  // A later row for the frame wins.
+  assert.equal(frameRun(TOOL_FEVER, PLUGIN_FEVER, { texts: [textRow(11, 'A09'), ...FEVER] }).status, 0);
+  assert.equal(frameRun(clinical('A09', null), clinical(null, 'A09'), { texts: [...FEVER, textRow(11, 'A09')] }).status, 1);
+});
+
+/** A payload whose lab requests hold `[clinical_info, icd10_codes]` each. */
+const labs = (...rows) => ({ lab_requests: rows.map(([info, code]) => ({ clinical_info: info, icd10_codes: code })) });
+const FEVER_REQ = { request: { ts: TOOL_FEVER, rs: PLUGIN_FEVER } };
+
+test('frame-11-clinical-info: each lab request holds the clinical text and no code', () => {
+  const run = (ts, rs, o = {}) => frameRun(ts, rs, { stage: 'payload', also: FEVER_REQ, ...o });
+  const tool = labs([null, 'Fever and cough'], [null, 'Fever and cough']);
+  const ok = run(tool, labs(['Fever and cough', null], ['Fever and cough', null]));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed frame-11-clinical-info: requests 1, fields 4/);
+  // A wrong text, a code kept, or one lab request that did not move.
+  assert.equal(run(tool, labs(['Fever and cough', null], ['Fever', null])).status, 1);
+  assert.equal(run(tool, labs(['Fever and cough', null], ['Fever and cough', 'Fever and cough'])).status, 1);
+  const still = run(tool, labs(['Fever and cough', null], [null, 'Fever and cough']));
+  assert.equal(still.status, 1, still.stdout);
+  assert.match(still.stdout, frameNotHeld(1));
+  // A blank diagnosis text falls back to the request's clinical diagnosis, as the payload reads it.
+  const blank = { request: { ts: clinical('', null, { ClinicalDiagnosis: 'ZZDIA' }), rs: clinical(null, null, { ClinicalDiagnosis: 'ZZDIA' }) } };
+  const texts = [textRow(11, ' ')];
+  assert.equal(run(labs(['ZZDIA', null]), labs(['ZZDIA', null]), { also: blank, texts }).status, 0);
+  assert.equal(run(labs(['ZZDIA', null]), labs([null, null]), { also: blank, texts }).status, 1);
+});
+
+/** A FHIR stage of a Patient and one ServiceRequest per note given, `null` for none. */
+const notes = (...list) => ({ resources: [{ resourceType: 'Patient' }, ...list.map((n) => ({ resourceType: 'ServiceRequest', ...(n === null ? {} : { note: [{ text: n }] }) }))] });
+
+test('frame-11-clinical-info: each order\'s note is the clinical text', () => {
+  const pay = { payload: { ts: labs([null, 'Fever and cough'], [null, 'Fever and cough']), rs: labs(['Fever and cough', null], ['Fever and cough', null]) } };
+  const run = (ts, rs) => frameRun(ts, rs, { stage: 'fhir', also: { ...FEVER_REQ, ...pay } });
+  const ok = run(notes(null, null), notes('Fever and cough', 'Fever and cough'));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed frame-11-clinical-info: requests 1, fields 4/);
+  assert.equal(run(notes(null, null), notes('Fever and cough', 'Fever')).status, 1);
+  const twice = notes('Fever and cough', 'Fever and cough');
+  twice.resources[2].note.push({ text: 'Fever and cough' });
+  assert.equal(run(notes(null, null), twice).status, 1);
+  const still = run(notes(null, null), notes('Fever and cough', null));
+  assert.equal(still.status, 1, still.stdout);
+  assert.match(still.stdout, frameNotHeld(1));
+  // A note on another resource is not one this fault gives.
+  const other = (n) => ({ resources: [{ resourceType: 'Patient', ...(n ? { note: [{ text: n }] } : {}) }, ...notes('Fever and cough').resources.slice(1)] });
+  assert.equal(run(other(null), other('Fever and cough')).status, 1);
+  // A note replaced: the tool's from frame 12 alone, the plugin's from both frames.
+  const both = [textRow(11, 'Cough'), textRow(12, 'Pneumonia')];
+  const req = { request: { ts: clinical('Cough', 'Pneumonia'), rs: clinical(null, 'Pneumonia; Cough') } };
+  const payBoth = { payload: { ts: labs(['Pneumonia', 'Cough']), rs: labs(['Pneumonia; Cough', null]) } };
+  const replaced = frameRun(notes('Pneumonia'), notes('Pneumonia; Cough'), { stage: 'fhir', texts: both, also: { ...req, ...payBoth } });
+  assert.equal(replaced.status, 0, replaced.stdout + replaced.stderr);
+  assert.equal(frameRun(notes('Pneumonia'), notes('Pneumonia'), { stage: 'fhir', texts: both, also: { ...req, ...payBoth } }).status, 1);
+});
+
+test('frame-11-clinical-info: the plugin\'s own check reads its own request stage', () => {
+  const row = (field, disa, note) => ({ field, status: 'match', disa, openldr_v1: field === 'icd10' ? null : 'Fever and cough', ...(note ? { note } : {}) });
+  const check = (...rows) => ({ twin_key: 'TZDISAZZFIX00001', v1: { found: true }, request: { fields: rows, summary: {} }, results: { observations: [], summary: {} }, passed: true });
+  const tool = check(row('icd10', 'Fever and cough'), row('clinical_info', 'ZZNOT'));
+  const run = (plugin) => {
+    const d = runWithDict([{ key: 'ZZFIX00001', ts: TOOL_FEVER, rs: PLUGIN_FEVER, reg: regRecord([]), texts: FEVER, also: { check: { ts: tool, rs: plugin } } }], { stage: 'request' });
+    writeFileSync(join(d, 'rs-check.ndjson'), JSON.stringify({ key: 'ZZFIX00001', stages: { check_alone: tool } }) + '\n');
+    return compareWith(d, ownAllowed);
+  };
+  const fallback = 'matched via DISA fallback candidate';
+  const ok = run(check(row('icd10', null), row('clinical_info', 'Fever and cough', fallback)));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, frameNotHeld(0));
+  // The first candidate, the request's notes, with no fallback.
+  assert.equal(run(check(row('icd10', null), row('clinical_info', 'ZZNOT'))).status, 0);
+  // The old code as the icd10 source, a source that is not the candidate named, or a row missing.
+  const old = run(check(row('icd10', 'Fever and cough'), row('clinical_info', 'Fever and cough', fallback)));
+  assert.equal(old.status, 1, old.stdout);
+  assert.match(old.stdout, frameNotHeld(1));
+  assert.equal(run(check(row('icd10', null), row('clinical_info', 'Fever and cough'))).status, 1);
+  assert.equal(run(check(row('icd10', null), row('clinical_info', 'ZZNOT', fallback))).status, 1);
+  assert.equal(run(check(row('icd10', null), row('clinical_info', 'Fever', fallback))).status, 1);
+  assert.equal(run(check(row('clinical_info', 'ZZNOT'))).status, 1);
+  assert.equal(run(check(row('icd10', null))).status, 1);
+  // A check with no twin, as `decode_file` writes for every request with none, has no row to read.
+  const alone = (rs) => frameRun(TOOL_FEVER, PLUGIN_FEVER, { also: { check: { rs } } });
+  const none = alone({ request: null, v1: { found: false } });
+  assert.equal(none.status, 0, none.stdout + none.stderr);
+  assert.match(none.stdout, frameNotHeld(0));
+  assert.equal(alone(check(row('icd10', 'Fever and cough'), row('clinical_info', 'ZZNOT'))).status, 1);
+});
+
+test('explain: a request where the frame 11 rule fails names the rule and holds no text', () => {
+  const d = runWithDict([{ key: 'ZZFIX00001', ts: clinical('Zqxv fever', null), rs: clinical(null, 'Zqxv fevers'), reg: regRecord([]), texts: [textRow(11, 'Zqxv fever')] }], { stage: 'request' });
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  holdsNoSecret(out.text);
+  assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['request frame-11-clinical-info']);
 });

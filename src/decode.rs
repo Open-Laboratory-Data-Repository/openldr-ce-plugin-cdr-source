@@ -317,6 +317,58 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_11_text_reaches_the_payload_the_note_of_each_order_and_the_check() {
+        // The `clinical_info-match` check fixture with a made-up clinical text in frame 11, and a
+        // twin that holds that text as its clinical information and no ICD-10 code. Its frame 12
+        // text stays, so the diagnosis text is frame 12, `; `, frame 11.
+        let f = check_fixtures().into_iter().find(|(n, _)| n == "clinical_info-match").unwrap().1;
+        let mut input = check_input(&f);
+        for r in input["rows"]["texts"].as_array_mut().unwrap() {
+            if r["TESTCODE"] == "....." && r["FRAMEREF"] == 11 {
+                let mut b = crate::text::base64_decode(r["TXT1DATA_STATUS"].as_str().unwrap());
+                b[16..].fill(0);
+                b[16..31].copy_from_slice(b"Fever and cough");
+                r["TXT1DATA_STATUS"] = json!(b64(&b));
+            }
+        }
+        input["twins"]["requests"][0]["ClinicalInfo"] = json!("Fever and cough");
+        input["twins"]["requests"][0]["ICD10ClinicalInfoCodes"] = Value::Null;
+        let joined = "Made up diagnosis \u{e9}; Fever and cough";
+
+        // The payload and FHIR, built as `decode_one` builds them for a request it does not hold.
+        let options = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], options.site.limits).unwrap();
+        let req = decode_request(input["keys"][0].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let now = input["now"].as_str().unwrap();
+        let report = audit(&req, &options.prefix, &cb, options.site, parse_now(now).unwrap());
+        let ctx = PayloadCtx { opts: &options, cb: &cb, audit: Some(&report), now_iso: now };
+        let payload = to_payload(&req, &ctx);
+        let lab_requests = payload["lab_requests"].as_array().unwrap();
+        assert!(!lab_requests.is_empty());
+        for lr in lab_requests {
+            assert_eq!((&lr["clinical_info"], &lr["icd10_codes"]), (&json!(joined), &Value::Null));
+        }
+        let list = resources(&req, &payload, &ctx).unwrap();
+        let notes: Vec<&Value> = list.iter().filter(|r| r["resourceType"] == "ServiceRequest").map(|r| &r["note"]).collect();
+        assert_eq!(notes.len(), lab_requests.len());
+        for n in notes {
+            assert_eq!(n, &json!([{ "text": joined }]));
+        }
+
+        // The check reads the joined text as a candidate for v1's clinical information.
+        let out = source_decode(&input).unwrap();
+        let check = &groups(&out)[0]["check"];
+        let row = |name: &str| check["fields"].as_array().unwrap().iter().find(|r| r["field"] == name).unwrap().clone();
+        assert_eq!(row("icd10"), json!({ "field": "icd10", "status": "match", "source": null, "v1": null }));
+        assert_eq!(
+            row("clinical_info"),
+            json!({ "field": "clinical_info", "status": "match", "source": joined, "v1": "Fever and cough", "reason": "substring match" })
+        );
+        assert_eq!(check["status"], "passed");
+    }
+
+    #[test]
     fn one_group_per_key_in_the_order_given() {
         let input = page(&["plain-numeric", "two-runs", "no-test-rows"]);
         let out = source_decode(&input).unwrap();
