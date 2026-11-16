@@ -494,7 +494,9 @@ all 67 failed on main, all 67 pass now, and none of them also carries the marks 
 ### What still fails
 
 56 requests fail in both tools. The plugin gives the same verdict as the toolchain on them. None
-is a flip.
+is a flip. The next build explains 50 of them and fixes them (catalogue A22 to A25): the text
+results by A23 and A25, the panel by A24, 4 of the `clinical_info` rows by A25, and the rows only
+in v1 by A22. See "The four check leftovers" below.
 
 | Cause | Requests |
 |---|---|
@@ -528,8 +530,108 @@ registration diagnosis code) had 0 requests.
 ### Not covered
 
 - Why 28 of the 436 requests with the marks finding still fail, and why a text result fails on 33
-  requests. The run counts them and does not explain them.
+  requests. This run counts them and does not explain them. The next build does: a format mark
+  that shifts the pairing of the lines after it (A23) and a yen sign or a run of spaces (A25).
+  At its head all 436 pass. See "The four check leftovers" below.
 - That the marks mean bold, standard and italic. It is a guess from where they stand (A21).
 - A `runs-per-order` group of three or more kept rows that fails through the pairing in layer 3. It
   fails closed, and the run saw no flip, but it did not count such groups (A12).
+- The wasm build on real rows. The run is native.
+
+## The four check leftovers
+
+Branch `check-leftovers`, 2026-11-17. The real-data check (`compare.py`) at 6e441a5, with the
+decoder at the same commit, run with `--explain`. The same two samples, read by the session that
+holds the database login; every count below is a count, never a value. The four faults are
+`information-missing-kept` (A22), `pairs-marks-aside` (A23), `panel-among-source-panels` (A24)
+and `yen-and-spaces` (A25). They take on the 56 requests that still failed at the head of
+`check-failures` (893e6d9).
+
+### Sample A, 20,000 requests with a twin
+
+| | |
+|---|---|
+| Result | pass, exit 0 |
+| Fields different | 0 in the request, observations, audit, payload, fhir and check_alone stages |
+| Explain file | the summary line alone |
+| Verdicts | 13,543 passed in both, 6 failed in both, 0 passed in the toolchain and failed in the plugin, 6,451 failed in the toolchain and passed in the plugin |
+| Against 893e6d9 | 50 requests that failed now pass, 6 fail in both, 0 that passed now fail |
+| Value rules not held | 0 at every stage, for every rule |
+
+Requests and fields each new rule allows:
+
+| Rule | `check_alone` | `check` | Other stages |
+|---|---|---|---|
+| `information-missing-kept` | not allowed there | 1 request, 22 fields | observations 3 / 71, audit 3 / 3, fhir 3 / 24, request and payload 0 |
+| `pairs-marks-aside` | 26 / 631 | 19 / 457 | not allowed there |
+| `panel-among-source-panels` | 10 / 68 | 7 / 49 | not allowed there |
+| `yen-and-spaces` | 11 / 90 | 4 / 29 | not allowed there |
+
+The `check` counts are lower than the `check_alone` counts. A request is counted under a rule
+only when every field of it that differs in the stage is allowed, and in `check` other fixes move
+fields too. The run did not break the gap down. Every probe held, in both blocks.
+
+The 50 that now pass are 3 by A22, 26 by A23, 10 by A24 and 11 by A25. What the run showed of
+each:
+
+- A22. On the 3 real rows the kept result is a form answer. It lands in
+  `observations.kept[].value` and `.valueStr` (3 rows) and in FHIR as
+  `resources[].item[].answer[].valueString` (3). The payload's `lab_results` do not change.
+- A23. With the marks set aside, `align_bucket`'s first free match agrees with "line k against
+  v1's k-th row" on all 26 real groups, and all 26 pass.
+- A25. The 11 are exactly the 11 targets: 5 text requests with a yen sign (6 rows: PARAU/ERY 3,
+  PARAU/LEUCO 2, PBF/RBCF 1), 2 with runs of spaces (C/UP/PTXT) and 4 clinical infos with a yen
+  sign. All 8 result rows are of type byte 0x05 (Text), with v1's result type `T`. So trying the
+  yen sign in every line, not only a text line, moves no other real verdict.
+- All 436 requests with a marks finding pass.
+
+### What still fails
+
+6 requests fail in both tools. The plugin gives the same verdict as the toolchain on them. None
+is a flip, and no result row fails.
+
+| Cause | Requests |
+|---|---|
+| `clinical_info` only in v1: `?` in the source against U+00BA in v1 | 3 |
+| `clinical_info` only in v1: U+0027 in the source against U+0060 in v1 | 1 |
+| `clinical_info` only in v1: a code-shaped frame 11 text | 1 |
+| Dates only in v1 | 1 |
+
+The design expected 7 to stay. It is 6 because the 26th group of A23, forecast to stay, passes.
+After the pairing its one odd line is a match by the check's existing loose substring rule: the
+source's line is 63 characters and v1's 55, v1 holds U+0060 where the source holds U+0027, and v1
+lacks 5 letters and 3 spaces. Nothing new decided it.
+
+### Sample B, 326 requests
+
+| | |
+|---|---|
+| Result | pass, exit 0 |
+| Verdicts | 245 passed in both, 0 failed in both, 0 passed in the toolchain and failed in the plugin, 81 failed in the toolchain and passed in the plugin |
+| The four new rules | no request uses any of them |
+
+### The runs on the way
+
+Each run exited 0 but the one at 0d091c2.
+
+| At | What the run showed |
+|---|---|
+| 80b7e3b | `information-missing-kept`: 3 requests fixed, 53 still failing |
+| a7fe4cd | `pairs-marks-aside`: 26 fixed, 27 still failing |
+| 326927f | `panel-among-source-panels`: 10 fixed, 17 still failing |
+| 0d091c2 | `yen-and-spaces`, tried in a text line only: the plugin failed 6, and the compare tool exited 1 on one unlisted path, `.request.summary.only_v1` |
+| 6e441a5 | The yen try reaches every loose result text, and the rule allows the only-in-v1 count it moves. Clean on both samples |
+
+### Not covered
+
+- The 6 that still fail. Two other character pairs (`?` against U+00BA, U+0027 against U+0060) and
+  a code-shaped frame 11 text in `clinical_info`, and one date, are not fixed. The design leaves
+  them out.
+- Which fields of the 2 requests of A22 that `check` counts under no rule differ. The rule's probe
+  held them; the run did not print the field names.
+- A row kept by A22 in a group with other rows, where v1 lacks it. It can shift the pairing of the
+  rest, and layer 3 fails closed on it. No real row has that shape: the 3 rows are each alone in
+  their group, and v1 holds all 3.
+- That the Python port of the new paths equals the Rust beyond the named tests and this run. No
+  differential run on made-up requests was kept for them.
 - The wasm build on real rows. The run is native.

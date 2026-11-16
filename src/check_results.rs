@@ -388,6 +388,8 @@ fn text_v1(r: &V1Obs) -> Vec<Cell> {
 /// One `ResultFieldDef` (`result-mapping.ts:59-73`). Every field uses `looseMultiCandidate`.
 /// `marks_aside`: in a text line a field that does not match on the stored text is tried again
 /// with the source's format marks set aside (`marks_aside_match`). Not the tool's (catalogue A21).
+/// It also marks the fields of the loose text comparison that take the yen try (`check_field`,
+/// catalogue A25): `result` and `text_value`, in any line, not only a text line.
 struct FieldDef {
     field: &'static str,
     skip_when_both_empty: bool,
@@ -418,9 +420,9 @@ fn compare_field(def: &FieldDef, d: &Obs, sc: &[Cell], vc: &[Cell]) -> Outcome {
 
 /// One field of a pair as the check prints it: `compare_field`, and where that is not a match in
 /// `result` or `text_value`, the try with the yen sign and the spaces read (`yen_and_spaces_match`),
-/// on the marks-aside source text in a text line and on the stored text in any other line (ruling
-/// Q8). So the yen sign and the spaces can only turn a mismatch into a match. The pairing's match
-/// test does not read them (`result_matches_marks_aside` calls `compare_field`, ruling Q4).
+/// on the marks-aside source text in a text line and on the stored text in any other line, of any
+/// type (catalogue A25). So the yen sign and the spaces can only turn a mismatch into a match. The
+/// pairing's match test does not read them: `result_matches_marks_aside` calls `compare_field`.
 fn check_field(def: &FieldDef, d: &Obs, sc: &[Cell], vc: &[Cell]) -> Outcome {
     let r = compare_field(def, d, sc, vc);
     if r.status == Status::Match || !def.marks_aside {
@@ -535,9 +537,9 @@ fn result_matches(d: &Obs, v: &V1Obs) -> bool {
 
 /// Not the tool's (catalogue A23). The second match test of the pairing: does the `result` field
 /// match by `compare_field`, on the stored text first and, in a text line, with the source's
-/// format marks set aside after that. It never reads v1's yen sign or the runs of spaces (A25,
-/// ruling Q4). Where no source row of a bucket is a text line with a mark, it answers as
-/// `result_matches` does.
+/// format marks set aside after that. It never reads v1's yen sign or the runs of spaces: the
+/// yen try is for a field of a pair only (A25). Where no source row of a bucket is a text line
+/// with a mark, it answers as `result_matches` does.
 fn result_matches_marks_aside(d: &Obs, v: &V1Obs) -> bool {
     let def = &RESULT_FIELDS[0];
     compare_field(def, d, &(def.source)(d), &(def.v1)(v)).status == Status::Match
@@ -1821,6 +1823,27 @@ mod tests {
         assert!(d.passed());
     }
 
+    /// The marks-aside pairing uses each v1 row once, where v1 holds two equal lines. Today's
+    /// pairing: `Beta ^Bone` matches neither `Beta one` but holds "bone", so it takes v1's third
+    /// line, `Bone`; `Beta one` takes the first; `Bone` matches the second `Beta one` neither
+    /// way and is left it, a mismatch. No latest rows (as many source rows as v1's). With the
+    /// marks set aside `Beta ^Bone` equals the first `Beta one` and takes it, `Beta one` takes
+    /// the second, and `Bone` takes `Bone`: every row a match, so that pairing wins.
+    #[test]
+    fn the_marks_aside_pairing_uses_each_of_two_equal_v1_lines_once() {
+        let d = lines(&["Beta ^Bone", "Beta one", "Bone"], &["Beta one", "Beta one", "Bone"]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                paired(0, "Beta ^Bone", "Beta one", "match", Some(ASIDE)),
+                paired(1, "Beta one", "Beta one", "match", None),
+                paired(2, "Bone", "Bone", "match", None)
+            ])
+        );
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0), Some(3.0)]);
+        assert!(d.passed());
+    }
+
     #[test]
     fn a_bucket_that_passes_today_is_not_touched() {
         let d = lines(&["Alpha", "Beta"], &["Alpha", "Beta"]);
@@ -1996,8 +2019,9 @@ mod tests {
         assert!(d.passed());
     }
 
-    /// Ruling Q8: the `result` field of a line that is no text line takes the yen sign and the
-    /// spaces too, on its stored text (no marks are set aside there). A short-text result (type 4)
+    /// The yen try reaches every loose result text (catalogue A25): the `result` field of a line
+    /// that is no text line takes the yen sign and the spaces too, on its stored text (no marks
+    /// are set aside there). A short-text result (type 4)
     /// whose text holds a backslash, against v1's text with a yen sign there: `result` matches once
     /// read; the description matches on the code; `coded_value` is the source's text against no v1
     /// code, so only in the source; `text_value` is empty on the source side and left out. The row
@@ -2025,7 +2049,7 @@ mod tests {
         assert_eq!(rows(&inside)[0][5][0], json!(["result", "match", "Big  cells", "Seen: big cells, many", "substring match once a yen sign or a run of spaces is set aside"]));
     }
 
-    /// Ruling Q4: the pairing's match test reads the stored text and the marks only, never the yen
+    /// The pairing's match test reads the stored text and the marks only, never the yen
     /// sign or the spaces. Today's pairing gives `1\2` v1's first line, `Same`, and `Same` the
     /// second, `1¥2`; neither pair matches, with or without the yen read as a backslash. The other
     /// two attempts give the same pairing or do not apply, so it stands and fails.
@@ -2053,6 +2077,26 @@ mod tests {
         let d = run(&[first, second], vec![v1_line(1.0, "1\u{a5}2")]);
         let lone = json!(["P1","FXT01",0,"only_disa",EARLIER,[["result","only_disa","Other",null,EARLIER],["observation_desc","only_disa","FXT01",null,EARLIER],["text_value","only_disa","Other",null,EARLIER]]]);
         assert_eq!(rows(&d), json!([lone, paired(1, "1\\2", "1\u{a5}2", "match", Some(YEN))]));
+        assert!(d.passed());
+    }
+
+    /// The other way: the yen try can keep today's pairing where the latest rows won before.
+    /// Two runs of a line, `a  b` then `a b`, and v1 one line `a b`. Today's pairing gives v1's
+    /// line the first run: no match as stored, but a match once each run of spaces is one, so
+    /// every v1 row is a match and that pairing wins. The latest run stands alone, only in the
+    /// source, with no reason. Without the yen try the latest rows would win (the first run
+    /// alone with the earlier-row reason, the second an exact match). Both pass; the rows shown
+    /// differ.
+    #[test]
+    fn an_earlier_run_that_matches_once_the_spaces_are_read_keeps_todays_pairing() {
+        let mut first = line(0, "a  b");
+        let mut second = line(0, "a b");
+        first.panel_index = 1.0;
+        second.panel_index = 2.0;
+        let d = run(&[first, second], vec![v1_line(1.0, "a b")]);
+        let lone = json!(["P1","FXT01",1,"only_disa",null,[["result","only_disa","a b",null,null],["observation_desc","only_disa","FXT01",null,null],["text_value","only_disa","a b",null,null]]]);
+        assert_eq!(rows(&d), json!([paired(0, "a  b", "a b", "match", Some(YEN)), lone]));
+        assert_eq!(subs(&d), vec![Some(1.0), None]);
         assert!(d.passed());
     }
 

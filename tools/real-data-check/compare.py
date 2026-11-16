@@ -50,22 +50,21 @@ A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 (layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs
 and of pairs-marks-aside, the format marks of format-marks, the panel of
 panel-among-source-panels and the yen sign and runs of spaces of yen-and-spaces, each worked out
-again. `check`
-compares the tool's `check`
-with the `check` of rs.ndjson, the whole plugin (layer 3). Its differences are reported, with a
-table of verdicts and, for the requests whose verdict differs, the differing fields by name.
-Under the requests the tool failed and the plugin passed, it counts each request field that went
-from not a match to a match. They do not fail the run. A request missing on either side does, and
-so does one with a verdict on one side only, one on which the probe of any of those five faults
-fails, or one that passed in the tool and failed in the plugin. Nothing is forgiven there. Where the
-tool and the plugin keep the same rows of a group, none of the three pairing and marks faults can
-turn a pass into a fail; panel-among-source-panels moves only a request the tool failed on its
-panel, so it cannot either; yen-and-spaces tries again only where the stored text gave no match,
-and takes only a match, so it cannot either.
-Where runs-per-order gives the plugin more kept rows of a group than the tool had, layer 3 can
-still fail a request for the pairing, and it fails closed. An --allowed entry naming either check
-stage for another fault exits with 2, but one naming `check` for information-missing-kept, whose
-probe there fails the run too.
+again. `check` compares the tool's `check` with the `check` of rs.ndjson, the whole plugin
+(layer 3). Its differences are reported, with a table of verdicts and, for the requests whose
+verdict differs, the differing fields by name. Under the requests the tool failed and the plugin
+passed, it counts each request field that went from not a match to a match. They do not fail the
+run. A request missing on either side does, and so does one with a verdict on one side only, one
+on which the probe of any of those five faults fails, or one that passed in the tool and failed
+in the plugin. Nothing is forgiven there. Where the tool and the plugin keep the same rows of a
+group, none of the three pairing and marks faults can turn a pass into a fail;
+panel-among-source-panels moves only a request the tool failed on its panel, so it cannot either;
+yen-and-spaces tries again only where the stored text gave no match, and takes only a match, so
+it cannot either. Where runs-per-order gives the plugin more kept rows of a group than the tool
+had, or a row kept by information-missing-kept (A22) gives it a row the tool lacked, layer 3 can
+still fail a request for the pairing, and it fails closed. No real row has the second shape. An
+--allowed entry naming either check stage for another fault exits with 2, but one naming `check`
+for information-missing-kept, whose probe there fails the run too.
 
 --explain <file> writes one JSON line per request, stage and rule on which a value rule did not
 hold, and a summary line last (`Explainer`). In the check blocks the stage is `check_alone` or
@@ -4445,7 +4444,7 @@ def pairs_field(name, d, sc, vc):
     """`check_field` in `src/check_results.rs`, the field as the check prints it: `compare_field`
     (`pairs_field_marks`), and in `result` or `text_value`, where that is no match, v1's yen sign
     read as a backslash and runs of spaces as one (`pairs_yen_match`, A25), on the marks-aside
-    text in a text line and on the stored text in any other line (ruling Q8)."""
+    text in a text line and on the stored text in any other line, of any type (catalogue A25)."""
     r = pairs_field_marks(name, d, sc, vc)
     if r[0] == 'match' or name not in MARKS_FIELDS:
         return r
@@ -4588,7 +4587,7 @@ def pairs_result_match(d, r, aside):
     """The match test of `align_bucket`: the `result` field on the stored text
     (`result_matches`), or with `aside` by `compare_field`, the stored text first and in a text
     line the format marks set aside after that (`result_matches_marks_aside`, A23). Never v1's yen
-    sign or the runs of spaces (ruling Q4)."""
+    sign or the runs of spaces: the yen try is for a field of a pair only (A25)."""
     sc, vc = pairs_result_source(d), pairs_result_v1(r)
     return (pairs_field_marks('result', d, sc, vc) if aside else pairs_loose(sc, vc))[0] == 'match'
 
@@ -6059,8 +6058,8 @@ def panel_wrong(f):
 # sign is read so. It takes that only on a match. Two places use it:
 # - the result level, the `result` and `text_value` fields of any line, after the stored text and,
 #   in a text line, the marks set aside, on the marks-aside text there and on the stored text in any
-#   other line (`check_field` in `src/check_results.rs`, ruling Q8). The pairing's match test does
-#   not read it (ruling Q4). The port of the result level follows it (`pairs_field`,
+#   other line, of any type (`check_field` in `src/check_results.rs`, catalogue A25). The
+#   pairing's match test does not read it. The port of the result level follows it (`pairs_field`,
 #   `pairs_yen_match`), so every rule that rebuilds result rows sees it.
 # - the request field `clinical_info`: where no pair matched as stored, every pair again in the same
 #   order, the first match kept with its fallback note (`diff_record` in `src/check_request.rs`;
@@ -6102,7 +6101,7 @@ def yen_buckets(kept, v1):
     """The (panel, param) of each group that holds a kept row and where a text the `result` or
     `text_value` field compares holds what the second try reads: on the source's side a run of
     spaces, in a text line once the marks are set aside; on v1's side a yen sign or a run of spaces.
-    Any line, not only a text line (ruling Q8). `kept` are `PairsObs`, `v1` `PairsV1`."""
+    Any line, not only a text line (catalogue A25). `kept` are `PairsObs`, `v1` `PairsV1`."""
     lines = {(o.panel, o.param) for o in kept}
     fields = [(of_source, of_v1) for name, _, of_source, of_v1 in PAIRS_FIELDS if name in MARKS_FIELDS]
     out = set()

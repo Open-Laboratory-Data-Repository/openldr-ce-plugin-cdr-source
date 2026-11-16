@@ -587,8 +587,10 @@ mod tests {
         assert_eq!(field(&d, "panel_code"), json!({"field":"panel_code","status":"match","disa":"C","openldr_v1":"C","note":"matched via DISA + v1 fallback candidate"}));
     }
 
+    /// The output fields keep the note, with the source system's name replaced. The plugin's JSON
+    /// drops it later (`field_json` in `src/check.rs`), which this test does not reach.
     #[test]
-    fn a_later_panel_reaches_the_plugin_output_with_no_note_and_the_source_name_replaced() {
+    fn a_later_panel_reaches_the_output_fields_with_its_note_naming_the_source() {
         let row = base_row();
         let codes = vec!["b".to_string()];
         let twin = Twin { request: &row, all_panel_codes: codes, observations: vec![] };

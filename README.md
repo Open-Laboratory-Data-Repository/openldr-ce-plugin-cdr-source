@@ -197,7 +197,9 @@ Five rules differ from the old check:
   If none wins, main's pairing stands. Where the old check and this one keep the same rows, this
   rule can turn a failing group into a passing one, never the reverse. Where the runs fix keeps
   more rows of a group than the old check had, a request can still fail for the pairing, and it
-  fails closed: it goes to the operator.
+  fails closed: it goes to the operator. A row kept as "Information missing" (catalogue A22) can
+  also give the check a row the old check lacked, and that fails closed the same way. No real row
+  has that shape.
 - In a text result, `result` and `text_value` are compared on the stored text first. Only where
   that fails are the source's format marks set aside, and the reason then says so. The printed
   values keep their marks.
@@ -212,9 +214,12 @@ Five rules differ from the old check:
 - Where a result's `result` or `text_value`, or `clinical_info`, still matches no v1 text, the
   check tries once more with v1's yen sign (U+00A5) read as a backslash and each run of two or
   more spaces read as one, on both sides. In a text result this comes after the format marks are
-  set aside, on that text; in any other result it reads the stored text. `clinical_info` tries its candidates again in their order and keeps
-  the first that matches. Only a match is taken, and the reason then says so. The source's yen
-  sign stays a yen sign, the pairing does not read it, and the printed values are as stored.
+  set aside, on that text; in any other result it reads the stored text. `clinical_info` tries its
+  candidates again in their order and keeps the first that matches. Only a match is taken, and
+  the reason then says so. The source's yen sign stays a yen sign, and the printed values are as
+  stored. The pairing's match test does not read the yen sign or the spaces, but an attempt of
+  the pairing is judged on rows that do, so an earlier attempt can win where a later one won
+  before. The verdict is the same.
 
 A failed check holds the request, so it has no `resources`. The audit still runs, and `findings`
 still holds every finding.

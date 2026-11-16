@@ -6320,9 +6320,9 @@ const INFO = {
   tool: () => ({ info: infoRow('mismatch', 'Word\\', INFO_V1, { reason: PAIRS_DIFFERS }) }),
   plugin: () => ({ info: infoRow('match', 'Word\\', INFO_V1, { reason: YEN_EQUAL }) }),
 };
-// A short-text result (type 4), no text line, holding a backslash where v1 holds a yen sign
-// (ruling Q8): `result` matches once read, `coded_value` is only in the source, so the row is only
-// in the source.
+// A short-text result (type 4), no text line, holding a backslash where v1 holds a yen sign (the
+// yen try reaches every loose result text, catalogue A25): `result` matches once read,
+// `coded_value` is only in the source, so the row is only in the source.
 const YC = textKept(0, '1\\2', '\u0004');
 const YEN_CODED = {
   kept: [YC], v1: [YV1],
@@ -6506,7 +6506,7 @@ test('yen-and-spaces: a tool clinical_info row that its own inputs do not give f
   for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), yenNotHeld(1), stage);
 });
 
-test('yen-and-spaces: the pairing does not read the yen sign (ruling Q4)', () => {
+test('yen-and-spaces: the pairing does not read the yen sign', () => {
   // Today's pairing gives `1\\2` v1's first line, `Same`, and `Same` the second; neither matches,
   // with or without the yen sign read. The group is in the gate and the tool's pairing stands.
   const a = textKept(0, '1\\2');
@@ -6609,6 +6609,67 @@ test('yen-and-spaces: beside panel-among-source-panels on one request, both rule
   assert.match(stageOnly(b.stdout, 'check'), yenNotHeld(0));
 });
 
+test('panel-among-source-panels: beside a yen result group on one request, each rule holds its own part', () => {
+  // The panel row moves at the request level and the line matches once v1's yen sign is read as a
+  // backslash at the result level; only both together pass the request.
+  const BOTH = { ...YEN_LINE, panel: LATER };
+  assert.equal(yenCheck(BOTH, 'tool').passed, false);
+  assert.equal(yenCheck(BOTH, 'plugin').passed, true);
+  const r = yenRun([{ key: 'ZZFIX00001', c: BOTH }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), panelNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), yenNotHeld(0), stage);
+  }
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, panelAllowed(1));
+  assert.match(alone, yenAllowed(1));
+  assert.match(alone, /fields different: 0\n/);
+  // The line left as the tool's, a mismatch: this rule fails in both blocks. In the check alone the
+  // panel rule's `passed` is worked out from the yen rule's rows, so it fails there too.
+  const stuck = panelCheck(LATER.codes, LATER.plugin, { v1: BOTH.v1, rows: YEN_LINE.tool().rows });
+  const a = yenRun([{ key: 'ZZFIX00001', c: BOTH, rs: stuck, alone: stuck }]);
+  assert.equal(a.status, 1, a.stdout);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(a.stdout, stage), yenNotHeld(1), stage);
+  assert.match(stageOnly(a.stdout, 'check_alone'), panelNotHeld(1));
+  // The panel row left as the tool's: the panel rule fails in both blocks.
+  const old = panelCheck(LATER.codes, LATER.tool, { v1: BOTH.v1, rows: YEN_LINE.plugin().rows });
+  const b = yenRun([{ key: 'ZZFIX00001', c: BOTH, rs: old, alone: old }]);
+  assert.equal(b.status, 1, b.stdout);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(b.stdout, stage), panelNotHeld(1), stage);
+});
+
+test('panel-among-source-panels: beside a marks-aside group on one request, each rule holds its own part', () => {
+  // The panel row moves at the request level and the five lines pair with the marks set aside at
+  // the result level (`REAL`); only both together pass the request.
+  const BOTH = { kept: REAL.kept, v1: REAL.v1, tool: () => ({ rows: REAL.tool() }), plugin: () => ({ rows: REAL.plugin() }), panel: LATER };
+  assert.equal(yenCheck(BOTH, 'tool').passed, false);
+  assert.equal(yenCheck(BOTH, 'plugin').passed, true);
+  const r = yenRun([{ key: 'ZZFIX00001', c: BOTH }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), panelNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), asideNotHeld(0), stage);
+  }
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, panelAllowed(1));
+  assert.match(alone, asideAllowed(1));
+  assert.match(alone, /fields different: 0\n/);
+  // The lines left as the tool paired them: the pairing rule fails in both blocks. In the check
+  // alone the panel rule's `passed` is worked out from the pairing rule's rows, so it fails there
+  // too.
+  const stuck = panelCheck(LATER.codes, LATER.plugin, { v1: REAL.v1, rows: REAL.tool() });
+  const a = yenRun([{ key: 'ZZFIX00001', c: BOTH, rs: stuck, alone: stuck }]);
+  assert.equal(a.status, 1, a.stdout);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(a.stdout, stage), asideNotHeld(1), stage);
+  assert.match(stageOnly(a.stdout, 'check_alone'), panelNotHeld(1));
+  // The panel row left as the tool's: the panel rule fails in both blocks.
+  const old = panelCheck(LATER.codes, LATER.tool, { v1: REAL.v1, rows: REAL.plugin() });
+  const b = yenRun([{ key: 'ZZFIX00001', c: BOTH, rs: old, alone: old }]);
+  assert.equal(b.status, 1, b.stdout);
+  for (const stage of ['check_alone', 'check']) assert.match(stageOnly(b.stdout, stage), panelNotHeld(1), stage);
+});
+
 test('yen-and-spaces: it may name a check stage, and explain names the rule and holds no value', () => {
   const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
   for (const stage of ['check', 'check_alone']) {
@@ -6673,7 +6734,7 @@ test('yen-and-spaces: a clinical_info only in v1 that matches once the yen sign 
   }
 });
 
-test('yen-and-spaces: a short-text result holding a backslash matches v1\'s yen sign, and the source\'s yen stays a mismatch (ruling Q8)', () => {
+test('yen-and-spaces: a short-text result holding a backslash matches v1\'s yen sign, and the source\'s yen stays a mismatch', () => {
   const r = yenRun([{ key: 'ZZFIX00001', c: YEN_CODED }]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   for (const stage of ['check_alone', 'check']) assert.match(stageOnly(r.stdout, stage), yenNotHeld(0), stage);
