@@ -4499,6 +4499,68 @@ test('format-marks: beside the plugin\'s dates finding, a wrong value in either 
   }
 });
 
+test('format-marks: beside a date of birth finding that appears or goes after it, the worst severity needs both rules', () => {
+  // A date of birth finding comes or goes after the marks finding, and the worst severity moves
+  // with it (warn to error, or error to warn). The marks rule alone sees a list two longer or
+  // shorter than its own rebuild, and the date rule alone sees the marks finding: each rule must
+  // see the other's change. All values are made up and worked out by hand as in the tests of
+  // `date-with-no-time` (I3 A1) and `no-age-no-birth-date` (I3 F).
+  const appears = afterSpecimen('03/10/2019', '03/04/2019');
+  const goes = afterSpecimen('03/04/2019', '03/04/2019 07:05');
+  const shapes = [
+    {
+      rule: 'date-with-no-time',
+      // A collected date with no time, a stored age and a birth row 10 March 2019: the finding
+      // appears after the marks finding, and the worst severity goes from warn to error.
+      rows: { reg: regRecord([[159, MARCH_4], ...AGE_30]), births: [{ DOBDATE: '2019-03-10T00:00:00.000' }], req: asked('03/10/2019', null, '03/04/2019') },
+      tool: marksSide(MARKS_KEPT, [CONTROL]),
+      plugin: marksSide(MARKS_KEPT, [CONTROL, TWO_LINES, appears]),
+      finding: appears,
+    },
+    {
+      rule: 'no-age-no-birth-date',
+      // A timed collected date and no stored age: the tool took the collected date as the date of
+      // birth and the plugin does not, so the finding goes after the marks finding, and the worst
+      // severity goes from error to warn.
+      rows: { reg: NO_AGE, req: asked(null, null, '03/04/2019 07:05') },
+      tool: marksSide(MARKS_KEPT, [CONTROL, goes]),
+      plugin: marksSide(MARKS_KEPT, [CONTROL, TWO_LINES]),
+      finding: goes,
+    },
+  ];
+  for (const { rule, rows, tool, plugin, finding } of shapes) {
+    const r = marksBesideRun(tool, plugin, rows);
+    assert.equal(r.status, 0, `${rule} ${r.stdout}${r.stderr}`);
+    for (const stage of ['audit', 'payload']) {
+      const block = stageBlock(r.stdout, stage);
+      assert.match(block, marksAllowed(1), `${rule} ${stage}`);
+      assert.match(block, new RegExp(`allowed ${rule}: requests 1,`), `${rule} ${stage}`);
+      assert.match(block, marksNotHeld(0), `${rule} ${stage}`);
+      assert.match(block, /fields different: 0\n/, `${rule} ${stage}`);
+    }
+    // A wrong count of lines, a wrong date in the date of birth finding (where the plugin has it),
+    // or the marks finding missing: the run fails, in the audit and in the payload apart.
+    const at = plugin.audit.anomalies.indexOf(finding);
+    const wrong = [
+      ['lines', (l) => (l[1].details.lines = 3), marksNotHeld],
+      ['marks missing', (l) => l.splice(1, 1), marksNotHeld],
+    ];
+    if (at >= 0) wrong.push(['a date', (l) => (l[at].details.dob_raw = '03/11/2019'), null]);
+    for (const [what, change, probe] of wrong) {
+      for (const stage of ['audit', 'payload']) {
+        const bad = marksBesideRun(tool, plugin, rows, inStage(stage, plugin, change));
+        assert.equal(bad.status, 1, `${rule} ${what} ${stage} ${bad.stdout}`);
+        if (probe) assert.match(stageBlock(bad.stdout, stage), probe(1), `${rule} ${what} ${stage}`);
+      }
+    }
+  }
+  // Where the tool's finding is not the one the date rule works out, it fails: the date of birth
+  // of the tool's finding is not the collected date.
+  const odd = afterSpecimen('03/04/2018', '03/04/2019 07:05');
+  const bad = marksBesideRun(marksSide(MARKS_KEPT, [CONTROL, odd]), marksSide(MARKS_KEPT, [CONTROL, TWO_LINES]), shapes[1].rows);
+  assert.equal(bad.status, 1, bad.stdout);
+});
+
 test('format-marks: beside runs-per-order on one request, the runs rule asks this one about the finding', () => {
   // TWICE (FXP01 ordered twice, runs 1 and 2) and one more run, FXP02 run 1, not ordered, whose
   // text line FXT01 holds two marks. The tool's audit has the dropped-run finding; the plugin's

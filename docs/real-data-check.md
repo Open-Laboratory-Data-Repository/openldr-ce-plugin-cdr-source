@@ -396,8 +396,9 @@ Requests each rule allows at the payload stage:
 
 The 12 that pass in the toolchain and fail in the plugin are read as the check's own pairing
 of result rows. That point is now closed by the fault `pairs-latest-runs`: see catalogue A12,
-closed point "the check against v1". Since ruling P15 the latest rows are taken only where they
-turn a failing group into a passing one.
+closed point "the check against v1". Since ruling P15 the pairing is main's first, and the latest rows
+are taken only where main's pairing leaves a row of v1 that is not a match and the latest rows
+make every row of v1 a match.
 
 ### The runs rule took three runs to hold
 
@@ -452,4 +453,83 @@ Requests each rule allows:
   confirmed. The run counts the requests each rule allows, not this split.
 - That each of the 12 flips in sample A is in the runs gate. They are read as the pairing fault,
   not shown one by one.
+- The wasm build on real rows. The run is native.
+
+## The four faults of the check failures
+
+Branch `check-failures`, 2026-11-16. The real-data check (`compare.py`) at 2d76d05, with the
+decoder at the same commit. Two samples, read by the session that holds the database login; every
+count below is a count, never a value. The four faults are `frame-11-clinical-info` (A19),
+`number-not-comment` (A20), `pairs-latest-runs` (A12) and `format-marks` (A21).
+
+### Sample A, 20,000 requests with a twin
+
+The same 20,000 as the earlier branches.
+
+| | |
+|---|---|
+| Result | pass, exit 0 |
+| Fields different | 0 in the request, observations, audit, payload, fhir and check_alone stages |
+| Explain file | the summary line alone |
+| Verdicts | 13,543 passed in both, 56 failed in both, 0 passed in the toolchain and failed in the plugin, 6,401 failed in the toolchain and passed in the plugin |
+| Against main | 380 requests that failed now pass, 56 fail in both, 0 that passed now fail |
+| The plugin's verdicts | 56 fail, where main fails 436 |
+| Value rules not held | 0 at every stage, for every rule |
+
+Requests each new rule allows:
+
+| Rule | Requests |
+|---|---|
+| `frame-11-clinical-info` | 249 |
+| `number-not-comment` | 67 in the request and observations stages, 66 in the audit, payload and fhir stages |
+| `format-marks` | 436 in the audit and payload stages, 65 in `check_alone`, 44 in `check` |
+| `pairs-latest-runs` | 0 in every stage |
+
+The line for each rule that says "not held" is 0, for all four.
+
+What the marks finding did. 436 requests carry it. 408 of them pass the check and 28 fail. 84
+of the 436 failed on main, and 56 of those 84 pass now. A number moved on 67 requests (69 rows):
+all 67 failed on main, all 67 pass now, and none of them also carries the marks finding.
+
+### What still fails
+
+56 requests fail in both tools. The plugin gives the same verdict as the toolchain on them. None
+is a flip.
+
+| Cause | Requests |
+|---|---|
+| A text result | 33 |
+| `panel_code` | 10 |
+| `clinical_info` only in v1 | 9 |
+| A row only in v1 | 3 |
+| Dates only in v1 | 1 |
+
+### Sample B, 326 requests
+
+| | |
+|---|---|
+| Result | fields different 0 in every stage but check; the plugin fails none |
+| Verdicts | 245 passed in both, 0 failed in both, 0 passed in the toolchain and failed in the plugin, 81 failed in the toolchain and passed in the plugin |
+
+### The runs on the way
+
+Each run found something, and each find was fixed before the next.
+
+| At | What the run showed |
+|---|---|
+| f925ff7 | Frame 11 fixed: 249 requests allowed, and the 2 requests with both frames filled pass again |
+| 50149f1 | Number: 67 requests, 69 fields, the rule held on all |
+| 50a6a8b | The pairing of the latest runs made 2 requests that passed on main fail (two shapes, A and B). A marks finding beside a date finding was unlisted on 1 request of the 20,000 and 2 of the 326 |
+| 2d76d05 | Both fixed. The two shapes pass with main's pairing, and the marks rule composes with every rule that adds or removes a finding. Clean on both samples |
+
+At 50a6a8b the shape named Important 3 in the review (clinical frame 11, frame 12 blank, a
+registration diagnosis code) had 0 requests.
+
+### Not covered
+
+- Why 28 of the 436 requests with the marks finding still fail, and why a text result fails on 33
+  requests. The run counts them and does not explain them.
+- That the marks mean bold, standard and italic. It is a guess from where they stand (A21).
+- A `runs-per-order` group of three or more kept rows that fails through the pairing in layer 3. It
+  fails closed, and the run saw no flip, but it did not count such groups (A12).
 - The wasm build on real rows. The run is native.

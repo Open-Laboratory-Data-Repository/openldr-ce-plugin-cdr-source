@@ -1421,6 +1421,43 @@ mod tests {
         assert_eq!(d.observations[0].source.as_ref().map(|o| o.order_index), Some(25));
     }
 
+    /// Ruling P15, shape A as the real request had it (made-up values): the second row's `result`
+    /// matches v1, through its parameter description, and only its coded value differs. v1 holds
+    /// one row, "Yes" with the code "ZY", equal to the first row. The latest pairing would meet it
+    /// with the second row and give a `coded_value` mismatch alone ("No", "ZN" against "Yes",
+    /// "ZY"; `result` matches on the description "Yes", `observation_desc` on the code). The main
+    /// pairing meets it with the first row, matches on everything, and stands. Worked out by
+    /// hand, and the second row alone against the same v1 row shows what the latest pairing gives.
+    #[test]
+    fn a_second_row_that_differs_only_in_its_coded_value_pairs_as_before() {
+        let first = obs("P1", 25, "FXC", 3, ObsValue::Text("Yes".into()), "ZY", None);
+        let second = obs("P1", 26, "FXC", 3, ObsValue::Text("No".into()), "ZN", Some("Yes"));
+        let v1_row = || {
+            let mut v = v1("P1", 1.0, 1.0, "FXC", Some("Yes"));
+            v.coded_value = Some("ZY".into());
+            v
+        };
+        // What the latest pairing would give: the second row against v1's row.
+        let alone = run(std::slice::from_ref(&second), vec![v1_row()]);
+        let by_field: Vec<(String, String)> = alone.observations[0].fields.iter().map(|f| (f.field.to_string(), format!("{:?}", f.status))).collect();
+        assert_eq!(
+            by_field,
+            [("result", "Match"), ("observation_desc", "Match"), ("coded_value", "Mismatch")].map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        assert!(!alone.passed());
+        // The two rows, as the check pairs them: the first meets v1's row, the second stands alone.
+        let d = run(&[first, second], vec![v1_row()]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXC",0,"match",null,[["result","match","Yes","Yes",null],["observation_desc","match","FXC","FXC",null],["coded_value","match","Yes","Yes",null]]],
+                ["P1","FXC",1,"only_disa",null,[["result","only_disa","No",null,null],["observation_desc","only_disa","Yes",null,null],["coded_value","only_disa","No",null,null]]]
+            ])
+        );
+        assert!(d.passed());
+        assert_eq!(d.observations[0].source.as_ref().map(|o| o.order_index), Some(25));
+    }
+
     /// Ruling P15, shape B (made-up values): one row in panel iteration 1 (type 2, Accounting) and
     /// one in iteration 5 (type 1, Real/Integer), and v1 holding one row equal to the earlier. The
     /// main pairing meets it with the earlier and passes, so it stands; the latest pairing would
