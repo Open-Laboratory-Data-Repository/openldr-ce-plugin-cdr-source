@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { LoadingState } from '@/components/ui/spinner';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { cn } from '@/lib/cn';
-import { api, canRestartCheck, canStopCheck, checkApi, copyApi, filesApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun, type CopyStatus } from './api';
+import { api, canContinueCheck, canRestartCheck, canStopCheck, checkApi, copyApi, filesApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun, type CopyStatus } from './api';
 import { decodeFieldsOf, decodeProblems, fromDecodeOptions, kindOf, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
 import { checkStatusName, errorText } from './names';
@@ -37,6 +37,10 @@ const FIELDS: Array<{ key: DecodeField; label: string; help?: string; choices?: 
 
 /** How far a run has read: the whole percent, rounded down, so 100 only when every request is
  *  read. Null when the total is not known or is below the count read, which a total cannot be. */
+/** How a press starts a check: a first start, carry on, begin again at the first request on a
+ *  stopped or failed run (`fromStart`), or start again on a finished one. */
+type StartHow = 'start' | 'continue' | 'fromFirst' | 'restart';
+
 export function percentRead(read: number, total: number | null | undefined): number | null {
   if (!total || total <= 0 || read > total) return null;
   return Math.floor((read * 100) / total);
@@ -60,7 +64,15 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const [copies, setCopies] = useState<CopyRun[]>([]);
   const [runs, setRuns] = useState<CheckRun[]>([]);
   const [sourceId, setSourceId] = useState<string>('');
-  const [form, setForm] = useState<DecodeForm>(fromDecodeOptions({}));
+  // The check's options for each source, by its id (I1). A source with a run starts from that
+  // run's options; one with no run starts empty, never from another source's.
+  const [forms, setForms] = useState<Record<string, DecodeForm>>({});
+  const form = forms[sourceId] ?? fromDecodeOptions({});
+  const setFormOf = (id: string, next: DecodeForm) => setForms((all) => ({ ...all, [id]: next }));
+  // Whether the run list has been read once: until then the tab cannot say no check has started.
+  const [runsRead, setRunsRead] = useState(false);
+  // After a start on a run that had one: whether CE carried it on or began at the first request.
+  const [outcome, setOutcome] = useState<'carriedOn' | 'beganAtFirst' | null>(null);
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -83,25 +95,33 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const live = run !== null && isCheckLive(run.status);
   const locked = live || starting;
   const valid = Object.keys(decodeProblems(form, kind)).length === 0;
-  const canStart = sourceId !== '' && run === null && !busy && !locked && valid && referenceReady;
+  // Start is offered with an option still empty: it then opens Check settings (I1).
+  const startReady = sourceId !== '' && run === null && !busy && !locked && referenceReady;
+  const canStart = startReady && valid;
+  const canContinue = run !== null && canContinueCheck(run.status) && !busy && !locked && valid && referenceReady;
   const canRestart = run !== null && canRestartCheck(run.status) && !busy && !locked && valid && referenceReady;
   const canStop = run !== null && canStopCheck(run.status) && !busy;
 
   const put = useCallback((next: CheckRun) => setRuns((list) => [next, ...list.filter((r) => r.id !== next.id)]), []);
 
-  /** Show the run of this source, if there is one, with the options it had. With no run, the
-   *  prefix is the one the site's reference was read with, never over what was typed. */
+  /** Show the run of this source, if there is one, with the options it had. A source with no
+   *  run keeps what was typed for it, or starts empty. Its prefix is the one the site's reference
+   *  was read with, never over what was typed. */
   function pickSource(id: string, list: CheckRun[], refs: CopyRun[]) {
     setSourceId(id);
     setStartError(null);
     setActionError(null);
+    setOutcome(null);
     const existing = list.find((r) => r.copyId === id);
     if (existing) {
-      setForm(fromDecodeOptions(existing.options ?? {}));
-    } else if (refs.length === 1) {
-      const prefix = refs[0]!.options.requestIdPrefix;
-      if (prefix) setForm((f) => (f.requestIdPrefix === '' ? { ...f, requestIdPrefix: prefix } : f));
+      setFormOf(id, fromDecodeOptions(existing.options ?? {}));
+      return;
     }
+    const prefix = refs.length === 1 ? refs[0]!.options.requestIdPrefix : undefined;
+    setForms((all) => {
+      const f = all[id] ?? fromDecodeOptions({});
+      return { ...all, [id]: prefix && f.requestIdPrefix === '' ? { ...f, requestIdPrefix: prefix } : f };
+    });
   }
 
   // The picked source copy, read inside a load that started before a later pick.
@@ -130,7 +150,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     const cs = copyList.status === 'fulfilled' ? copyList.value : copiesRef.current;
     const rs = runList.status === 'fulfilled' ? runList.value : runsRef.current;
     if (copyList.status === 'fulfilled') setCopies(cs);
-    if (runList.status === 'fulfilled') setRuns(rs);
+    if (runList.status === 'fulfilled') { setRuns(rs); setRunsRead(true); }
     const srcs = cs.filter((c) => c.status === 'completed' && !isReferenceCopy(c));
     const refs = cs.filter(isReferenceCopy);
     if (sourceRef.current && srcs.some((c) => c.id === sourceRef.current)) return;
@@ -193,7 +213,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   // When a run stops, fails or finishes, the form opens again with the options it had.
   const wasLive = useRef(live);
   useEffect(() => {
-    if (wasLive.current && !live && run) setForm(fromDecodeOptions(run.options ?? {}));
+    if (wasLive.current && !live && run) setFormOf(run.copyId, fromDecodeOptions(run.options ?? {}));
     wasLive.current = live;
   }, [live, run]);
 
@@ -216,18 +236,50 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     else statusLine.current?.focus();
   }, [starting]);
 
-  async function start() {
+  /** Start from the page menu with an option still wrong opens Check settings, with each problem
+   *  shown, and starts nothing (I1). */
+  function startOrAsk(how: StartHow) {
+    if (!valid) {
+      openSettings();
+      setTouched(new Set(decodeFieldsOf(kind)));
+      return;
+    }
+    void start(how);
+  }
+
+  async function start(how: StartHow) {
     (settingsOpen ? settingsButton.current : menuButton?.current)?.focus();
     setBusy(true);
     setStarting(true);
     setStartError(null);
     setActionError(null);
+    setOutcome(null);
     actions.current += 1;
     const copyId = sourceId;
+    const hadRun = run !== null;
     try {
-      const next = await checkApi.start({ copyId, referenceCopyId: v1 ? null : siteReference?.id ?? null, options: toDecodeOptions(form, kind) });
+      // The reference is read from a list read now, not the one shown: another browser or the CLI
+      // may have added one (P6 M3). A list that cannot be read leaves the one shown.
+      let referenceCopyId = v1 ? null : siteReference?.id ?? null;
+      if (!v1) {
+        let fresh: CopyRun[] | null = null;
+        try { fresh = await copyApi.list(); } catch { fresh = null; }
+        if (fresh) {
+          actions.current += 1;
+          setCopies(fresh);
+          const refs = fresh.filter(isReferenceCopy);
+          // The tab now says why: more than one reference, or one not finished.
+          if (refs.length > 1 || (refs[0] && refs[0].status !== 'completed')) return;
+          referenceCopyId = refs[0]?.id ?? null;
+        }
+      }
+      const next = await checkApi.start({
+        copyId, referenceCopyId, options: toDecodeOptions(form, kind), ...(how === 'fromFirst' ? { fromStart: true } : {}),
+      });
       actions.current += 1;
       put(next);
+      // A run that carried on has requests already read (design 11.1).
+      if (hadRun) setOutcome((next.counts?.read ?? 0) > 0 ? 'carriedOn' : 'beganAtFirst');
       setSettingsOpen(false);
     } catch (e) {
       setStartError(errorText(e));
@@ -248,6 +300,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   async function stop(id: string) {
     setBusy(true);
     setActionError(null);
+    setOutcome(null);
     actions.current += 1;
     try {
       const next = await checkApi.stop(id);
@@ -279,8 +332,13 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   // Run actions appear only when the server accepts them. Settings remain available.
   const items: PageAction[] = [];
   if (loaded && sources.length > 0) {
-    if (canStart) items.push({ id: 'check-start', label: t('check.start'), onSelect: () => { void start(); } });
-    if (canRestart) items.push({ id: 'check-restart', label: t('check.restart'), onSelect: () => { void start(); } });
+    if (canStart) items.push({ id: 'check-start', label: t('check.start'), onSelect: () => { void start('start'); } });
+    if (canContinue) items.push({ id: 'check-continue', label: t('check.continue'), onSelect: () => { void start('continue'); } });
+    if (canRestart) {
+      // A stopped or failed run would carry on, so this one asks CE to begin at the first request.
+      const fromFirst = canContinueCheck(run!.status);
+      items.push({ id: 'check-restart', label: t(fromFirst ? 'check.restartFromFirst' : 'check.restart'), onSelect: () => { void start(fromFirst ? 'fromFirst' : 'restart'); } });
+    }
     if (canStop && run) items.push({ id: 'check-stop', label: t('check.stop'), onSelect: () => { void stop(run.id); } });
     if (run && filesApi()) {
       items.push({ id: 'check-export', label: t('export.summary'), separatorBefore: items.length > 0, onSelect: () => { void exportSummary(run); } });
@@ -288,17 +346,19 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   }
   itemsRef.current = items;
   function openSettings() {
-    if (run) setForm(fromDecodeOptions(run.options ?? {}));
+    if (run) setFormOf(run.copyId, fromDecodeOptions(run.options ?? {}));
     setTouched(new Set());
     setSettingsOpen(true);
   }
   function closeSettings() {
     setSettingsOpen(false);
     setSettingsMenuOpen(false);
-    if (run) setForm(fromDecodeOptions(run.options ?? {}));
+    if (run) setFormOf(run.copyId, fromDecodeOptions(run.options ?? {}));
   }
+  // The page menu offers Start with an option still wrong; the sheet's own menu does not.
+  const startAsk: PageAction[] = startReady && !valid ? [{ id: 'check-start', label: t('check.start'), onSelect: () => startOrAsk('start') }] : [];
   const pageItems: PageAction[] = loaded && sources.length > 0
-    ? [{ id: 'check-settings', label: t('check.settings'), onSelect: openSettings }, ...(run ? [{ id: 'check-source-details', label: t('check.sourceDetails'), onSelect: () => setSourceDetailsOpen(true) }] : []), ...items]
+    ? [{ id: 'check-settings', label: t('check.settings'), onSelect: openSettings }, ...(run ? [{ id: 'check-source-details', label: t('check.sourceDetails'), onSelect: () => setSourceDetailsOpen(true) }] : []), ...startAsk, ...items]
     : items;
   const menuButton = usePageActions('check', pageItems, () => statusLine.current);
 
@@ -362,7 +422,8 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
         {startError ? <Note tone="error" testId="check-start-error">{t('check.startError', { error: startError })}</Note> : null}
 
         {sources.length > 0 ? <Divider /> : null}
-        {!run && sources.length > 0 ? <StripedEmpty className="min-h-[16rem] p-4 text-center" data-testid="check-not-started">{t('check.notStarted')}</StripedEmpty> : null}
+        {/* Stripes say no check has started only when the runs were read (M9). */}
+        {!run && sources.length > 0 && runsRead ? <div data-testid="check-not-started" className="min-h-[16rem]"><StripedEmpty className="min-h-[16rem] p-4 text-center">{t('check.notStarted')}</StripedEmpty></div> : null}
       </div>
       {run && sources.length > 0 ? (
         <section className="flex min-h-0 flex-1 flex-col" data-testid="check-run" data-check-status={run.status}>
@@ -385,8 +446,9 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                 <span className="block h-full bg-primary" style={{ width: `${percent}%` }} />
               </div>
             ) : null}
-            <dl className="hidden flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground md:flex" data-testid="check-run-context">
-              {(['tz'] as const).map((key) => (
+            {/* The options a person most needs to see are shown on a phone too (I1). */}
+            <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground" data-testid="check-run-context">
+              {(v1 ? (['tz'] as const) : (['labCode', 'tz'] as const)).map((key) => (
                 <div key={key} className="flex flex-wrap gap-x-2">
                   <dt>{t(`check.opt.${key}`)}</dt>
                   <dd className="m-0 font-medium text-foreground [overflow-wrap:anywhere]">{run.options?.[key] || t('value.none')}</dd>
@@ -398,6 +460,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             ) : null}
             {waitingError ? <Note tone="muted" testId="check-last-error">{t('copy.lastError', { error: waitingError })}</Note> : null}
             {!waitingError && run.lastError ? <Note tone="error" testId="check-last-error">{t('copy.lastError', { error: run.lastError })}</Note> : null}
+            {outcome ? <Note tone="muted" testId="check-start-outcome">{t(outcome === 'carriedOn' ? 'check.carriedOn' : 'check.beganAtFirst')}</Note> : null}
             {actionError ? <Note tone="error" testId="check-action-error">{t('run.actionError', { error: actionError })}</Note> : null}
             {pollFailed ? <Note tone="muted" testId="check-poll-error">{t('run.pollError')}</Note> : null}
 
@@ -453,7 +516,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                 const id = `check-opt-${f.key}`;
                 const set = (value: string) => {
                   if (locked) return;
-                  setForm({ ...form, [f.key]: value });
+                  setFormOf(sourceId, { ...form, [f.key]: value });
                   setTouched((was) => (was.has(f.key) ? was : new Set([...was, f.key])));
                 };
                 return (

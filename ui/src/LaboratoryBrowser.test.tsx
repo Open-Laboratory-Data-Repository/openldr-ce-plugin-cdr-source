@@ -99,7 +99,7 @@ describe('laboratory browser', () => {
     expect(screen.getByTestId('check-lab-current').textContent).toContain('Beta laboratory');
     await act(() => new Promise(resolve => setTimeout(resolve, 0)));
   });
-  // P6: CE sends `laboratories` as `{ code, counts }`, with no name, per ui/LABORATORY-BROWSER.md.
+  // P6: CE sends `laboratories` as `{ code, counts }`, with no name (design section 9.1).
   const bare = (code: string | null, read: number) => ({ code, counts: { read, saved: read, held: 0, failed: 0, labels: {} } });
   const withLabs = (labs: ReturnType<typeof bare>[]) => ({ ...checkRun({ status: 'completed', counts: counts(30, 22, 6, 2) }), laboratories: labs });
 

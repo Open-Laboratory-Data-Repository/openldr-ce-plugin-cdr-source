@@ -400,7 +400,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
         )}
       </div>
 
-      <Sheet open={sheet !== null} onOpenChange={(o) => { if (!o) { setSheet(null); setSheetMenu(false); } }}>
+      <Sheet open={sheet !== null} onOpenChange={(o) => { if (!o) { setSheet(null); setSheetMenu(false); setRuleNote(null); } }}>
         <SheetContent
           className="flex h-dvh w-full max-w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
           data-testid="copy-sheet"
@@ -483,7 +483,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                 ) : null}
                 <p className="m-0 font-medium" data-testid="copy-status">{statusText(openRun)}</p>
                 <div className="flex flex-col border-y border-border">
-                  <Table data-testid="copy-sets" wrapperClassName="max-h-[24rem]">
+                  <Table data-testid="copy-sets" wrapperClassName="sm:max-h-[24rem]">
                     <TableHeader className={TABLE_HEAD}>
                       <TableRow>
                         <TableHead scope="col">{t('copy.col.set')}</TableHead>

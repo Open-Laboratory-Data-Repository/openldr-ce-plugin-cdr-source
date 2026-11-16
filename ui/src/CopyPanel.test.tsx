@@ -134,6 +134,10 @@ describe('the page', () => {
     expect(byId('copy-requests-cp1').textContent).toBe('1,240,500');
     // The sets table has the studio's pagination.
     expect(byId('copy-sets-pages-range').textContent).toBe('1 to 3 of 3');
+    // I4: on a phone the sheet scrolls, not the table in it.
+    const wrap = byId('copy-sets').parentElement!.className.split(/\s+/);
+    expect(wrap).toContain('sm:max-h-[24rem]');
+    expect(wrap).not.toContain('max-h-[24rem]');
   });
 
   it('counts requests from the requests set, not from the dictionaries', async () => {
@@ -789,6 +793,8 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     const stopped = copy({ status: 'stopped' });
     setup({ list: async () => [stopped], status: async () => stopped }, [ms, other]);
     await openCopy();
+    // The menu's button is on one render after the panel draws.
+    await waitFor(() => expect(disabled('page-actions')).toBe(false));
     pageMenu();
     blurToBody();
     expect(active()).toBe(document.body);
@@ -1210,6 +1216,15 @@ describe('sources and one reference (P6)', () => {
     it('starts as before when the fresh list still allows it', async () => {
       const start = await startReferenceOn(staleThen([src], [src]));
       await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    });
+
+    // M15: the refusal belongs to the sheet it was made in.
+    it('drops the refused rule note when its sheet closes', async () => {
+      await startReferenceOn(staleThen([src], [src, refRow]));
+      await waitFor(() => expect(byId('copy-start-rule')).toBeTruthy());
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByTestId('copy-sheet')).toBeNull());
+      expect(screen.queryByTestId('copy-start-rule')).toBeNull();
     });
 
     it('says the unreadable-list sentence in French and Portuguese', async () => {

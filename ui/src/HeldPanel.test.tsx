@@ -24,6 +24,19 @@ function heldOver(all: HeldRow[]) {
   });
 }
 
+/** CE's held items read by key (design 11.2): rows in key order after `after`, with the last key
+ *  of the page as `next`, or null on the last page. `total` may be set to differ from the rows. */
+function byKeyOver(all: Array<HeldRow | HeldItem>, total?: number) {
+  return vi.fn(async (input: Parameters<NonNullable<FakeCheck['heldItems']>>[0] & { after?: string | null }) => {
+    const kept = all.filter((r) => (input.reason ? r.reason === input.reason : true) && (input.label ? r.label === input.label : true)
+      && (input.laboratory === undefined ? true : r.laboratory === input.laboratory))
+      .map((r) => ({ findings: [], check: null, ...r }) as HeldItem).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const rest = kept.filter((r) => input.after === null || input.after === undefined || r.key > input.after);
+    const items = rest.slice(0, input.limit);
+    return { items, total: total ?? kept.length, next: rest.length > input.limit ? items[items.length - 1]!.key : null };
+  });
+}
+
 const item = (over: Partial<HeldItem> = {}): HeldItem => ({
   ...heldRow({ key: 'REQ0001', label: 'held_both' }),
   findings: [
@@ -207,7 +220,7 @@ describe('the Held back tab', () => {
     await screen.findByTestId('held-detail');
     expect((await screen.findByTestId('held-error')).textContent).toContain('NO_LAB_REQUESTS');
     expect(byId('held-findings-none').textContent).toMatch(/No findings/);
-    expect(byId('held-check-none').textContent).toMatch(/No check/);
+    expect(byId('held-check-none').textContent).toMatch(/not compared/);
     fireEvent.click(byId('held-detail-close'));
 
     fireEvent.click(byId('held-open-N1'));
@@ -231,11 +244,11 @@ describe('the Held back tab', () => {
     expect(screen.queryByTestId('held-results-summary')).toBeNull();
   });
 
-  it('says not checked when the request had no reference twin, and gone when the row left the store', async () => {
+  it('says not compared when the request had no reference twin, and gone when the row left the store', async () => {
     const heldItem = vi.fn(async ({ key }: { key: string }) => (key === 'U1' ? { ...heldRow({ key: 'U1', label: 'held_rules' }), findings: [], check: { status: 'unchecked' } } : null));
     await openHeld({ held: heldOver([heldRow({ key: 'U1' }), heldRow({ key: 'G1' })]), heldItem });
     fireEvent.click(await pane().findByTestId('held-open-U1'));
-    expect((await screen.findByTestId('held-check-status')).textContent).toBe('Not checked');
+    expect((await screen.findByTestId('held-check-status')).textContent).toBe('Not compared');
     expect(screen.queryByTestId('held-check-fields')).toBeNull();
     fireEvent.click(byId('held-detail-close'));
     fireEvent.click(byId('held-open-G1'));
@@ -311,9 +324,12 @@ describe('the Held back tab after review', () => {
     fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
     await screen.findByTestId('held-findings');
     const valueCells = [...byId('held-findings').querySelectorAll('tbody tr')].map((r) => r.querySelectorAll('td')[2]!);
+    // The dates are shown as the page shows other dates (final wave, M12).
+    const at = (y: number, m: number, d: number, h: number, mi: number) =>
+      new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d, h, mi)));
     expect(lines(valueCells[0]!)).toEqual([
-      'registered 03/04/2019 08:15, then analysed 2019-03-03T10:00:00 (FBC)',
-      'specimen 03/04/2019 07:00, then received 03/03/2019 09:00',
+      `registered ${at(2019, 3, 4, 8, 15)}, then analysed ${at(2019, 3, 3, 10, 0)} (FBC)`,
+      `specimen ${at(2019, 3, 4, 7, 0)}, then received ${at(2019, 3, 3, 9, 0)}`,
     ]);
     expect(lines(valueCells[1]!)).toEqual(['codes: A, B, 3', 'where: panel: FBC · n: 2 · inner: a: true', 'a: 1 · b: two', 'none: (none)']);
     for (const c of valueCells) expect(c.textContent).not.toMatch(/[{}[\]"]/);
@@ -443,11 +459,12 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
     expect(openMenuItems()).toEqual(['held-refresh']);
   });
 
-  it('offers the list and page exports, and the full findings export only with heldItems', async () => {
+  it('offers the page export, and the list and full findings exports only with heldItems', async () => {
     await openHeld({ held: heldOver(rows(3)) }, { download: saver() });
     await waitFor(() => expect(keysShown()).toHaveLength(3));
     pageMenu();
-    expect(openMenuItems()).toEqual(['held-refresh', 'held-export-list', 'held-export-page']);
+    // The list export reads by key, which needs heldItems (final wave, design 11.2).
+    expect(openMenuItems()).toEqual(['held-refresh', 'held-export-page']);
     expect(screen.getByRole('menu').querySelectorAll('[role="separator"]')).toHaveLength(1);
   });
 
@@ -472,23 +489,25 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
   it('exports every held request under the filter, 100 at a time, with a guarded formula cell', async () => {
     const all = [...rows(249), heldRow({ key: '=EVIL()', reason: 'error', label: null, error: 'NO_GROUP' })];
     const held = heldOver(all);
+    const heldItems = byKeyOver(all);
     const download = saver();
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
     try {
-      await openHeld({ held }, { download });
+      await openHeld({ held, heldItems }, { download });
       await waitFor(() => expect(keysShown()).toHaveLength(25));
       pick('held-export-list');
       await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
-      const reads = held.mock.calls.map(([input]) => input).filter((i) => i.limit === 100);
-      expect(reads.map((i) => i.offset)).toEqual([0, 100, 200]);
+      // Read by key, 100 at a time (final wave, design 11.2).
+      expect(heldItems.mock.calls.map(([i]) => [i.after, i.limit])).toEqual([[null, 100], ['REQ0099', 100], ['REQ0199', 100]]);
       const input = download.mock.calls[0]![0];
       expect(input.filename).toMatch(/^held-requests-\d{4}-\d{2}-\d{2}\.csv$/);
       expect(input.mime).toBe('text/csv');
       const lines = parseCsv(input.text);
       expect(lines[0]).toEqual(['Request', 'Laboratory', 'Why', 'Error code', 'Held at']);
       expect(lines).toHaveLength(251);
-      expect(lines[1]).toEqual(['REQ0001', '', 'Held by check', '', '2026-11-16T08:10:00.000Z']);
-      expect(lines[250]).toEqual(["'=EVIL()", '', 'Error: NO_GROUP', 'NO_GROUP', '2026-11-16T08:10:00.000Z']);
+      // In key order: the made-up formula key sorts first.
+      expect(lines[1]).toEqual(["'=EVIL()", '', 'Error: NO_GROUP', 'NO_GROUP', '2026-11-16T08:10:00.000Z']);
+      expect(lines[2]).toEqual(['REQ0001', '', 'Held by check', '', '2026-11-16T08:10:00.000Z']);
       for (const spy of spies) expect(spy).not.toHaveBeenCalled();
     } finally {
       for (const spy of spies) spy.mockRestore();
@@ -499,13 +518,13 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
     const all = rows(250);
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => { release = r; });
-    const base = heldOver(all);
-    const held = vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => {
-      if (input.limit === 100 && input.offset >= 100) await gate;
+    const base = byKeyOver(all);
+    const heldItems = vi.fn(async (input: Parameters<typeof base>[0]) => {
+      if (input.after) await gate;
       return base(input);
     });
     const download = saver();
-    await openHeld({ held }, { download });
+    await openHeld({ held: heldOver(all), heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(25));
     pick('held-export-list');
     expect((await screen.findByTestId('held-export-progress')).textContent).toBe('Reading 100 of 250');
@@ -544,28 +563,30 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
   it('exports all findings in batches of 200 until the total, with the same rows as the page export', async () => {
     const download = saver();
     const everything = itemsOf('R', 450);
-    const heldItems = vi.fn(async (input: { offset: number; limit: number }) => ({ items: everything.slice(input.offset, input.offset + input.limit), total: 450 }));
+    const heldItems = byKeyOver(everything);
     await openHeld({ held: heldOver(rows(450)), heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(25));
     pick('held-export-all');
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
-    expect(heldItems.mock.calls.map(([i]) => [i.offset, i.limit])).toEqual([[0, 200], [200, 200], [400, 200]]);
+    expect(heldItems.mock.calls.map(([i]) => i.limit)).toEqual([200, 200, 200]);
+    expect(heldItems.mock.calls[0]![0].after).toBeNull();
     const input = download.mock.calls[0]![0];
     expect(input.filename).toMatch(/^held-findings-all-\d{4}-\d{2}-\d{2}\.csv$/);
     const lines = parseCsv(input.text).slice(1);
     // The same rows as "Export findings of this page" gives for the same requests.
-    expect(lines).toEqual(everything.flatMap((i) => requestRows(i, true)).map((r) => r.map((c) => (/^[=+\-@\t\r]/.test(c) ? `'${c}` : c))));
+    const inKeyOrder = [...everything].sort((a, b) => (a.key < b.key ? -1 : 1));
+    expect(lines).toEqual(inKeyOrder.flatMap((i) => requestRows(i, true)).map((r) => r.map((c) => (/^[=+\-@\t\r]/.test(c) ? `'${c}` : c))));
   });
 
   it('sends the filter with the full findings export', async () => {
     const download = saver();
-    const heldItems = vi.fn(async () => ({ items: itemsOf('E', 1), total: 1 }));
+    const heldItems = vi.fn(async () => ({ items: itemsOf('E', 1), total: 1, next: null }));
     await openHeld({ held: heldOver([heldRow({ key: 'E1', reason: 'error', label: null, error: 'X' })]), heldItems }, { download });
     choose('held-filter', 'error');
     await waitFor(() => expect(keysShown()).toEqual(['E1']));
     pick('held-export-all');
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
-    expect(heldItems).toHaveBeenCalledWith({ copyId: 'cp1', reason: 'error', offset: 0, limit: 200 });
+    expect(heldItems).toHaveBeenCalledWith({ copyId: 'cp1', reason: 'error', offset: 0, limit: 200, after: null });
   });
 
   it('Cancel stops the full findings export and saves nothing', async () => {
@@ -573,9 +594,10 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => { release = r; });
     const everything = itemsOf('R', 450);
-    const heldItems = vi.fn(async (input: { offset: number; limit: number }) => {
-      if (input.offset > 0) await gate;
-      return { items: everything.slice(input.offset, input.offset + input.limit), total: 450 };
+    const base = byKeyOver(everything);
+    const heldItems = vi.fn(async (input: Parameters<typeof base>[0]) => {
+      if (input.after) await gate;
+      return base(input);
     });
     await openHeld({ held: heldOver(rows(450)), heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(25));
@@ -635,13 +657,13 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => { release = r; });
     let firstRun = true;
-    const base = heldOver(rows(150));
-    const held = vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => {
+    const base = byKeyOver(rows(150));
+    const heldItems = vi.fn(async (input: Parameters<typeof base>[0]) => {
       // The first export's second batch waits; the second export reads straight through.
-      if (input.limit === 100 && input.offset === 100 && firstRun) { firstRun = false; await gate; }
+      if (input.after && firstRun) { firstRun = false; await gate; }
       return base(input);
     });
-    await openHeld({ held }, { download });
+    await openHeld({ held: heldOver(rows(150)), heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(25));
     pick('held-export-list');
     expect((await screen.findByTestId('held-export-progress')).textContent).toBe('Reading 100 of 150');
@@ -712,14 +734,15 @@ describe('the Held back tab: laboratories (P6)', () => {
     const run = withLabs(['T/D.S', 'MBY']);
     const all = [heldRow({ key: 'A1', laboratory: 'T/D.S' }), heldRow({ key: 'B1', laboratory: 'MBY' })];
     const held = heldByLab(all);
+    const heldItems = byKeyOver(all);
     const download = saver();
-    await openHeld({ list: async () => [run], status: async () => run, held }, { download });
+    await openHeld({ list: async () => [run], status: async () => run, held, heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(2));
     choose('held-lab', 'T/D.S');
     await waitFor(() => expect(keysShown()).toEqual(['A1']));
     pick('held-export-list');
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
-    expect(held.mock.calls.filter(([i]) => i.limit === 100).map(([i]) => i.laboratory)).toEqual(['T/D.S']);
+    expect(heldItems.mock.calls.map(([i]) => i.laboratory)).toEqual(['T/D.S']);
     const input = download.mock.calls[0]![0];
     expect(input.filename).toMatch(/^held-requests-TDS-\d{4}-\d{2}-\d{2}\.csv$/);
     expect(parseCsv(input.text).slice(1).map((l) => l[0])).toEqual(['A1']);
@@ -728,14 +751,14 @@ describe('the Held back tab: laboratories (P6)', () => {
   it('sends the laboratory with the full findings export, and names it in the file name', async () => {
     const run = withLabs(['TDS']);
     const download = saver();
-    const heldItems = vi.fn(async () => ({ items: [item({ ...heldRow({ key: 'A1', laboratory: 'TDS' }) })], total: 1 }));
+    const heldItems = vi.fn(async () => ({ items: [item({ ...heldRow({ key: 'A1', laboratory: 'TDS' }) })], total: 1, next: null }));
     await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows), heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(3));
     choose('held-lab', 'TDS');
     await waitFor(() => expect(keysShown()).toEqual(['A1']));
     pick('held-export-all');
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
-    expect(heldItems).toHaveBeenCalledWith({ copyId: 'cp1', laboratory: 'TDS', offset: 0, limit: 200 });
+    expect(heldItems).toHaveBeenCalledWith({ copyId: 'cp1', laboratory: 'TDS', offset: 0, limit: 200, after: null });
     expect(download.mock.calls[0]![0].filename).toMatch(/^held-findings-all-TDS-\d{4}-\d{2}-\d{2}\.csv$/);
   });
 
@@ -807,7 +830,7 @@ describe('the Held back tab: laboratories (P6)', () => {
   it('puts a Laboratory column after the request column in the list export, empty when there is none', async () => {
     const run = withLabs(['TDS']);
     const download = saver();
-    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows) }, { download });
+    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows), heldItems: byKeyOver(labRows) }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(3));
     pick('held-export-list');
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
@@ -846,5 +869,125 @@ describe('the Feedback tab for an OpenLDR v1 source (P8)', () => {
     const detail = await screen.findByTestId('held-detail');
     expect(within(detail).getByTestId('held-detail-why').textContent).toBe('Held by rules');
     expect(detail.textContent).toContain('Dates are out of order.');
+  });
+});
+
+// The final fix wave. Layer proven here: the tab against a fake SDK in jsdom. Not proven: CE's
+// read by key, which another hand is building; `itemsByKey` stands in for it.
+describe('the Feedback tab: the final fix wave', () => {
+  const saver = () => vi.fn(async (_input: { filename: string; mime: string; text: string }) => {});
+  const pick = (id: string) => { pressMenu(byId('page-actions')); fireEvent.click(byId(id)); };
+  const itemsOf = (n: number) => rows(n).map((r) => item({ ...r, findings: [], check: null }));
+
+  // I2: only sources that exist are offered.
+  it('offers only sources that exist, and never reads or names one that was removed', async () => {
+    const gone = checkRun({ id: 'ck9', copyId: 'cp9', status: 'completed' });
+    const held = heldOver(rows(2));
+    await openHeld({ list: async () => [gone, runs[0]!], status: async () => runs[0]!, held });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    expect(valueOf(byId('held-copy'))).toBe('cp1');
+    expect(readOptions(byId('held-copy')).map(([v]) => v)).toEqual(['cp1']);
+    expect(held.mock.calls.every(([i]) => i.copyId === 'cp1')).toBe(true);
+    expect(byId('held-panel').textContent).not.toContain('cp9');
+  });
+
+  it('goes back to the first source that exists when the chosen one is removed, then to its empty state', async () => {
+    let current = [...copies, copyRun({ id: 'cp5', connectorId: 'ms2' })];
+    const run5 = checkRun({ id: 'ck5', copyId: 'cp5', status: 'completed' });
+    const held = heldOver(rows(1));
+    setupFake({ copies: [], copy: { list: async () => current }, check: { list: async () => [runs[0]!, run5], status: async (id) => (id === 'ck5' ? run5 : runs[0]!), held } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await waitFor(() => expect(keysShown()).toHaveLength(1));
+    choose('held-copy', 'cp5');
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith({ copyId: 'cp5', offset: 0, limit: 25 }));
+    current = copies;
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await waitFor(() => expect(valueOf(byId('held-copy'))).toBe('cp1'));
+    current = [copies[1]!];
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await waitFor(() => expect(byId('held-none')).toBeTruthy());
+    expect(byId('held-panel').textContent).not.toMatch(/cp1|cp5/);
+  });
+
+  it('after the same connector is added again, shows no old check, as Processing does', async () => {
+    // CE removes a source's check with it (design 11.4), so the new source has no run.
+    setupFake({ copies, check: { list: async () => [] } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await waitFor(() => expect(byId('held-none')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await waitFor(() => expect(screen.getByTestId('check-not-started')).toBeTruthy());
+  });
+
+  // M2: an empty list of codes draws no column.
+  it('draws no Laboratory column when the run sends only requests with no code', async () => {
+    const run = { ...checkRun({ status: 'completed' }), laboratories: [{ code: null, counts: { read: 1, saved: 0, held: 1, failed: 0, labels: {} } }] };
+    await openHeld({ list: async () => [run], status: async () => run, held: heldOver(rows(2)) });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    expect(within(byId('held-table')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Request', 'Why', 'When']);
+  });
+
+  // Design 11.2: an export reads by key.
+  it('exports the list by key, from no key until next is null', async () => {
+    const download = saver();
+    const heldItems = byKeyOver(itemsOf(250));
+    await openHeld({ held: heldOver(rows(250)), heldItems }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    pick('held-export-list');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(heldItems.mock.calls.map(([i]) => i.after)).toEqual([null, 'REQ0100', 'REQ0200']);
+    expect(heldItems.mock.calls.map(([i]) => i.limit)).toEqual([100, 100, 100]);
+    expect(parseCsv(download.mock.calls[0]![0].text)).toHaveLength(251);
+  });
+
+  it('saves no file when the rows read differ from the total, and says the export failed', async () => {
+    const download = saver();
+    const heldItems = byKeyOver(itemsOf(3), 4);
+    await openHeld({ held: heldOver(rows(3)), heldItems }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    pick('held-export-all');
+    expect((await screen.findByTestId('held-export-error')).textContent).toBe('The export did not work. Nothing was saved.');
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('offers no list export on a CE that cannot read held requests by batch', async () => {
+    await openHeld({ held: heldOver(rows(3)) }, { download: saver() });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    pressMenu(byId('page-actions'));
+    expect(openMenuItems()).toEqual(['held-refresh', 'held-export-page']);
+  });
+
+  // M5: no export while the check of that source is live.
+  for (const id of ['held-export-list', 'held-export-page', 'held-export-all']) {
+    it(`refuses ${id} while the check of the source is live, and says to wait or stop it`, async () => {
+      const download = saver();
+      const live = checkRun({ status: 'running' });
+      const heldItems = byKeyOver(itemsOf(3));
+      const heldItem = vi.fn(async () => item());
+      await openHeld({ list: async () => [live], status: async () => live, held: heldOver(rows(3)), heldItems, heldItem }, { download });
+      await waitFor(() => expect(keysShown()).toHaveLength(3));
+      pick(id);
+      expect((await screen.findByTestId('held-export-live')).textContent).toBe('An export cannot run while the check of this source runs. Wait for it to finish, or stop it on the Processing tab.');
+      expect(heldItems).not.toHaveBeenCalled();
+      expect(heldItem).not.toHaveBeenCalled();
+      expect(download).not.toHaveBeenCalled();
+    });
+  }
+
+  // I4: on a phone the sheet scrolls, not the tables in it.
+  it('caps the height of the sheet tables only from the sm breakpoint up', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => item() });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-results');
+    for (const id of ['held-findings', 'held-check-fields', 'held-results']) {
+      const classes = byId(id).parentElement!.className.split(/\s+/);
+      expect(classes, id).toContain('sm:max-h-[24rem]');
+      expect(classes, id).not.toContain('max-h-[24rem]');
+    }
   });
 });

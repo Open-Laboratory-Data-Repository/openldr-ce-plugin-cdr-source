@@ -1,42 +1,55 @@
-import { readAll, summaryRows, withLaboratory } from './exports';
+import { readByKey, summaryRows, withLaboratory } from './exports';
 import { checkRun } from './testing/fake';
 
-// Layer proven here: how an export reads a long list. Not proven: CE's paging.
+// Layer proven here: how an export reads a long list. Not proven: CE's paging by key.
 
-describe('reading a list for an export', () => {
-  const source = (total: number) => vi.fn(async (offset: number, limit: number) => ({
-    items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => ({ n: offset + i, bulky: 'x'.repeat(100) })),
-    total,
-  }));
+describe('reading held requests by key for an export (design 11.2)', () => {
+  /** A fake held list read by key: rows whose key is greater than `after`, in key order, with
+   *  the last key of the page as `next`, or null on the last page. */
+  const byKey = (keys: string[], total = keys.length) => vi.fn(async (after: string | null) => {
+    const rest = keys.filter((k) => after === null || k > after).sort();
+    const items = rest.slice(0, 2).map((k) => ({ key: k, bulky: 'x'.repeat(100) }));
+    return { items, total, next: rest.length > 2 ? items[items.length - 1]!.key : null };
+  });
 
-  it('reads batches until the total, and keeps only what each batch was turned into', async () => {
-    const read = source(450);
+  it('reads from no key until next is null, and keeps only what each batch was turned into', async () => {
+    const read = byKey(['K1', 'K2', 'K3', 'K4', 'K5']);
     const progress = vi.fn();
-    const map = vi.fn((items: Array<{ n: number; bulky: string }>) => items.map((x) => [String(x.n)]));
-    const out = await readAll(read, 200, progress, () => false, map);
-    expect(read.mock.calls).toEqual([[0, 200], [200, 200], [400, 200]]);
-    expect(map).toHaveBeenCalledTimes(3);
-    expect(progress.mock.calls).toEqual([[200, 450], [400, 450], [450, 450]]);
-    // The batches hold the mapped rows, not the items read.
-    expect(out!.flat()).toEqual(Array.from({ length: 450 }, (_, i) => [String(i)]));
+    const out = await readByKey(read, progress, () => false, (items: Array<{ key: string }>) => items.map((x) => [x.key]));
+    expect(read.mock.calls.map(([after]) => after)).toEqual([null, 'K2', 'K4']);
+    expect(progress.mock.calls).toEqual([[2, 5], [4, 5], [5, 5]]);
+    expect(out!.flat()).toEqual([['K1'], ['K2'], ['K3'], ['K4'], ['K5']]);
     expect(JSON.stringify(out)).not.toContain('xxxx');
   });
 
-  it('turns each batch as it arrives, before the next read', async () => {
-    const order: string[] = [];
-    const read = vi.fn(async (offset: number) => { order.push(`read ${offset}`); return { items: [offset], total: 2 }; });
-    await readAll(read, 1, () => {}, () => false, (items: number[]) => { order.push(`map ${items[0]}`); return items; });
-    expect(order).toEqual(['read 0', 'map 0', 'read 1', 'map 1']);
+  it('fails when the rows read differ from the total, so no file is saved', async () => {
+    await expect(readByKey(byKey(['K1', 'K2', 'K3'], 4), () => {}, () => false, (x) => x)).rejects.toThrow('EXPORT_COUNT');
+    await expect(readByKey(byKey(['K1', 'K2', 'K3'], 2), () => {}, () => false, (x) => x)).rejects.toThrow('EXPORT_COUNT');
   });
 
-  it('stops at an empty batch and when cancelled', async () => {
-    const empty = vi.fn(async () => ({ items: [] as number[], total: 10 }));
-    expect(await readAll(empty, 5, () => {}, () => false, (x: number[]) => x)).toEqual([]);
-    expect(empty).toHaveBeenCalledTimes(1);
+  it('fails on a CE that does not page by key, and on a key that does not move on', async () => {
+    const old = vi.fn(async () => ({ items: [1], total: 1 }));
+    await expect(readByKey(old, () => {}, () => false, (x: number[]) => x)).rejects.toThrow('NO_KEY_PAGING');
+    const stuck = vi.fn(async () => ({ items: [{ key: 'A' }], total: 9, next: 'A' }));
+    await expect(readByKey(stuck, () => {}, () => false, (x) => x)).rejects.toThrow();
+    expect(stuck.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it('stops and returns null when cancelled', async () => {
     let stop = false;
-    const read = vi.fn(async (offset: number) => { stop = true; return { items: [offset], total: 10 }; });
-    expect(await readAll(read, 1, () => {}, () => stop, (x: number[]) => x)).toBeNull();
+    const read = vi.fn(async (after: string | null) => { stop = true; return { items: [{ key: 'A' }], total: 2, next: after === null ? 'A' : null }; });
+    expect(await readByKey(read, () => {}, () => stop, (x) => x)).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the summary names the kind of source (M3)', () => {
+  it('writes Kind by its name and the value by the name the page gives it', () => {
+    const run = checkRun({ status: 'completed', referenceCopyId: null, options: { kind: 'openldr-v1', tz: '+03:00' } });
+    const rows = summaryRows(run, (id) => id);
+    expect(rows).toContainEqual(['Option: Kind', 'OpenLDR v1']);
+    expect(rows.flat()).not.toContain('openldr-v1');
+    expect(rows).toContainEqual(['Option: Time zone', '+03:00']);
   });
 });
 

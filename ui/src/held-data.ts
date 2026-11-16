@@ -1,5 +1,5 @@
 import type { HeldRow } from './api';
-import { t } from './i18n';
+import { formatWallClock, t } from './i18n';
 import { detailKeyName, labelName, stepName } from './names';
 
 // Reading the plugin's own output for a held request: its findings and its check. The Held back
@@ -39,12 +39,15 @@ export const text = (v: unknown): string => (v === null || v === undefined ? '' 
 /** A value of one side: `(none)` when it is absent or empty, so its line always shows. */
 export const sideValue = (v: unknown): string => (v === '' ? t('value.none') : inline(v));
 
+/** A date of a pair, shown as the page shows other dates. */
+const dateValue = (v: unknown): string => (typeof v === 'string' ? formatWallClock(v) : inline(v));
+
 /** One object in a list of details: a pair of dates as a sentence, else its parts. */
 function objectLine(o: Obj): string {
   if (typeof o.earlier === 'string' && typeof o.later === 'string') {
     const test = o.test_code === undefined || o.test_code === null ? '' : ` (${inline(o.test_code)})`;
     return t('finding.pair', {
-      earlier: stepName(o.earlier), earlierValue: inline(o.earlier_value), later: stepName(o.later), laterValue: inline(o.later_value), test,
+      earlier: stepName(o.earlier), earlierValue: dateValue(o.earlier_value), later: stepName(o.later), laterValue: dateValue(o.later_value), test,
     });
   }
   return inline(o);

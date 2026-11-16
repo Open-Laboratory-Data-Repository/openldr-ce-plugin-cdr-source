@@ -39,7 +39,7 @@ export const canStopCopy = (s: CopyStatus): boolean => s === 'queued' || s === '
 // CE's main does not type them yet, so their shapes are pinned here.
 export type CheckStatus = 'queued' | 'running' | 'waiting' | 'stopping' | 'stopped' | 'completed' | 'failed';
 export interface CheckCounts { read: number; saved: number; held: number; failed: number; resources: number; labels: Record<string, number> }
-/** Reported by the check service, one entry per laboratory code (ui/LABORATORY-BROWSER.md). A
+/** Reported by the check service, one entry per laboratory code (design section 9.1). A
  *  null code keeps requests with no laboratory code separate. CE sends no name today. */
 export interface CheckLaboratory { code: string | null; name?: string | null; counts: Pick<CheckCounts, 'read' | 'saved' | 'held' | 'failed' | 'labels'> }
 export interface CheckRun {
@@ -60,17 +60,25 @@ export interface HeldRow {
 export interface HeldQuery { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string; offset: number; limit: number }
 /** `findings` and `check` are the plugin's own output, kept as it gave them. The page reads them with care. */
 export interface HeldItem extends HeldRow { findings: unknown; check: unknown }
+/** The batch read by key (design 11.2). With `after` present, rows come in key order with keys
+ *  greater than it, and the answer has `next`: the last key of the page, or null on the last
+ *  page. `offset` is sent as 0 beside it, since CE's schema has required it. */
+export type HeldItemsQuery = HeldQuery & { after?: string | null };
+export interface HeldItemsPage { items: HeldItem[]; total: number; next?: string | null }
+/** A start. `fromStart` asks CE to begin at the first request on a stopped or failed run, which
+ *  CE otherwise carries on from its last page (design 11.1). */
+export interface CheckStartInput { copyId: string; referenceCopyId: string | null; options: Record<string, string>; fromStart?: boolean }
 
 interface CheckOps {
-  start(input: { copyId: string; referenceCopyId: string | null; options: Record<string, string>; pageSize?: number }): Promise<CheckRun>;
+  start(input: CheckStartInput & { pageSize?: number }): Promise<CheckRun>;
   list(): Promise<CheckRun[]>;
   status(runId: string): Promise<CheckRun | null>;
   stop(runId: string): Promise<CheckRun>;
   held(input: HeldQuery): Promise<{ rows: HeldRow[]; total: number }>;
   heldItem(input: { copyId: string; key: string }): Promise<HeldItem | null>;
-  /** The same rows as `held`, in the same order, each with its findings and check. `limit` is 1
-   *  to 200. Present on a CE that has it; absent on an older one. */
-  heldItems?(input: HeldQuery): Promise<{ items: HeldItem[]; total: number }>;
+  /** The same rows as `held`, each with its findings and check. `limit` is 1 to 200. With
+   *  `after`, read by key. Present on a CE that has it; absent on an older one. */
+  heldItems?(input: HeldItemsQuery): Promise<HeldItemsPage>;
 }
 
 /** The check operations. A CE without them gives a plain error, which the tab shows. */
@@ -82,7 +90,7 @@ const checks = (): CheckOps => {
 };
 
 export const checkApi = {
-  start: (input: { copyId: string; referenceCopyId: string | null; options: Record<string, string> }) => checks().start(input),
+  start: (input: CheckStartInput) => checks().start(input),
   list: () => checks().list(),
   status: (runId: string) => checks().status(runId),
   stop: (runId: string) => checks().stop(runId),
@@ -92,7 +100,7 @@ export const checkApi = {
   hasHeldItems: (): boolean => {
     try { return typeof checks().heldItems === 'function'; } catch { return false; }
   },
-  heldItems: (input: HeldQuery) => {
+  heldItems: (input: HeldItemsQuery) => {
     const ops = checks();
     if (!ops.heldItems) throw new Error('NO_HELD_ITEMS');
     return ops.heldItems(input);
@@ -103,7 +111,10 @@ export const checkApi = {
 export const isCheckLive = (s: string): boolean => s === 'queued' || s === 'running' || s === 'waiting' || s === 'stopping';
 /** The server accepts Stop in these, as it does for a copy. */
 export const canStopCheck = (s: string): boolean => s === 'queued' || s === 'running' || s === 'waiting';
-/** A start on a run in one of these begins again at the first key. */
+/** A start on a run in one of these carries on from its last page, unless asked to begin at the
+ *  first request (design 11.1). */
+export const canContinueCheck = (s: string): boolean => s === 'stopped' || s === 'failed';
+/** A start on a run in one of these begins at the first request. */
 export const canRestartCheck = (s: string): boolean => s === 'stopped' || s === 'completed' || s === 'failed';
 /** A copy made with role reference holds the reference rows. Any other copy is a source copy. */
 export const isReferenceCopy = (c: CopyRun): boolean => c.options.role === 'reference';

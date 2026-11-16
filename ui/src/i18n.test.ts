@@ -200,7 +200,7 @@ describe('page strings', () => {
       fr: ['Source', 'Référence', 'Source', 'Référence',
         'Une source contient des enregistrements qui sont importés, depuis un système de laboratoire ou depuis OpenLDR v1. La référence contient les enregistrements d’OpenLDR v1, auxquels chaque source de système de laboratoire est comparée. Un site a autant de sources qu’il faut et une référence au plus. Chaque connecteur en contient une.'],
       pt: ['Origem', 'Referência', 'Origem', 'Referência',
-        'Uma origem contém registos que são importados, de um sistema de laboratório ou do OpenLDR v1. A referência contém os registos do OpenLDR v1, com os quais cada origem de sistema de laboratório é comparada. Um local tem as origens que precisar e no máximo uma referência. Cada conector contém uma.'],
+        'Uma origem contém registos que são importados, de um sistema de laboratório ou do OpenLDR v1. A referência contém os registos do OpenLDR v1, com os quais cada origem de sistema de laboratório é comparada. Um local pode ter várias origens e no máximo uma referência. Cada conector contém uma.'],
     } as const;
     for (const locale of ['en', 'fr', 'pt'] as const) {
       const b = bundles[locale];
@@ -310,5 +310,42 @@ describe('OpenLDR v1 as a source (P8)', () => {
       expect(bundles[locale]).not.toHaveProperty(['options.kind.comingNext']);
       for (const k of KEYS) expect(bundles[locale][k], `${locale} ${k}`).not.toMatch(/\bcop(y|ies)\b|\bcopi|\bc[oó]pi/i);
     }
+  });
+});
+
+// The final fix wave: new strings, and wording that was false for some sites (M4, M15, I2).
+describe('the final fix wave', () => {
+  const KEYS = ['check.continue', 'check.restartFromFirst', 'check.carriedOn', 'check.beganAtFirst', 'export.liveRefused'];
+
+  it('has each new key in all three languages, each in its own words', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) expect(KEYS.filter((k) => !bundles[locale][k]), locale).toEqual([]);
+    for (const locale of ['fr', 'pt'] as const) expect(KEYS.filter((k) => bundles[locale][k] === bundles.en[k]), locale).toEqual([]);
+  });
+
+  it('names the two ways to start a stopped check as the design does', () => {
+    expect(bundles.en['check.continue']).toBe('Continue check');
+    expect(bundles.en['check.restartFromFirst']).toBe('Start again from the first request');
+    expect(bundles.en['check.restart']).toBe('Start again');
+  });
+
+  it('gives a request that was not compared one name: Not compared (M4)', () => {
+    expect(bundles.en['label.unchecked']).toBe('Not compared');
+    expect(bundles.en['verdict.unchecked']).toBe('Not compared');
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(bundles[locale]['label.unchecked'], locale).toBe(bundles[locale]['verdict.unchecked']);
+    }
+    expect(bundles.en['held.checkNone']).not.toMatch(/kept/);
+    expect(bundles.en['held.checkUnchecked']).toMatch(/no reference/);
+    expect(bundles.en['held.help']).toMatch(/where it was compared/);
+  });
+
+  it('says the held list goes with a removed source, in every language (I2)', () => {
+    expect(bundles.en['copy.deleteBody']).toMatch(/held requests and its check/);
+    expect(bundles.fr['copy.deleteBody']).toMatch(/demandes retenues/);
+    expect(bundles.pt['copy.deleteBody']).toMatch(/pedidos retidos/);
+  });
+
+  it('says how many sources a site has in plain Portuguese (M15)', () => {
+    expect(bundles.pt['copy.intro']).not.toMatch(/que precisar/);
   });
 });

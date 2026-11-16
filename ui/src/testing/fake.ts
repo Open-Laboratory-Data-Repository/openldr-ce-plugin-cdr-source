@@ -39,13 +39,13 @@ export function heldRow(over: Partial<HeldRow> = {}): HeldRow {
 }
 
 export interface FakeCheck {
-  start: (input: { copyId: string; referenceCopyId: string | null; options: Record<string, string>; pageSize?: number }) => Promise<CheckRun>;
+  start: (input: { copyId: string; referenceCopyId: string | null; options: Record<string, string>; pageSize?: number; fromStart?: boolean }) => Promise<CheckRun>;
   list: () => Promise<CheckRun[]>;
   status: (runId: string) => Promise<CheckRun | null>;
   stop: (runId: string) => Promise<CheckRun>;
   held: (input: HeldQuery) => Promise<{ rows: HeldRow[]; total: number }>;
   heldItem: (input: { copyId: string; key: string }) => Promise<HeldItem | null>;
-  heldItems?: (input: HeldQuery) => Promise<{ items: HeldItem[]; total: number }>;
+  heldItems?: (input: HeldQuery & { after?: string | null }) => Promise<{ items: HeldItem[]; total: number; next?: string | null }>;
 }
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];

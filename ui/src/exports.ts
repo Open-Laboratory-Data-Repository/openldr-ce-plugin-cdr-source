@@ -3,6 +3,7 @@ import { fileName, toCsv } from './csv';
 import { checkOf, findingsOf, sideValue, whyOf } from './held-data';
 import { t } from './i18n';
 import { checkStatusName, cmpName, fieldName, labelName, orderedLabels, severityName } from './names';
+import { KIND_NAMES, type CopyKind } from './options';
 
 // What each export holds. These build rows of plain text; csv.ts turns them into a file. An
 // export holds real patient values: they go into the rows and nowhere else.
@@ -11,8 +12,11 @@ const COUNT_KEYS = ['read', 'saved', 'held', 'failed'] as const;
 /** The names the check form gives its options, by the option's key as the plugin reads it. */
 const OPTION_NAMES: Record<string, string> = {
   site: 'check.opt.site', labCode: 'check.opt.labCode', labName: 'check.opt.labName', tz: 'check.opt.tz',
-  requestIdPrefix: 'check.opt.requestIdPrefix', poc_format: 'check.opt.pocFormat',
+  requestIdPrefix: 'check.opt.requestIdPrefix', poc_format: 'check.opt.pocFormat', kind: 'options.kind',
 };
+/** An option's value as the page names it: the kind by its name, anything else as it is. */
+const optionValue = (key: string, value: string): string =>
+  (key === 'kind' && value in KIND_NAMES ? t(KIND_NAMES[value as CopyKind]) : value);
 
 export const summaryHeader = () => [t('export.col.item'), t('export.col.value')];
 
@@ -28,7 +32,7 @@ export function summaryRows(run: CheckRun, nameOfCopy: (copyId: string) => strin
   rows.push([t('export.sourceCopy'), nameOfCopy(run.copyId)]);
   rows.push([t('export.referenceCopy'), run.referenceCopyId ? nameOfCopy(run.referenceCopyId) : t('check.noReference')]);
   for (const [key, value] of Object.entries(run.options ?? {})) {
-    rows.push([t('export.option', { name: OPTION_NAMES[key] ? t(OPTION_NAMES[key]!) : key }), String(value)]);
+    rows.push([t('export.option', { name: OPTION_NAMES[key] ? t(OPTION_NAMES[key]!) : key }), optionValue(key, String(value))]);
   }
   for (const lab of run.laboratories ?? []) {
     const c = lab.counts;
@@ -78,32 +82,37 @@ export function requestRows(item: HeldItem, differencesOnly: boolean): string[][
 }
 
 /**
- * Reads a list a batch at a time until its total is reached, and turns each batch into what the
- * export keeps (`map`, such as its CSV rows) as it arrives, so the items read are not all held
- * at once. `onProgress` gets the count read so far. Returns the mapped batches, or null when
- * `cancelled` says stop. A batch that comes back empty before the total ends the read, so a
- * total that does not match never loops.
+ * Reads held requests by key (design 11.2): from no key, then after the `next` each answer gives,
+ * until `next` is null. Each batch becomes what the export keeps (`map`, such as its CSV rows) as
+ * it arrives, so the items read are not all held at once. `onProgress` gets the count read so
+ * far. Returns the mapped batches, or null when `cancelled` says stop. Throws, so no file is
+ * saved, when CE does not page by key, when a key does not move on, and when the rows read differ
+ * from the total.
  */
-export async function readAll<T, R>(
-  read: (offset: number, limit: number) => Promise<{ items: T[]; total: number }>,
-  limit: number,
+export async function readByKey<T, R>(
+  read: (after: string | null) => Promise<{ items: T[]; total: number; next?: string | null }>,
   onProgress: (n: number, total: number) => void,
   cancelled: () => boolean,
   map: (items: T[]) => R[],
 ): Promise<R[][] | null> {
   const kept: R[][] = [];
-  let offset = 0;
-  let total = Infinity;
-  while (offset < total) {
+  let after: string | null = null;
+  let n = 0;
+  let total = 0;
+  for (;;) {
     if (cancelled()) return null;
-    const next = await read(offset, limit);
+    const page = await read(after);
     if (cancelled()) return null;
-    total = next.total;
-    if (next.items.length === 0) break;
-    offset += next.items.length;
-    kept.push(map(next.items));
-    onProgress(Math.min(offset, total), total);
+    if (page.next === undefined) throw new Error('NO_KEY_PAGING');
+    total = page.total;
+    n += page.items.length;
+    if (page.items.length > 0) kept.push(map(page.items));
+    onProgress(Math.min(n, total), total);
+    if (page.next === null) break;
+    if (page.items.length === 0 || page.next === after) throw new Error('KEY_PAGING_STUCK');
+    after = page.next;
   }
+  if (n !== total) throw new Error('EXPORT_COUNT');
   return kept;
 }
 

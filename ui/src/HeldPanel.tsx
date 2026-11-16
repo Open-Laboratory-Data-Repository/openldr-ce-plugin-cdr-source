@@ -21,9 +21,12 @@ import { checkOf, findingsOf, FILTERS, sideValue, whyOf, type Filter } from './h
 import { inert } from './CopyPanel';
 import { DotsMenu, MenuItem, Note, STACK_CELL, STACK_TABLE, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
-import { findingsHeader, listHeader, listRow, readAll, requestRows, saveCsv, withLaboratory } from './exports';
+import { findingsHeader, listHeader, listRow, readByKey, requestRows, saveCsv, withLaboratory } from './exports';
 
 const PAGE = 25;
+
+/** The runs whose source is still on the list. A removed source's run is never offered (I2). */
+const withSource = (runs: CheckRun[], copies: CopyRun[]): CheckRun[] => runs.filter((r) => copies.some((c) => c.id === r.copyId));
 /** The held list is read this many at a time for an export. */
 const LIST_BATCH = 100;
 /** The batch read of held requests with their findings takes at most this many. */
@@ -63,6 +66,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [exporting, setExporting] = useState<{ kind: ExportKind; n: number; total: number } | null>(null);
   const exportRun = useRef(0);
   const [exportFailed, setExportFailed] = useState(false);
+  // An export asked for while the check of this source runs: refused, with a sentence.
+  const [exportRefused, setExportRefused] = useState(false);
   // The full findings export of more than BIG_EXPORT requests waits for a yes.
   const [askBig, setAskBig] = useState<number | null>(null);
   const [detailMenu, setDetailMenu] = useState(false);
@@ -76,33 +81,41 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // The laboratory in force: the one picked, while this source's last check still holds its code.
   // When the run's list no longer holds it (it was emptied, or the code is gone) the filter is All,
   // so the next request carries no laboratory and the control is not left behind.
-  const shownLabs = runs.find((r) => r.copyId === copyId)?.laboratories;
+  const shownLabs = withSource(runs, copies).find((r) => r.copyId === copyId)?.laboratories;
   const lab = labPick === ALL_LABS || (shownLabs?.some((l) => l.code === labPick) ?? false) ? labPick : ALL_LABS;
   useEffect(() => { if (lab !== labPick) { setLab(ALL_LABS); setOffset(0); } }, [lab, labPick]);
   const copyRef = useRef(copyId);
   copyRef.current = copyId;
 
-  /** Reads the connectors, the copies and the runs. Keeps the copy shown while it has a run. */
+  /** Reads the connectors, the copies and the runs. Keeps the copy shown while it has a run and
+   *  still exists. A run whose source is gone is not offered: the tab goes to the first source
+   *  that has a run, or to its empty state. A list whose read failed keeps what it showed. */
   async function load(isCancelled: () => boolean) {
     const [allowed, copyList, runList] = await Promise.allSettled([
       api.allowed(), copyApi.list(), Promise.resolve().then(() => checkApi.list()),
     ]);
     if (isCancelled()) return;
     if (allowed.status === 'fulfilled') setConnectors(allowed.value);
-    if (copyList.status === 'fulfilled') setCopies(copyList.value);
+    const cs = copyList.status === 'fulfilled' ? copyList.value : copiesRef.current;
+    if (copyList.status === 'fulfilled') setCopies(cs);
     const failed = [allowed, copyList, runList].find((r): r is PromiseRejectedResult => r.status === 'rejected');
     setLoadError(failed ? errorText(failed.reason) : null);
-    if (runList.status === 'fulfilled') {
-      const list = runList.value;
-      setRuns(list);
-      if (!list.some((r) => r.copyId === copyRef.current)) {
-        setCopyId(list[0]?.copyId ?? '');
-        setLab(ALL_LABS);
-        setOffset(0);
-        setPage(null);
-      }
+    const list = runList.status === 'fulfilled' ? runList.value : runsRef.current;
+    if (runList.status === 'fulfilled') setRuns(list);
+    const offered = withSource(list, cs);
+    if (!offered.some((r) => r.copyId === copyRef.current)) {
+      setCopyId(offered[0]?.copyId ?? '');
+      setLab(ALL_LABS);
+      setOffset(0);
+      setPage(null);
+      setListError(null);
+      setExportRefused(false);
     }
   }
+  const copiesRef = useRef(copies);
+  copiesRef.current = copies;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
 
   useEffect(() => {
     let cancelled = false;
@@ -144,12 +157,17 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
           setPage(next);
         }
       })
-      .catch((e) => { if (!cancelled) setListError(errorText(e)); });
+      .catch((e) => {
+        if (cancelled) return;
+        setListError(errorText(e));
+        // The source may have been removed meanwhile: read the lists, so the tab moves on.
+        void load(() => cancelled);
+      });
     return () => { cancelled = true; };
   }, [copyId, filter, lab, offset, pageSize, visible, reads]);
 
   // While the check of this copy is live, read its run and the page again, so new rows show.
-  const run = runs.find((r) => r.copyId === copyId) ?? null;
+  const run = withSource(runs, copies).find((r) => r.copyId === copyId) ?? null;
   const live = run !== null && isCheckLive(run.status);
   const runId = run?.id ?? null;
   useEffect(() => {
@@ -193,10 +211,15 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // laboratory: then neither the filter nor the column is drawn. A null code cannot be sent as a
   // filter, so it is not offered.
   const labCodes = run?.laboratories ? [...new Set(run.laboratories.flatMap((l) => (l.code === null ? [] : [l.code])))] : null;
+  // An empty list of codes draws neither the filter nor the column (M2).
+  const showLabs = labCodes !== null && labCodes.length > 0;
 
   /** Runs one export: reads with progress, then hands the file to the host. A failure shows a
    *  fixed line, since the error of a save could carry part of the file. */
   async function runExport(kind: ExportKind, build: (progress: (n: number, of: number) => void, cancelled: () => boolean) => Promise<{ name: string; header: string[]; rows: string[][] } | null>) {
+    // Rows join and leave the list while a check runs, so no export reads it then (M5).
+    setExportRefused(live);
+    if (live) return;
     exportRun.current += 1;
     const mine = exportRun.current;
     const stale = () => exportRun.current !== mine;
@@ -212,11 +235,11 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     }
   }
 
+  /** Reads the held requests of a source by key (design 11.2), `limit` at a time. */
+  const byKey = (id: string, limit: number) => (after: string | null) => checkApi.heldItems({ copyId: id, ...query, offset: 0, limit, after });
+
   const exportList = (id: string) => runExport('list', async (progress, cancelled) => {
-    const batches = await readAll(async (offset, limit) => {
-      const next = await checkApi.held({ copyId: id, ...query, offset, limit });
-      return { items: next.rows, total: next.total };
-    }, LIST_BATCH, progress, cancelled, (list) => list.map(listRow));
+    const batches = await readByKey(byKey(id, LIST_BATCH), progress, cancelled, (list) => list.map(listRow));
     return batches ? { name: withLaboratory('held-requests', labChosen), header: listHeader(), rows: batches.flat() } : null;
   });
 
@@ -234,8 +257,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
 
   const exportAll = (id: string) => runExport('all', async (progress, cancelled) => {
     // Each batch becomes its rows as it arrives; only the rows are kept, never the items read.
-    const batches = await readAll((offset, limit) => checkApi.heldItems({ copyId: id, ...query, offset, limit }), ITEMS_BATCH, progress, cancelled,
-      (items) => items.flatMap((item) => requestRows(item, true)));
+    const batches = await readByKey(byKey(id, ITEMS_BATCH), progress, cancelled, (items) => items.flatMap((item) => requestRows(item, true)));
     return batches ? { name: withLaboratory('held-findings-all', labChosen), header: findingsHeader(), rows: batches.flat() } : null;
   });
 
@@ -249,7 +271,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   }
 
   // The page menu's items on this tab.
-  const checkedNow = runs.length > 0 && copyId !== '';
+  const checkedNow = run !== null && copyId !== '';
   const items: PageAction[] = [];
   if (loaded) {
     items.push({ id: 'held-refresh', label: t('held.refresh'), onSelect: () => { void load(() => false); setReads((n) => n + 1); } });
@@ -257,10 +279,12 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       items.push({ id: 'held-export-cancel', label: t('export.cancel'), separatorBefore: true, onSelect: () => { exportRun.current += 1; setExporting(null); } });
     } else if (files && checkedNow) {
       const exports: PageAction[] = [];
-      if (total > 0) exports.push({ id: 'held-export-list', label: t('export.list'), onSelect: () => { void exportList(copyId); } });
+      // The list and full exports read by key, which needs CE's batch read (design 11.2).
+      const byBatch = checkApi.hasHeldItems();
+      if (total > 0 && byBatch) exports.push({ id: 'held-export-list', label: t('export.list'), onSelect: () => { void exportList(copyId); } });
       if (rows.length > 0) exports.push({ id: 'held-export-page', label: t('export.page'), onSelect: () => { void exportPage(rows); } });
-      if (total > 0 && checkApi.hasHeldItems()) {
-        exports.push({ id: 'held-export-all', label: t('export.all'), onSelect: () => { if (total > BIG_EXPORT) setAskBig(total); else void exportAll(copyId); } });
+      if (total > 0 && byBatch) {
+        exports.push({ id: 'held-export-all', label: t('export.all'), onSelect: () => { if (live) setExportRefused(true); else if (total > BIG_EXPORT) setAskBig(total); else void exportAll(copyId); } });
       }
       if (exports[0]) exports[0].separatorBefore = true;
       items.push(...exports);
@@ -272,10 +296,11 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
 
   const nameOfCopy = (id: string) => {
     const c = copies.find((x) => x.id === id);
-    return c ? connectors.find((x) => x.id === c.connectorId)?.name ?? c.connectorId : id;
+    return c ? connectors.find((x) => x.id === c.connectorId)?.name ?? c.connectorId : '';
   };
-  // One run per source copy, so the copies that have held rows are the copies of the runs.
-  const checked = [...new Set(runs.map((r) => r.copyId))];
+  // One run per source, so the sources that have held rows are the sources of the runs. Only
+  // sources that exist are offered.
+  const checked = [...new Set(withSource(runs, copies).map((r) => r.copyId))];
   const close = () => setOpen(null);
   // The row's own button, found again by key in case the list was drawn again.
   const backToRow = (key: string) => {
@@ -295,7 +320,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             {/* A compact toolbar above the table, as the studio's Users page: the two filters at a
                 fixed width, and the count of held requests at the right. */}
             <div className="flex flex-wrap items-center gap-2" data-testid="held-toolbar">
-              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setLab(ALL_LABS); setOffset(0); setPage(null); }}>
+              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setLab(ALL_LABS); setOffset(0); setPage(null); setListError(null); setExportRefused(false); }}>
                 <SelectTrigger id="held-copy" aria-label={t('held.copy')} data-testid="held-copy" data-value={copyId} className="h-8 w-56 max-w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -311,14 +336,14 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   {FILTERS.map((f) => <SelectItem key={f.value} value={f.value} data-value={f.value}>{t(f.name)}</SelectItem>)}
                 </SelectContent>
               </Select>
-              {labCodes && labCodes.length > 0 ? (
+              {showLabs ? (
                 <Select value={lab} onValueChange={(v) => { setLab(v); setOffset(0); }}>
                   <SelectTrigger id="held-lab" aria-label={t('check.lab.label')} data-testid="held-lab" data-value={lab} className="h-8 w-48 max-w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value={ALL_LABS} data-value={ALL_LABS}>{t('check.lab.all')}</SelectItem>
-                    {labCodes.map((code) => <SelectItem key={code} value={code} data-value={code}>{code}</SelectItem>)}
+                    {labCodes!.map((code) => <SelectItem key={code} value={code} data-value={code}>{code}</SelectItem>)}
                   </SelectContent>
                 </Select>
               ) : null}
@@ -333,6 +358,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
               </Note>
             ) : <span ref={progressLine as unknown as RefObject<HTMLSpanElement>} tabIndex={-1} className="outline-none" />}
             {exportFailed ? <Note tone="error" testId="held-export-error">{t('export.failed')}</Note> : null}
+            {exportRefused && live ? <Note tone="muted" testId="held-export-live">{t('export.liveRefused')}</Note> : null}
 
             {listError ? <Note tone="error" testId="held-list-error">{t('check.loadError', { error: listError })}</Note> : null}
             {/* The table is drawn only with rows: on a phone an empty table's header scrolls sideways. */}
@@ -350,7 +376,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   <TableHeader className={TABLE_HEAD}>
                     <TableRow>
                       <TableHead scope="col">{t('held.col.request')}</TableHead>
-                      {labCodes ? <TableHead scope="col">{t('check.lab.label')}</TableHead> : null}
+                      {showLabs ? <TableHead scope="col">{t('check.lab.label')}</TableHead> : null}
                       <TableHead scope="col">{t('held.col.why')}</TableHead>
                       <TableHead scope="col">{t('held.col.when')}</TableHead>
                     </TableRow>
@@ -364,7 +390,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                             {r.key}
                           </Button>
                         </TableCell>
-                        {labCodes ? <TableCell className="whitespace-nowrap font-mono text-xs" data-testid={`held-lab-${r.key}`}>{r.laboratory ?? ''}</TableCell> : null}
+                        {showLabs ? <TableCell className="whitespace-nowrap font-mono text-xs" data-testid={`held-lab-${r.key}`}>{r.laboratory ?? ''}</TableCell> : null}
                         <TableCell>{whyOf(r)}</TableCell>
                         <TableCell className="whitespace-nowrap">{formatTime(r.heldAt)}</TableCell>
                       </TableRow>
@@ -481,7 +507,7 @@ function Detail({ item }: { item: HeldItem }) {
       {findings.length === 0 ? <Note tone="muted" testId="held-findings-none">{t('held.findingsNone')}</Note> : (
         // Each table is a stack of blocks on a phone: each cell names its column (parts.tsx).
         <div className="flex flex-col border-y border-border">
-          <Table data-testid="held-findings" data-stack="" wrapperClassName="max-h-[24rem]" className={STACK_TABLE}>
+          <Table data-testid="held-findings" data-stack="" wrapperClassName="sm:max-h-[24rem]" className={STACK_TABLE}>
             <TableHeader className={TABLE_HEAD}>
               <TableRow>
                 <TableHead scope="col">{H.severity}</TableHead>
@@ -519,7 +545,7 @@ function Detail({ item }: { item: HeldItem }) {
               <OnlyDiff id="held-check-diff" on={fieldsDiff} onChange={setFieldsDiff} />
               {fields.length === 0 ? <Note tone="muted" testId="held-check-same">{t('held.noDifferences')}</Note> : (
                 <div className="flex flex-col border-y border-border">
-                  <Table data-testid="held-check-fields" data-stack="" wrapperClassName="max-h-[24rem]" className={STACK_TABLE}>
+                  <Table data-testid="held-check-fields" data-stack="" wrapperClassName="sm:max-h-[24rem]" className={STACK_TABLE}>
                     <TableHeader className={TABLE_HEAD}>
                       <TableRow>
                         <TableHead scope="col">{H.field}</TableHead>
@@ -563,7 +589,7 @@ function Detail({ item }: { item: HeldItem }) {
                   <OnlyDiff id="held-results-diff" on={resultsDiff} onChange={setResultsDiff} />
                   {results.length === 0 ? <Note tone="muted" testId="held-results-same">{t('held.noDifferences')}</Note> : (
                     <div className="flex flex-col border-y border-border">
-                      <Table data-testid="held-results" data-stack="" wrapperClassName="max-h-[24rem]" className={STACK_TABLE}>
+                      <Table data-testid="held-results" data-stack="" wrapperClassName="sm:max-h-[24rem]" className={STACK_TABLE}>
                         <TableHeader className={TABLE_HEAD}>
                           <TableRow>
                             <TableHead scope="col">{H.result}</TableHead>
