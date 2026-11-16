@@ -5893,15 +5893,56 @@ def panel_among_source_panels(f):
     return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
 
 
+# The keys of the request stage each request row of the check reads (`SourceFields` in
+# `src/check_request.rs`). A row whose keys hold the same values on both sides reads the same source.
+ROW_SOURCES = {
+    'facility_code': ('.Facility.Code',), 'facility_name': ('.Facility.FacilityName',), 'ward': ('.WardClinic', '.WardClinicResolved'),
+    'specimen_code': ('.Specimen',), 'taken_at': ('.TakenDateTime', '.CollectedDateTime'),
+    'collected_at': ('.CollectedDateTime', '.TakenDateTime'), 'received_at': ('.ReceivedInLabDateTime', '.RegisteredDateTime'),
+    'priority': ('.Priority',), 'sex': ('.Sex',), 'icd10': ('.ICD10',), 'therapy': ('.Therapy', '.TherapyText'),
+    'clinical_info': ('.Notes', '.NotesText', '.ClinicalDiagnosis', '.ClinicalDiagnosisText'),
+}
+# The rows that take frame 11's texts where it holds clinical text (`frame-11-clinical-info`).
+FRAME_ROWS = {'icd10', 'clinical_info'}
+
+
+def panel_other_rows_wrong(f, rows, at):
+    """True when a request row of the plugin's check other than the panel row (`at`) is not the
+    tool's: the rows are not the tool's fields in the tool's order, a row's v1 column is not the
+    tool's (each such row has one v1 candidate, from the same twin), or, in the check alone, any
+    value of the row differs. In the whole plugin a row may differ from the tool's only where its
+    source moved: the plugin's own request stage holds another value than the tool's at a key the row
+    reads (ROW_SOURCES), or, for `icd10` and `clinical_info`, frame 11 holds clinical text
+    (`Facts.clinical_frames`). Such a row is the fix's that moved it."""
+    tool_request = f.tool_stages['check'].get('request') or {}
+    tool_rows = tool_request.get('fields') if isinstance(tool_request.get('fields'), list) else []
+    if len(rows) != len(tool_rows) or any(not isinstance(r, dict) or not isinstance(t, dict) or r.get('field') != t.get('field')
+                                            for r, t in zip(rows, tool_rows)):
+        return True
+    side = lambda stages: flatten(stages.get('request'), '', {}) if isinstance((stages or {}).get('request'), dict) else {}
+    tool_req, own_req = side(f.tool_stages), side(f.own_stages)
+    for k, (r, t) in enumerate(zip(rows, tool_rows)):
+        if k == at or same_json(r, t):
+            continue
+        if not pairs_holds(t.get('openldr_v1', MISSING), r.get('openldr_v1', MISSING)) or f.rs_stage == 'check_alone':
+            return True
+        name = r.get('field')
+        moved = any(not pairs_holds(tool_req.get(p, MISSING), own_req.get(p, MISSING)) for p in ROW_SOURCES.get(name, ()))
+        if not moved and not (name in FRAME_ROWS and f.facts.clinical_frames is not None):
+            return True
+    return False
+
+
 def panel_wrong(f):
     """True when a request in the gate does not hold the panel worked out again: the tool's row is
     not the one the rows give (PANEL_UNKNOWN); the plugin's check has no twin, or its panel row,
-    at the tool's place, is not the row worked out; its request summary is not counted from its own
-    rows (so a row another rule moves in the whole plugin, such as `clinical_info`, counts as the
-    plugin holds it); or its `passed` is not what its own request rows and result summary give. In
-    the check alone also a field the rebuild changes that does not hold its rebuilt value. `f` is a
-    probe of the request; a rule runs only for a field that differs, so a request that did not move
-    would pass without this."""
+    at the tool's place, is not the row worked out; another of its request rows is not the tool's
+    (`panel_other_rows_wrong`); its request summary is not counted from its own rows (so a row
+    another fix moves in the whole plugin, such as `clinical_info`, counts as the plugin holds it);
+    or its `passed` is not what its own request rows and result summary give. In the check alone
+    also a field the rebuild changes that does not hold its rebuilt value. `f` is a probe of the
+    request; a rule runs only for a field that differs, so a request that did not move would pass
+    without this. The probe holds the whole request level, so it does not lean on the field rule."""
     worked = panel_worked_out(f)
     if worked is None:
         return False
@@ -5913,7 +5954,7 @@ def panel_wrong(f):
     request = check.get('request') if isinstance(check.get('request'), dict) else {}
     rows = request.get('fields') if isinstance(request.get('fields'), list) else []
     at = [k for k, r in enumerate(rows) if isinstance(r, dict) and r.get('field') == 'panel_code']
-    if at != [worked[0]] or not same_json(rows[at[0]], worked[1]):
+    if at != [worked[0]] or not same_json(rows[at[0]], worked[1]) or panel_other_rows_wrong(f, rows, worked[0]):
         return True
     counted = panel_summary(rows)
     if counted is None or not same_json(request.get('summary'), counted):

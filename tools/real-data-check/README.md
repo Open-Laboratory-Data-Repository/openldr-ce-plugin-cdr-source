@@ -666,9 +666,13 @@ count:
 - `panel among the source's panels not held: N requests`, in each check block the allowed file
   names `panel-among-source-panels` for, on each request in that fault's gate: the tool's panel
   row is not the first order against v1's first code; or the plugin's check has no twin, its panel
-  row (at the tool's place) is not the row worked out, its request summary is not counted from its
-  own request rows, or its `passed` is not what its own request rows and result summary give. In
-  `check_alone` also a field the rebuild changes does not hold. A request whose panel should move
+  row (at the tool's place) is not the row worked out, another of its request rows is not the
+  tool's, its request summary is not counted from its own request rows, or its `passed` is not what
+  its own request rows and result summary give. Another row's v1 column must always be the tool's.
+  In `check_alone` the whole row must be the tool's. In `check` a row may differ only where its
+  source moved: the plugin's own request stage holds another value than the tool's at a key the row
+  reads, or, for `icd10` and `clinical_info`, frame 11 holds clinical text. In `check_alone` also a
+  field the rebuild changes does not hold. A request whose panel should move
   and that equals the tool fails here. In `check` the summary is counted from the plugin's own
   rows, so a request field another fix moves in the whole plugin, such as `clinical_info` from
   frame 11, counts as the plugin holds it.

@@ -5956,17 +5956,18 @@ const NONE = { orders: ['FXPAA', 'FXPBB'], codes: ['FXPXX'], tool: panelRow('mis
  * `c` a case above, `tool`, `rs` and `alone` the three checks (the case's tool row, and its plugin
  * row in both of the plugin's, when left out), `reg` the registration record (the case's orders
  * when left out, none when null), `kept` the kept rows of both sides, `v1` v1's result rows and
- * `rows` the result rows of all three checks.
+ * `rows` the result rows of all three checks. `reqs`, when given, is [tool, plugin]: the request
+ * stage of each side.
  */
 function panelRun(requests, allowed = ownAllowed) {
   const d = temp();
-  const base = (kept) => ({ request: { a: 1 }, observations: { kept }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } });
+  const base = (kept, request = { a: 1 }) => ({ request, observations: { kept }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } });
   const ts = [], rs = [], alone = [], raw = [];
   for (const q of requests) {
     const kept = q.kept ?? [];
     const own = panelCheck(q.c.codes, q.c.plugin ?? q.c.tool, { v1: q.v1, rows: q.rows });
-    ts.push({ key: q.key, stages: { ...base(kept), check: q.tool ?? panelCheck(q.c.codes, q.c.tool, { v1: q.v1, rows: q.rows }) }, check_input: { fields: {}, kept } });
-    rs.push({ key: q.key, stages: { ...base(kept), check: q.rs ?? own } });
+    ts.push({ key: q.key, stages: { ...base(kept, q.reqs?.[0]), check: q.tool ?? panelCheck(q.c.codes, q.c.tool, { v1: q.v1, rows: q.rows }) }, check_input: { fields: {}, kept } });
+    rs.push({ key: q.key, stages: { ...base(kept, q.reqs?.[1]), check: q.rs ?? own } });
     alone.push({ key: q.key, stages: { check_alone: q.alone ?? own } });
     const reg = q.reg === null ? {} : { registration: [{ REGDAT4_STATUS: (q.reg ?? panelsReg(q.c.orders)).toString('base64') }] };
     raw.push({ key: q.key, rows: { births: [], ...reg } });
@@ -6116,21 +6117,25 @@ test('panel-among-source-panels: beside pairs-latest-runs on one request, each r
 });
 
 test('panel-among-source-panels: in the whole plugin the request summary counts every row the plugin moved', () => {
-  // The whole plugin also moved `clinical_info` to a match, as frame 11 does there: the summary is
-  // shared, and the panel rule counts it from the plugin's own rows.
+  // The whole plugin also moved `clinical_info` to a match, as frame 11 does there, its request
+  // stage holding the diagnosis text that fix gives: the summary is shared, and the panel rule
+  // counts it from the plugin's own rows.
   const info = (status) => ({ field: 'clinical_info', status, disa: status === 'match' ? 'Cough' : null, openldr_v1: 'Cough', ...(status === 'match' ? { reason: 'substring match' } : {}) });
   const tool = panelCheck(LATER.codes, LATER.tool, { info: info('only_v1') });
   const plugin = panelCheck(LATER.codes, LATER.plugin, { info: info('match') });
   const alone = panelCheck(LATER.codes, LATER.plugin, { info: info('only_v1') });
-  const r = panelRun([{ key: 'ZZFIX00001', c: LATER, tool, rs: plugin, alone }]);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const reqs = [{ ClinicalDiagnosisText: null }, { ClinicalDiagnosisText: 'Cough' }];
+  const r = panelRun([{ key: 'ZZFIX00001', c: LATER, tool, rs: plugin, alone, reqs }]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  // The request block differs at the diagnosis text, which no entry allows here; this rule holds.
+  assert.match(stageOnly(r.stdout, 'request'), /differs 1 of 1  \.ClinicalDiagnosisText /);
   assert.match(stageOnly(r.stdout, 'check'), panelNotHeld(0));
   assert.match(stageOnly(r.stdout, 'check_alone'), panelAllowed(1));
   // A summary that does not count the plugin's own rows fails it.
   const bad = structuredClone(plugin);
   bad.request.summary.match -= 1;
   bad.request.summary.only_v1 += 1;
-  const f = panelRun([{ key: 'ZZFIX00001', c: LATER, tool, rs: bad, alone }]);
+  const f = panelRun([{ key: 'ZZFIX00001', c: LATER, tool, rs: bad, alone, reqs }]);
   assert.equal(f.status, 1, f.stdout);
   assert.match(stageOnly(f.stdout, 'check'), panelNotHeld(1));
 });
@@ -6160,4 +6165,69 @@ test('panel-among-source-panels: it may name a check stage, and explain names th
   assert.equal(ex.last.summary.lines.check['panel-among-source-panels'], 1);
   assert.equal(ex.plain.stdout, ex.r.stdout);
   assert.doesNotMatch(ex.text, /FXPAA|FXPBB|fxpbb|ZZFIX/);
+});
+
+/** A copy of `check` with a wrong value at `path` on a request row other than the panel row. */
+function otherRowWrongAt(check, path) {
+  const c = structuredClone(check);
+  const [facility, , ward] = c.request.fields;
+  if (path === '.request.fields[].disa') ward.disa = 'Other made up ward';
+  else if (path === '.request.fields[].openldr_v1') facility.openldr_v1 = 'FX009';
+  else if (path === '.request.fields[].note') ward.note = 'matched via DISA fallback candidate';
+  else if (path === '.request.fields[].reason') facility.reason = 'substring match';
+  else if (path === '.request.fields[].status') {
+    // A status that differs, with the summary and the verdict its own rows give.
+    ward.status = 'mismatch';
+    c.request.summary.match -= 1;
+    c.request.summary.mismatch += 1;
+    c.passed = false;
+  } else throw new Error(`no wrong value for ${path}`);
+  return c;
+}
+
+test('panel-among-source-panels: a wrong value on another request row of a gated request fails the run, in both check blocks', () => {
+  const paths = ['.request.fields[].disa', '.request.fields[].openldr_v1', '.request.fields[].note', '.request.fields[].reason', '.request.fields[].status'];
+  for (const stage of ['check_alone', 'check']) {
+    const good = panelCheck(LATER.codes, LATER.plugin);
+    const requests = paths.map((p, i) => {
+      const bad = otherRowWrongAt(good, p);
+      assert.notDeepEqual(bad, good, p);
+      return { key: `ZZFIX${String(i + 1).padStart(5, '0')}`, c: LATER, ...(stage === 'check' ? { rs: bad } : { alone: bad }) };
+    });
+    const r = panelRun(requests);
+    assert.equal(r.status, 1, stage + r.stdout);
+    assert.match(stageOnly(r.stdout, stage), panelNotHeld(paths.length), stage);
+    if (stage === 'check_alone') assert.match(stageOnly(r.stdout, stage), panelAllowed(0));
+    assert.match(r.stdout, /result: FAIL/);
+  }
+});
+
+test('panel-among-source-panels: in the whole plugin another row may move only where the plugin\'s own request moved its source', () => {
+  // The ward row reads `WardClinic`. Where the plugin's request stage holds another ward than the
+  // tool's, a fix of the decoder moved it, and the row is that fix's; its v1 column is still the
+  // tool's. Where the request stage holds the same ward, the row must be the tool's.
+  const moved = otherRowWrongAt(panelCheck(LATER.codes, LATER.plugin), '.request.fields[].disa');
+  const d = temp();
+  const base = (ward) => ({ request: { WardClinic: ward }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } });
+  const write = (rsWard, rs) => {
+    const line = (stages, extra = {}) => JSON.stringify({ key: 'ZZFIX00001', stages, ...extra }) + '\n';
+    writeFileSync(join(d, 'ts.ndjson'), line({ ...base('Made up ward'), check: panelCheck(LATER.codes, LATER.tool) }, { check_input: { fields: {}, kept: [] } }));
+    writeFileSync(join(d, 'rs.ndjson'), line({ ...base(rsWard), check: rs }));
+    writeFileSync(join(d, 'rs-check.ndjson'), line({ check_alone: panelCheck(LATER.codes, LATER.plugin) }));
+    writeFileSync(join(d, 'raw.ndjson'), JSON.stringify({ key: 'ZZFIX00001', rows: { births: [], registration: [{ REGDAT4_STATUS: panelsReg(LATER.orders).toString('base64') }] } }) + '\n');
+    writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+    writeDict(d, []);
+    return compareWith(d, ownAllowed);
+  };
+  // The request stage differs at the ward (the request block fails for it, this rule does not).
+  const ok = write('Other made up ward', moved);
+  assert.match(stageOnly(ok.stdout, 'check'), panelNotHeld(0));
+  // The same ward on both sides: the moved row is wrong.
+  const bad = write('Made up ward', moved);
+  assert.equal(bad.status, 1, bad.stdout);
+  assert.match(stageOnly(bad.stdout, 'check'), panelNotHeld(1));
+  // A moved source never moves v1's column.
+  const v1 = otherRowWrongAt(moved, '.request.fields[].openldr_v1');
+  const v = write('Other made up ward', v1);
+  assert.match(stageOnly(v.stdout, 'check'), panelNotHeld(1));
 });
