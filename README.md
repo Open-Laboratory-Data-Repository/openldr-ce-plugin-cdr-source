@@ -180,7 +180,7 @@ A row's `status` is `match`, `mismatch`, `only_source` or `only_v1`. At the requ
 that is not a match fails the check. At the result level a mismatch or a row only in v1 fails it.
 A row only in the source does not.
 
-Four rules differ from the old check:
+Five rules differ from the old check:
 
 - The rows of one test and parameter are paired in up to three attempts, in order. The first
   that makes every row holding a v1 row a match wins:
@@ -209,6 +209,12 @@ Four rules differ from the old check:
   the first that matches a v1 code is the field's source. Where none of them matches either, the
   field shows the first panel, as before. So the field can go from a mismatch to a match, never
   the reverse.
+- Where a text result's `result` or `text_value`, or `clinical_info`, still matches no v1 text,
+  the check tries once more with v1's yen sign (U+00A5) read as a backslash and each run of two
+  or more spaces read as one, on both sides. In a text result this comes after the format marks
+  are set aside, on that text. `clinical_info` tries its candidates again in their order and keeps
+  the first that matches. Only a match is taken, and the reason then says so. The source's yen
+  sign stays a yen sign, the pairing does not read it, and the printed values are as stored.
 
 A failed check holds the request, so it has no `resources`. The audit still runs, and `findings`
 still holds every finding.

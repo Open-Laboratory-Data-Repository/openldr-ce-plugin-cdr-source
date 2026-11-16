@@ -153,6 +153,45 @@ pub fn without_format_marks(text: &str) -> String {
     format_marks(text).0
 }
 
+/// Not the tool's (catalogue A25). The two texts of a loose comparison with v1's yen sign
+/// (U+00A5) read as a backslash (U+005C), and on both sides each run of two or more spaces (U+0020)
+/// read as one space. Only v1's yen sign is read so; the source's stays as it is. For the check's
+/// second try only: nothing that stores or prints a value calls it.
+pub fn yen_and_spaces_aside(source: &str, v1: &str) -> (String, String) {
+    (spaces_as_one(source), spaces_as_one(&v1.replace('\u{a5}', "\\")))
+}
+
+/// The text with each run of two or more U+0020 written as one. No other space is touched.
+fn spaces_as_one(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != ' ' || !out.ends_with(' ') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Not the tool's (catalogue A25). The second try of a loose text comparison that did not match as
+/// stored: `string_ci_loose` on the texts `yen_and_spaces_aside` gives (a number or null is left
+/// as it is). The match, with a reason that says so, or none, and then the first answer stands.
+pub fn loose_yen_and_spaces(source: &Cell, v1: &Cell) -> Option<Outcome> {
+    let (source, v1) = match (source, v1) {
+        (Cell::Text(s), Cell::Text(v)) => {
+            let (s, v) = yen_and_spaces_aside(s, v);
+            (Cell::Text(s), Cell::Text(v))
+        }
+        (Cell::Text(s), other) => (Cell::Text(yen_and_spaces_aside(s, "").0), other.clone()),
+        (other, Cell::Text(v)) => (other.clone(), Cell::Text(yen_and_spaces_aside("", v).1)),
+        (s, v) => (s.clone(), v.clone()),
+    };
+    let r = string_ci_loose(&source, &v1);
+    (r.status == Status::Match).then(|| {
+        let how = r.reason.as_deref().unwrap_or("equal");
+        Outcome::with(Status::Match, &format!("{how} once a yen sign or a run of spaces is set aside"))
+    })
+}
+
 /// `stringCiLoose` at `comparators.ts:123-130`: equal, or one inside the other.
 pub fn string_ci_loose(source: &Cell, v1: &Cell) -> Outcome {
     if let Some(a) = asymmetric(source, v1) {
@@ -324,6 +363,55 @@ mod tests {
             assert_eq!(without_format_marks(t), t, "{t:?}");
         }
         assert_eq!(without_format_marks("^^BS"), "^S");
+    }
+
+    // ---- yen sign and runs of spaces (`yen-and-spaces`, A25) ----
+    //
+    // `\` is U+005C and `¥` U+00A5. Each expected pair is worked out by hand: in v1's text each
+    // U+00A5 becomes U+005C; on both sides each run of two or more U+0020 becomes one.
+
+    #[test]
+    fn yen_and_spaces_aside_reads_only_v1_yen_and_runs_of_spaces() {
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // The eight inputs of the brief's table.
+        assert_eq!(yen_and_spaces_aside("1\\2", "1\u{a5}2"), s("1\\2", "1\\2"));
+        assert_eq!(yen_and_spaces_aside("Word\\", "Word\u{a5} "), s("Word\\", "Word\\ "));
+        assert_eq!(yen_and_spaces_aside("1\u{a5}2", "1\\2"), s("1\u{a5}2", "1\\2"));
+        assert_eq!(yen_and_spaces_aside("a   b  c", "a b c"), s("a b c", "a b c"));
+        assert_eq!(yen_and_spaces_aside("a b", "a   b"), s("a b", "a b"));
+        assert_eq!(yen_and_spaces_aside("a b", "a b"), s("a b", "a b"));
+        assert_eq!(yen_and_spaces_aside("a?b", "a\u{ba}b"), s("a?b", "a\u{ba}b"));
+        assert_eq!(yen_and_spaces_aside("^B1\\2", "1\u{a5}2"), s("^B1\\2", "1\\2"));
+        // A text with neither comes back unchanged.
+        for t in ["", " ", "Plain words", " lead and trail ", "\t\ttabs\t", "a\u{a0}\u{a0}b", "1\\2"] {
+            assert_eq!(yen_and_spaces_aside(t, t), s(t, t), "{t:?}");
+        }
+        // A lone yen sign is a text with a yen: only v1's moves.
+        assert_eq!(yen_and_spaces_aside("\u{a5}", "\u{a5}"), s("\u{a5}", "\\"));
+        // Every yen of v1, and every run, wherever it stands; a tab or a no-break space is no space.
+        assert_eq!(yen_and_spaces_aside("  x    y  ", "\u{a5}\u{a5} z  "), s(" x y ", "\\\\ z "));
+        assert_eq!(yen_and_spaces_aside("a \t b", "a\u{a0} b"), s("a \t b", "a\u{a0} b"));
+    }
+
+    #[test]
+    fn loose_yen_and_spaces_matches_only_through_the_yen_sign_or_the_spaces() {
+        let equal = Some("equal once a yen sign or a run of spaces is set aside");
+        let inside = Some("substring match once a yen sign or a run of spaces is set aside");
+        let got = |a: &str, b: &str| loose_yen_and_spaces(&text(a), &text(b)).map(|o| (o.status, o.reason));
+        assert_eq!(got("1\\2", "1\u{a5}2"), Some((Status::Match, equal.map(str::to_string))));
+        // v1's trailing space is trimmed as the fold trims it.
+        assert_eq!(got("Word\\", "Word\u{a5} "), Some((Status::Match, equal.map(str::to_string))));
+        assert_eq!(got("a   b  c", "a b c"), Some((Status::Match, equal.map(str::to_string))));
+        assert_eq!(got("a b", "a   b"), Some((Status::Match, equal.map(str::to_string))));
+        // One inside the other once the runs are one space.
+        assert_eq!(got("Big  cells", "Seen: big cells, many"), Some((Status::Match, inside.map(str::to_string))));
+        // No other character is read as another, and the source's yen is not a backslash.
+        assert_eq!(got("1\u{a5}2", "1\\2"), None);
+        assert_eq!(got("a?b", "a\u{ba}b"), None);
+        assert_eq!(got("a'b", "a`b"), None);
+        // An empty side stays empty: no match comes of it.
+        assert_eq!(loose_yen_and_spaces(&Cell::Null, &text("x")), None);
+        assert_eq!(loose_yen_and_spaces(&text("   "), &text("\u{a5}")), None);
     }
 
     type Cmp = fn(&Cell, &Cell) -> Outcome;

@@ -1369,5 +1369,47 @@
       ".request.summary.match",
       ".request.summary.mismatch"
     ]
+  },
+  {
+    "fault": "yen-and-spaces",
+    "stage": "check_alone",
+    "paths": [
+      ".passed",
+      ".request.fields[].disa",
+      ".request.fields[].note",
+      ".request.fields[].reason",
+      ".request.fields[].status",
+      ".request.summary.match",
+      ".request.summary.mismatch",
+      ".results.observations[].fields[].reason",
+      ".results.observations[].fields[].status",
+      ".results.observations[].status",
+      ".results.summary.fields_match",
+      ".results.summary.fields_mismatch",
+      ".results.summary.observations_match",
+      ".results.summary.observations_mismatch",
+      ".results.summary.observations_only_disa"
+    ]
+  },
+  {
+    "fault": "yen-and-spaces",
+    "stage": "check",
+    "paths": [
+      ".passed",
+      ".request.fields[].disa",
+      ".request.fields[].note",
+      ".request.fields[].reason",
+      ".request.fields[].status",
+      ".request.summary.match",
+      ".request.summary.mismatch",
+      ".results.observations[].fields[].reason",
+      ".results.observations[].fields[].status",
+      ".results.observations[].status",
+      ".results.summary.fields_match",
+      ".results.summary.fields_mismatch",
+      ".results.summary.observations_match",
+      ".results.summary.observations_mismatch",
+      ".results.summary.observations_only_disa"
+    ]
   }
 ]

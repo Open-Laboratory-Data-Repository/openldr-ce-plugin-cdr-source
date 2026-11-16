@@ -20,11 +20,15 @@
 //! (`result_matches_marks_aside`), and takes that only when every row of v1 then matches. The
 //! first pairing reads the stored text, as the tool's does. So for the same kept rows the pairing
 //! can turn a failing bucket into a passing one, never the reverse.
+//! Fault `yen-and-spaces`, catalogue A25: in a text line a `result` or `text_value` field that
+//! matches neither as stored nor with the marks set aside is tried once more on the marks-aside
+//! text, with v1's yen sign read as a backslash and each run of two or more spaces as one
+//! (`check_field`). It is taken only on a match. The pairing's match test does not read it.
 //!
 //! A reason text is kept word for word in the tool form, source name and all, because the
 //! fixtures compare it. The output form runs every reason through `output_reason`.
 
-use crate::check_cmp::{is_empty, output_reason, string_ci_loose, without_format_marks, Cell, Outcome, Status};
+use crate::check_cmp::{is_empty, loose_yen_and_spaces, output_reason, string_ci_loose, without_format_marks, Cell, Outcome, Status};
 use crate::check_request::OutputField;
 use crate::observations::{is_text_line, js_string, parse_number, stringify_num, Obs, ObsValue};
 use crate::request::js_number;
@@ -235,6 +239,24 @@ fn marks_aside_match(source: &[Cell], v1: &[Cell]) -> Option<Outcome> {
     None
 }
 
+/// Not the tool's (catalogue A25). The third try of a text line's `result` or `text_value` field
+/// that matched neither on the stored text nor with the marks set aside: every non-empty source
+/// candidate with its format marks set aside against every non-empty v1 candidate, with v1's yen
+/// sign read as a backslash and runs of spaces as one (`loose_yen_and_spaces`), the first match
+/// winning. None when no pair matches, and then the answer before it stands.
+fn yen_and_spaces_match(source: &[Cell], v1: &[Cell]) -> Option<Outcome> {
+    let v1: Vec<&Cell> = v1.iter().filter(|c| !is_empty(c)).collect();
+    for d in source.iter().filter(|c| !is_empty(c)) {
+        let d = normalize_text(&marks_set_aside(d));
+        for v in &v1 {
+            if let Some(r) = loose_yen_and_spaces(&d, &normalize_text(v)) {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
 // ---- the five fields ----
 
 /// `isSiValuePlausible` (`result-mapping.ts:726-731`): finite, and from 1e-6 to 1e12.
@@ -392,6 +414,18 @@ fn compare_field(def: &FieldDef, d: &Obs, sc: &[Cell], vc: &[Cell]) -> Outcome {
     marks_aside_match(sc, vc).unwrap_or(r)
 }
 
+/// One field of a pair as the check prints it: `compare_field`, and where that is not a match in
+/// a text line's `result` or `text_value`, the third try (`yen_and_spaces_match`). So the yen sign
+/// and the spaces can only turn a mismatch into a match. The pairing's match test does not read
+/// them (`result_matches_marks_aside` calls `compare_field`, ruling Q4).
+fn check_field(def: &FieldDef, d: &Obs, sc: &[Cell], vc: &[Cell]) -> Outcome {
+    let r = compare_field(def, d, sc, vc);
+    if r.status == Status::Match || !def.marks_aside || !is_text_line(d) {
+        return r;
+    }
+    yen_and_spaces_match(sc, vc).unwrap_or(r)
+}
+
 /// The candidates of one side, or `[null]` when the observation is missing.
 fn candidates<T>(of: Option<&T>, get: fn(&T) -> Vec<Cell>) -> Vec<Cell> {
     of.map_or_else(|| vec![Cell::Null], get)
@@ -497,9 +531,10 @@ fn result_matches(d: &Obs, v: &V1Obs) -> bool {
 }
 
 /// Not the tool's (catalogue A23). The second match test of the pairing: does the `result` field
-/// match as the check compares it (`compare_field`), on the stored text first and, in a text line,
-/// with the source's format marks set aside after that. Where no source row of a bucket is a text
-/// line with a mark, it answers as `result_matches` does.
+/// match by `compare_field`, on the stored text first and, in a text line, with the source's
+/// format marks set aside after that. It never reads v1's yen sign or the runs of spaces (A25,
+/// ruling Q4). Where no source row of a bucket is a text line with a mark, it answers as
+/// `result_matches` does.
 fn result_matches_marks_aside(d: &Obs, v: &V1Obs) -> bool {
     let def = &RESULT_FIELDS[0];
     compare_field(def, d, &(def.source)(d), &(def.v1)(v)).status == Status::Match
@@ -702,7 +737,7 @@ fn bucket_rows(panel: &str, param: &str, pairs: Vec<Pair<'_>>, earlier_runs: usi
                 (Some(d), Some(v)) => {
                     let (sc, vc) = ((def.source)(d), (def.v1)(v));
                     // The candidates are compared, and the first printed, as stored.
-                    let r = compare_field(def, d, &sc, &vc);
+                    let r = check_field(def, d, &sc, &vc);
                     ResultFieldRow { field: def.field, status: r.status, source: first(sc), v1: first(vc), reason: r.reason }
                 }
                 (None, v) => {
@@ -1875,6 +1910,129 @@ mod tests {
             summary(&d),
             json!({"observations_total":5,"observations_match":5,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"fields_total":15,"fields_match":15,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0})
         );
+        assert!(d.passed());
+    }
+
+    // ---- v1's yen sign read as a backslash, and runs of spaces as one (`yen-and-spaces`) ----
+    //
+    // One text line of P1/FXT01 against one v1 row, as `one_line` above. `\` is U+005C and `¥`
+    // U+00A5. Expected rows worked out by hand: `loose_multi_candidate` on the stored text, then the
+    // marks set aside (`marks_aside_match`), then, on that, v1's yen sign read as a backslash and
+    // each run of two or more spaces read as one (`yen_and_spaces_aside`), by `string_ci_loose`. The
+    // printed values are as stored. The numeric and coded fields are empty on both sides and left
+    // out.
+
+    const YEN: &str = "equal once a yen sign or a run of spaces is set aside";
+
+    /// One line against one v1 row, every field of it with `status` and `reason`, as `rows` prints it.
+    fn one_row(s: &str, v: &str, status: &str, reason: Option<&str>) -> Value {
+        json!([["P1","FXT01",0,status,null,[["result",status,s,v,reason],["observation_desc","match","FXT01","FXT01",null],["text_value",status,s,v,reason]]]])
+    }
+
+    #[test]
+    fn a_yen_sign_in_v1_is_a_backslash() {
+        let d = one_line("1\\2", "1\u{a5}2");
+        assert_eq!(rows(&d), one_row("1\\2", "1\u{a5}2", "match", Some(YEN)));
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn a_trailing_yen_and_space_in_v1() {
+        // The clinical-info shape: the yen sign is v1's last character and a space follows it, which
+        // the fold trims. Printed as stored, the space too.
+        let d = one_line("Word\\", "Word\u{a5} ");
+        assert_eq!(rows(&d), one_row("Word\\", "Word\u{a5} ", "match", Some(YEN)));
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn a_yen_sign_in_the_source_is_not_a_backslash() {
+        let d = one_line("1\u{a5}2", "1\\2");
+        assert_eq!(rows(&d), one_row("1\u{a5}2", "1\\2", "mismatch", Some(DIFFERS)));
+        assert!(!d.passed());
+    }
+
+    #[test]
+    fn runs_of_spaces_are_one_space() {
+        let d = one_line("a   b  c", "a b c");
+        assert_eq!(rows(&d), one_row("a   b  c", "a b c", "match", Some(YEN)));
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn runs_of_spaces_in_v1_too() {
+        let d = one_line("a b", "a   b");
+        assert_eq!(rows(&d), one_row("a b", "a   b", "match", Some(YEN)));
+        assert!(d.passed());
+    }
+
+    /// Pinned from the code before this change (task-4-red-rust.txt): the whole result level of
+    /// the tool form, as a string.
+    #[test]
+    fn a_match_as_stored_is_not_touched() {
+        let d = one_line("a b", "a b");
+        assert_eq!(rows(&d), one_row("a b", "a b", "match", None));
+        assert_eq!(serde_json::to_string(&d.to_toolchain_json()).unwrap(), PINNED_A_B);
+    }
+
+    const PINNED_A_B: &str = r#"{"observations":[{"disa":{"is_resulted":true,"order_index":0,"panel_code":"P1","panel_index":1,"param_code":"FXT01","param_desc":null,"type":"\u0005","type_name":"Text","value":"a b"},"fields":[{"disa":"a b","field":"result","openldr_v1":"a b","status":"match"},{"disa":"FXT01","field":"observation_desc","openldr_v1":"FXT01","status":"match"},{"disa":"a b","field":"text_value","openldr_v1":"a b","status":"match"}],"occurrence":0,"openldr_v1":{"abnormal_flag":null,"coded_value":null,"obr_set_id":1,"obx_set_id":1,"obx_sub_id":1,"panel_code":"P1","param_code":"FXT01","param_desc":null,"result_type":null,"rpt_range":null,"rpt_result":"a b","si_units":null,"si_value":null},"panel_code":"P1","param_code":"FXT01","status":"match"}],"summary":{"fields_match":3,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0,"fields_total":3,"observations_match":1,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"observations_total":1}}"#;
+
+    #[test]
+    fn another_character_is_still_a_mismatch() {
+        let d = one_line("a?b", "a\u{ba}b");
+        assert_eq!(rows(&d), one_row("a?b", "a\u{ba}b", "mismatch", Some(DIFFERS)));
+        assert!(!d.passed());
+    }
+
+    #[test]
+    fn a_marked_line_with_a_yen_sign() {
+        // No match as stored, none with the mark set aside; with the mark set aside and v1's yen
+        // read as a backslash, `1\2` against `1\2`.
+        let d = one_line("^B1\\2", "1\u{a5}2");
+        assert_eq!(rows(&d), one_row("^B1\\2", "1\u{a5}2", "match", Some(YEN)));
+        assert!(d.passed());
+    }
+
+    /// Only the `result` and `text_value` fields of a text line take the yen sign and the spaces.
+    #[test]
+    fn a_yen_sign_is_read_only_in_a_text_line() {
+        // A coded result (type 4) is compared as it is: its coded value is only in the source.
+        let coded = run(&[obs("P1", 0, "FXC01", 4, ObsValue::Text("1\\2".into()), "", None)], vec![v1("P1", 1.0, 1.0, "FXC01", Some("1\u{a5}2"))]);
+        assert_eq!(rows(&coded)[0][5][0], json!(["result", "mismatch", "1\\2", "1\u{a5}2", DIFFERS]));
+        assert!(!coded.passed());
+        // A substring once the runs are one space, with the reason that says both.
+        let inside = one_line("Big  cells", "Seen: big cells, many");
+        assert_eq!(rows(&inside)[0][5][0], json!(["result", "match", "Big  cells", "Seen: big cells, many", "substring match once a yen sign or a run of spaces is set aside"]));
+    }
+
+    /// Ruling Q4: the pairing's match test reads the stored text and the marks only, never the yen
+    /// sign or the spaces. Today's pairing gives `1\2` v1's first line, `Same`, and `Same` the
+    /// second, `1¥2`; neither pair matches, with or without the yen read as a backslash. The other
+    /// two attempts give the same pairing or do not apply, so it stands and fails.
+    #[test]
+    fn the_pairing_does_not_read_a_yen_sign_as_a_backslash() {
+        let d = lines(&["1\\2", "Same"], &["Same", "1\u{a5}2"]);
+        assert_eq!(rows(&d), json!([paired(0, "1\\2", "Same", "mismatch", Some(DIFFERS)), paired(1, "Same", "1\u{a5}2", "mismatch", Some(DIFFERS))]));
+        assert_eq!(subs(&d), vec![Some(1.0), Some(2.0)]);
+        assert!(!d.passed());
+        // In its own place the line meets its own v1 line and matches there.
+        let d = lines(&["Same", "1\\2"], &["Same", "1\u{a5}2"]);
+        assert_eq!(rows(&d), json!([paired(0, "Same", "Same", "match", None), paired(1, "1\\2", "1\u{a5}2", "match", Some(YEN))]));
+        assert!(d.passed());
+    }
+
+    /// Two runs of a line, v1 holds the latest. Today's pairing gives v1's line the first run,
+    /// `Other`, a mismatch; the latest-rows pairing gives it the second, `1\2`, which matches once
+    /// v1's yen is read as a backslash, so that pairing wins.
+    #[test]
+    fn a_latest_run_that_matches_once_the_yen_is_read_wins() {
+        let mut first = line(0, "Other");
+        let mut second = line(0, "1\\2");
+        first.panel_index = 1.0;
+        second.panel_index = 2.0;
+        let d = run(&[first, second], vec![v1_line(1.0, "1\u{a5}2")]);
+        let lone = json!(["P1","FXT01",0,"only_disa",EARLIER,[["result","only_disa","Other",null,EARLIER],["observation_desc","only_disa","FXT01",null,EARLIER],["text_value","only_disa","Other",null,EARLIER]]]);
+        assert_eq!(rows(&d), json!([lone, paired(1, "1\\2", "1\u{a5}2", "match", Some(YEN))]));
         assert!(d.passed());
     }
 

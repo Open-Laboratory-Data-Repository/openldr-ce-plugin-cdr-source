@@ -39,24 +39,29 @@ same request, and in the `check` block what pairs-latest-runs reads there. The p
 rule reads, in the two check blocks only, what pairs-latest-runs reads, and in `check` also what
 information-missing-kept reads there. The panel-among-source-panels rule reads, in the two check
 blocks only, each request's registration record in <dir>/raw.ndjson (its test orders), the tool's
-check, and what the pairs-marks-aside rule reads, for `passed`.
+check, and what the pairs-marks-aside rule reads, for `passed`. The yen-and-spaces rule reads, in
+the two check blocks only, what the panel-among-source-panels rule reads, the tool's line's
+`check_input.fields`, and in `check` also the plugin's own request stage and each request's text
+rows in <dir>/raw.ndjson (frame 11).
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
 `check` with `check_alone` in rs-check.ndjson, the Rust check run alone on the tool's own inputs
 (layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs
-and of pairs-marks-aside, the format marks of format-marks and the panel of
-panel-among-source-panels, each worked out again. `check`
+and of pairs-marks-aside, the format marks of format-marks, the panel of
+panel-among-source-panels and the yen sign and runs of spaces of yen-and-spaces, each worked out
+again. `check`
 compares the tool's `check`
 with the `check` of rs.ndjson, the whole plugin (layer 3). Its differences are reported, with a
 table of verdicts and, for the requests whose verdict differs, the differing fields by name.
 Under the requests the tool failed and the plugin passed, it counts each request field that went
 from not a match to a match. They do not fail the run. A request missing on either side does, and
-so does one with a verdict on one side only, one on which the probe of any of those four faults
+so does one with a verdict on one side only, one on which the probe of any of those five faults
 fails, or one that passed in the tool and failed in the plugin. Nothing is forgiven there. Where the
 tool and the plugin keep the same rows of a group, none of the three pairing and marks faults can
 turn a pass into a fail; panel-among-source-panels moves only a request the tool failed on its
-panel, so it cannot either.
+panel, so it cannot either; yen-and-spaces tries again only where the stored text gave no match,
+and takes only a match, so it cannot either.
 Where runs-per-order gives the plugin more kept rows of a group than the tool had, layer 3 can
 still fail a request for the pairing, and it fails closed. An --allowed entry naming either check
 stage for another fault exits with 2, but one naming `check` for information-missing-kept, whose
@@ -80,8 +85,9 @@ import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
 
-# The two blocks of a twin run. Only `pairs-latest-runs`, `format-marks`, `pairs-marks-aside` and
-# `panel-among-source-panels` may be allowed there, and `information-missing-kept` in `check`.
+# The two blocks of a twin run. Only `pairs-latest-runs`, `format-marks`, `pairs-marks-aside`,
+# `panel-among-source-panels` and `yen-and-spaces` may be allowed there, and
+# `information-missing-kept` in `check`.
 CHECK_STAGES = ['check', 'check_alone']
 
 
@@ -3584,8 +3590,10 @@ def frame_check_wrong(check, request, frames):
     blank, each worked out from the rows (`frames`); the first, unless the row notes that a later
     candidate matched, `DISA` for one of the old three, `registration text` for one of the frame
     texts). Also when the row's status is not the one the check's loose rule (`pairs_ci_loose`, the
-    port of `string_ci_loose`) gives on the row's own source and v1 values: the printed pair is the
-    pair the check kept, so its status is that rule's answer on them. No check stage, or a check
+    port of `string_ci_loose`) gives on the row's own source and v1 values, or a match where that
+    gives none and its second try with v1's yen sign and the runs of spaces read (`yen_ci_loose`)
+    does: the printed pair is the pair the check kept, so its status is that rule's answer on
+    them. No check stage, or a check
     with no twin (`v1.found` not true): nothing to check, as under `taken-date-by-collected`."""
     if not isinstance(check, dict):
         return False
@@ -3612,7 +3620,12 @@ def frame_check_wrong(check, request, frames):
     v1_value = info.get('openldr_v1', MISSING)
     if v1_value is MISSING or not (v1_value is None or isinstance(v1_value, str) or kind(v1_value) == 'number'):
         return True
-    return info.get('status') != pairs_ci_loose(info['disa'], v1_value)[0]
+    # Where the pair does not match as stored, the check's second try (yen-and-spaces, A25) may
+    # have made it the kept pair; so the status is that try's match, else the loose rule's answer.
+    status = pairs_ci_loose(info['disa'], v1_value)[0]
+    if status != 'match' and yen_ci_loose(info['disa'], v1_value):
+        status = 'match'
+    return info.get('status') != status
 
 
 def frame_11_wrong(f):
@@ -4382,13 +4395,61 @@ def pairs_aside_match(source, v1):
     return None
 
 
-def pairs_field(name, d, sc, vc):
+def pairs_field_marks(name, d, sc, vc):
     """`compare_field` in `src/check_results.rs`: the stored text first, as the tool; in a text
     line's `result` or `text_value`, where that is no match, the marks set aside."""
     r = pairs_loose(sc, vc)
     if r[0] == 'match' or name not in MARKS_FIELDS or not pairs_text_line(d):
         return r
     return pairs_aside_match(sc, vc) or r
+
+
+# v1's yen sign, read as a backslash, and a run of two or more spaces, read as one (yen-and-spaces,
+# A25). No other character is read as another.
+YEN_SIGN = '¥'
+SPACE_RUN = re.compile(' {2,}')
+YEN_REASON = 'once a yen sign or a run of spaces is set aside'
+
+
+def yen_and_spaces_aside(source, v1):
+    """`yen_and_spaces_aside` in `src/check_cmp.rs`: in v1's text each U+00A5 read as U+005C, and
+    on both sides each run of two or more U+0020 read as one. The source's yen sign stays."""
+    return SPACE_RUN.sub(' ', source), SPACE_RUN.sub(' ', v1.replace(YEN_SIGN, '\\'))
+
+
+def yen_ci_loose(d, v):
+    """`loose_yen_and_spaces` in `src/check_cmp.rs`: `string_ci_loose` on the texts
+    `yen_and_spaces_aside` gives, a number or null left as it is; the match with its reason, or
+    None."""
+    d = yen_and_spaces_aside(d, '')[0] if isinstance(d, str) else d
+    v = yen_and_spaces_aside('', v)[1] if isinstance(v, str) else v
+    status, how = pairs_ci_loose(d, v)
+    return ('match', f"{how or 'equal'} {YEN_REASON}") if status == 'match' else None
+
+
+def pairs_yen_match(source, v1):
+    """`yen_and_spaces_match` in `src/check_results.rs`: each non-empty source candidate with its
+    format marks set aside against each non-empty v1 candidate, by `yen_ci_loose`; the first match,
+    with its reason, or None."""
+    v1 = [c for c in v1 if not pairs_empty(c)]
+    for d in (c for c in source if not pairs_empty(c)):
+        d = pairs_normal(without_format_marks(d) if isinstance(d, str) else d)
+        for v in v1:
+            hit = yen_ci_loose(d, pairs_normal(v))
+            if hit:
+                return hit
+    return None
+
+
+def pairs_field(name, d, sc, vc):
+    """`check_field` in `src/check_results.rs`, the field as the check prints it: `compare_field`
+    (`pairs_field_marks`), and in a text line's `result` or `text_value`, where that is no match,
+    the marks set aside with v1's yen sign read as a backslash and runs of spaces as one
+    (`pairs_yen_match`, A25)."""
+    r = pairs_field_marks(name, d, sc, vc)
+    if r[0] == 'match' or name not in MARKS_FIELDS or not pairs_text_line(d):
+        return r
+    return pairs_yen_match(sc, vc) or r
 
 
 def pairs_si(r):
@@ -4525,10 +4586,11 @@ def pairs_source_cmp(x, y):
 
 def pairs_result_match(d, r, aside):
     """The match test of `align_bucket`: the `result` field on the stored text
-    (`result_matches`), or with `aside` as the check compares it, the stored text first and in a
-    text line the format marks set aside after that (`result_matches_marks_aside`, A23)."""
+    (`result_matches`), or with `aside` by `compare_field`, the stored text first and in a text
+    line the format marks set aside after that (`result_matches_marks_aside`, A23). Never v1's yen
+    sign or the runs of spaces (ruling Q4)."""
     sc, vc = pairs_result_source(d), pairs_result_v1(r)
-    return (pairs_field('result', d, sc, vc) if aside else pairs_loose(sc, vc))[0] == 'match'
+    return (pairs_field_marks('result', d, sc, vc) if aside else pairs_loose(sc, vc))[0] == 'match'
 
 
 def pairs_align(source, v1, aside=False):
@@ -4823,7 +4885,7 @@ def pairs_wrong(f):
     # Where a bucket holds a marked text line (`format-marks`), the plugin's check moves there too:
     # the rebuild of both, worked out by the same port, is the one to hold.
     marks = marks_worked_out(f)
-    rebuilt = marks_check_rebuilt(f) if marks is not None and marks[1] else pairs_rebuilt(f)
+    rebuilt = marks_check_rebuilt(f) if marks is not None and (marks[1] or marks[5]) else pairs_rebuilt(f)
     if rebuilt is None:
         return True
     return any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
@@ -5025,14 +5087,15 @@ def marks_line_key(disa):
 
 
 def marks_worked_out(f):
-    """(rows, marked, gated, lines, aside) for the request of a check block's probe or field `f`:
-    the rows of every bucket worked out again by the port (`pairs_results`), the (panel, param) of
-    each bucket that holds a kept text line with a format mark in a text its `result` or
+    """(rows, marked, gated, lines, aside, yen) for the request of a check block's probe or field
+    `f`: the rows of every bucket worked out again by the port (`pairs_results`), the (panel,
+    param) of each bucket that holds a kept text line with a format mark in a text its `result` or
     `text_value` field compares (value, raw text, description, `pairs_marked_line`), the buckets
-    `pairs-latest-runs` gates, the place (`marks_line_key`) of each such marked line, and the gate
+    `pairs-latest-runs` gates, the place (`marks_line_key`) of each such marked line, the gate
     of `pairs-marks-aside` (a marked bucket whose tool's pairing fails, mapped to whether it takes
-    the marks-aside pairing). The kept rows and v1's rows are those of `pairs_worked_out`. None when
-    they cannot be read or the tool found no twin. Cached on the request's two lines."""
+    the marks-aside pairing), and the buckets `yen-and-spaces` gates (`yen_buckets`). The kept rows
+    and v1's rows are those of `pairs_worked_out`. None when they cannot be read or the tool found
+    no twin. Cached on the request's two lines."""
     key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
     hit = MARKS_CACHE.get(key)
     if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
@@ -5050,22 +5113,23 @@ def marks_worked_out(f):
         worked = pairs_results(kept, v1_items, every=True)
         if worked is not None:
             marked, lines = set(), set()
-            for o in (PairsObs(x) for x in kept):
+            objs = [PairsObs(x) for x in kept]
+            for o in objs:
                 if pairs_marked_line(o):
                     marked.add((o.panel, o.param))
                     lines.add(marks_line_key(o))
-            out = (worked[0], marked, worked[1], lines, worked[2])
+            out = (worked[0], marked, worked[1], lines, worked[2], yen_buckets(objs, [PairsV1(x) for x in v1_items]))
     MARKS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
     return out
 
 
 def marks_check_rebuilt(f):
-    """The tool's check, flat, with the rows of each marked or gated bucket replaced by the rows
-    worked out again, the summary counted again from the rows and `passed` decided again. None when
-    nothing is marked, or the tool's check does not hold each such bucket's source rows in place.
-    Cached with `marks_worked_out`."""
+    """The tool's check, flat, with the rows of each marked, gated or yen-and-spaces bucket
+    replaced by the rows worked out again, the summary counted again from the rows and `passed`
+    decided again. None when nothing is marked or in the yen-and-spaces gate, or the tool's check
+    does not hold each such bucket's source rows in place. Cached with `marks_worked_out`."""
     worked = marks_worked_out(f)
-    if worked is None or not worked[1]:
+    if worked is None or not (worked[1] or worked[5]):
         return None
     key = ('rebuilt', f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
     hit = MARKS_CACHE.get(key)
@@ -5077,7 +5141,7 @@ def marks_check_rebuilt(f):
     out = None
     if tool_rows is not None:
         new_rows = list(tool_rows)
-        for bucket in marked | gated:
+        for bucket in marked | gated | worked[5]:
             want = pairs_bucket_rows(rows, bucket)
             at = [i for i, r in enumerate(tool_rows) if (r.get('panel_code'), r.get('param_code')) == bucket]
             if len(at) != len(want) or not all(same_json(tool_rows[i].get('disa'), w['disa']) for i, w in zip(at, want)):
@@ -5100,7 +5164,12 @@ def marks_check_field(f):
     of the row of a marked line, or the status or reason of that row's `result` or `text_value`
     field (the tool's row at that place names the field). Nothing else: the v1 column, the printed
     values and every other row must be the tool's. A row of a bucket only `pairs-latest-runs`
-    gates is that rule's, and a row the marks-aside pairing moves is `pairs-marks-aside`'s."""
+    gates is that rule's, and a row the marks-aside pairing moves is `pairs-marks-aside`'s. A
+    request with no marked line is not this rule's, though the rebuild holds the buckets of
+    `yen-and-spaces` too."""
+    worked = marks_worked_out(f)
+    if worked is None or not worked[1]:
+        return False
     rebuilt = marks_check_rebuilt(f)
     if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
         return False
@@ -5540,7 +5609,7 @@ def missing_check_worked(f):
             out = MISSING_UNKNOWN
             if worked is not None:
                 marks = marks_worked_out(f)
-                others = (marks[1] | marks[2]) if marks is not None else set()
+                others = (marks[1] | marks[2] | marks[5]) if marks is not None else set()
                 lines = {marks_line_key(PairsObs(x)) for x in added}
                 out = (worked[0], {(x['panelCode'], x['paramCode']) for x in added}, others, lines)
     MISSING_CACHE[key] = (f.tool_stages, f.own_stages, out)
@@ -5815,7 +5884,8 @@ def panel_summary(rows):
 def panel_results(f):
     """The result level's summary as the rules that move it rebuild it on the request: in `check`,
     in the gate of `information-missing-kept`, that rule's rebuild (`missing_check_rebuilt`); else
-    with a marked group, the rebuild of every marked or paired group (`marks_check_rebuilt`); else
+    with a marked group or one `yen-and-spaces` gates, the rebuild of every marked, paired or such
+    group (`marks_check_rebuilt`); else
     with a group `pairs-latest-runs` gates, that rule's (`pairs_rebuilt`); else the tool's. None when
     a rebuild the request needs cannot be made."""
     flat = None
@@ -5830,7 +5900,7 @@ def panel_results(f):
     if flat is None:
         marks = marks_worked_out(f)
         pairs = pairs_worked_out(f)
-        if marks is not None and marks[1]:
+        if marks is not None and (marks[1] or marks[5]):
             flat = marks_check_rebuilt(f)
         elif pairs is not None and pairs[1]:
             flat = pairs_rebuilt(f)
@@ -5849,7 +5919,9 @@ PANEL_CACHE = {}
 def panel_rebuilt(f):
     """The tool's check, flat, with the panel row worked out again, the request summary counted
     again from the rows and `passed` decided again, from the result level as `panel_results` gives
-    it. None outside the gate or when it cannot be made. Cached on the request's two lines."""
+    it. Where `yen-and-spaces` moves the `clinical_info` row (`yen_info_worked`), that row too, so a
+    request in both gates is held to the rebuild of both. None outside the gate or when it cannot
+    be made. Cached on the request's two lines."""
     worked = panel_worked_out(f)
     if worked is None or worked is PANEL_UNKNOWN:
         return None
@@ -5861,6 +5933,9 @@ def panel_rebuilt(f):
     tool_check = f.tool_stages['check']
     rows = list(tool_check['request']['fields'])
     rows[k] = row
+    info = yen_info_worked(f)
+    if info is not None and info is not YEN_UNKNOWN and info[2]:
+        rows[info[0]] = info[1]
     summary, results = panel_summary(rows), panel_results(f)
     out = None
     if summary is not None and results is not None:
@@ -5913,7 +5988,8 @@ def panel_other_rows_wrong(f, rows, at):
     value of the row differs. In the whole plugin a row may differ from the tool's only where its
     source moved: the plugin's own request stage holds another value than the tool's at a key the row
     reads (ROW_SOURCES), or, for `icd10` and `clinical_info`, frame 11 holds clinical text
-    (`Facts.clinical_frames`). Such a row is the fix's that moved it."""
+    (`Facts.clinical_frames`). Such a row is the fix's that moved it. In both blocks the
+    `clinical_info` row that `yen-and-spaces` moves (`yen_info_worked`) may be that rule's row."""
     tool_request = f.tool_stages['check'].get('request') or {}
     tool_rows = tool_request.get('fields') if isinstance(tool_request.get('fields'), list) else []
     if len(rows) != len(tool_rows) or any(not isinstance(r, dict) or not isinstance(t, dict) or r.get('field') != t.get('field')
@@ -5921,8 +5997,12 @@ def panel_other_rows_wrong(f, rows, at):
         return True
     side = lambda stages: flatten(stages.get('request'), '', {}) if isinstance((stages or {}).get('request'), dict) else {}
     tool_req, own_req = side(f.tool_stages), side(f.own_stages)
+    info = yen_info_worked(f)
     for k, (r, t) in enumerate(zip(rows, tool_rows)):
         if k == at or same_json(r, t):
+            continue
+        # The `clinical_info` row `yen-and-spaces` moves, as that rule works it out again.
+        if info is not None and info is not YEN_UNKNOWN and info[2] and k == info[0] and same_json(r, info[1]):
             continue
         if not pairs_holds(t.get('openldr_v1', MISSING), r.get('openldr_v1', MISSING)) or f.rs_stage == 'check_alone':
             return True
@@ -5970,6 +6050,267 @@ def panel_wrong(f):
                                   for p in set(rebuilt) | set(f.tool))
 
 
+# ---- yen-and-spaces ----
+#
+# v1 can hold a yen sign (U+00A5) where the source holds a backslash (byte 0x5C), and one space
+# where the source holds a run of them. The plugin (catalogue A25) tries the loose text comparison
+# once more where it found no match: v1's yen sign read as a backslash and, on both sides, each run
+# of two or more spaces read as one (`yen_and_spaces_aside` in `src/check_cmp.rs`). Only v1's yen
+# sign is read so. It takes that only on a match. Two places use it:
+# - the result level, a text line's `result` and `text_value` fields, after the stored text and the
+#   marks set aside, on the marks-aside text (`check_field` in `src/check_results.rs`). The pairing's
+#   match test does not read it (ruling Q4). The port of the result level follows it (`pairs_field`,
+#   `pairs_yen_match`), so every rule that rebuilds result rows sees it.
+# - the request field `clinical_info`: where no pair matched as stored, every pair again in the same
+#   order, the first match kept with its fallback note (`diff_record` in `src/check_request.rs`;
+#   `yen_info_row`).
+# The rule is gated, in both check blocks, on a group of kept rows that holds a text line where a
+# text of `result` or `text_value` holds a run of spaces (the source's with its marks set aside) or
+# v1's a yen sign or a run of spaces (`yen_buckets`), and on a request whose v1 `clinical_info`
+# holds a yen sign or a run of spaces, or whose source candidates a run of spaces
+# (`yen_info_worked`). The source candidates are the ones the check of the block was given: the
+# tool's `check_input.fields` in the check alone, the plugin's own request stage and frame 11's
+# texts in the whole plugin. The tool's `clinical_info` row must be what its own inputs give with
+# the stored text alone, or the request cannot be worked out and its probe fails. The tool's check
+# is rebuilt (`yen_check_rebuilt`) with the result level as the other rules rebuild it on the
+# request (`yen_results_flat`), so the gated groups worked out again with the port; the
+# `clinical_info` row where the second try gives it, and the panel row where
+# `panel-among-source-panels` moves it; the request summary counted again from those rows; and
+# `passed` decided again. A request in several gates is held to the rebuild of all. Only these may
+# move under this rule, each to the rebuilt value: the status of a row of a gated group and the
+# status and reason of its `result` and `text_value` fields, the `clinical_info` row where the
+# second try gives it, both summaries and `passed`. No check change can turn a match into a
+# mismatch, so layer 3 cannot see a request go from passed to failed through it.
+
+YEN_FAULT = 'yen-and-spaces'
+# A request in the gate whose `clinical_info` row cannot be worked out: its probe fails.
+YEN_UNKNOWN = object()
+# The keys of the request JSON `clinical_info` reads first (`SourceFields::from_toolchain_json`).
+INFO_KEYS = ('Notes', 'NotesText', 'ClinicalDiagnosis', 'ClinicalDiagnosisText')
+YEN_ROW = re.compile(r'\.results\.observations\[(\d+)\](?:\.status|\.fields\[(\d+)\]\.(?:status|reason))')
+YEN_INFO = re.compile(r'\.request\.fields\[(\d+)\]\.(?:disa|note|reason|status)')
+
+
+def yen_held(text, v1_side):
+    """A text with a run of two or more spaces, or, on v1's side, a yen sign."""
+    return isinstance(text, str) and (SPACE_RUN.search(text) is not None or (v1_side and YEN_SIGN in text))
+
+
+def yen_buckets(kept, v1):
+    """The (panel, param) of each group that holds a kept text line (`pairs_text_line`) and where
+    a text the `result` or `text_value` field compares holds what the second try reads: on the
+    source's side, of a text line, a run of spaces once the marks are set aside; on v1's side a yen
+    sign or a run of spaces. `kept` are `PairsObs`, `v1` `PairsV1`."""
+    lines = {(o.panel, o.param) for o in kept if pairs_text_line(o)}
+    fields = [(of_source, of_v1) for name, _, of_source, of_v1 in PAIRS_FIELDS if name in MARKS_FIELDS]
+    out = set()
+    for o in kept:
+        if pairs_text_line(o) and any(yen_held(without_format_marks(c), False) for of_source, _ in fields for c in of_source(o) if isinstance(c, str)):
+            out.add((o.panel, o.param))
+    for r in v1:
+        if (r.panel, r.param) in lines and any(yen_held(c, True) for _, of_v1 in fields for c in of_v1(r)):
+            out.add((r.panel, r.param))
+    return out
+
+
+def yen_info_source(fields, frames):
+    """The source candidates of `clinical_info` in `clinical_info` in `src/check_request.rs`: the
+    four texts of the request JSON `fields` (a text, else none), then, where frame 11 holds
+    clinical text (`frames`, `Facts.clinical_frames`), the frame 11 text and the frame 12 text when
+    not blank. None when `fields` is no object."""
+    if not isinstance(fields, dict):
+        return None
+    out = [fields.get(k) if isinstance(fields.get(k), str) else None for k in INFO_KEYS]
+    return out + ([t for t in frames if t] if frames is not None else [])
+
+
+def yen_info_row(source, v1, own_from, second=True):
+    """`diff_record` on `clinical_info`, which has one v1 candidate: the first source candidate, in
+    order, that `string_ci_loose` matches (`pairs_ci_loose`); else, with `second`, the first that
+    the second try matches (`yen_ci_loose`); else the first. (The row in the tool's form, whether
+    the second try gave it.) A later candidate is noted as a fallback, `registration text` from
+    `own_from` on."""
+    def row(i, status, reason):
+        out = {'field': 'clinical_info', 'status': status, 'disa': source[i], 'openldr_v1': v1}
+        if reason is not None:
+            out['reason'] = reason
+        if i > 0:
+            out['note'] = f"matched via {'registration text' if i >= own_from else 'DISA'} fallback candidate"
+        return out
+    for i, s in enumerate(source):
+        status, reason = pairs_ci_loose(s, v1)
+        if status == 'match':
+            return row(i, status, reason), False
+    for i, s in enumerate(source if second else ()):
+        hit = yen_ci_loose(s, v1)
+        if hit:
+            return row(i, *hit), True
+    return row(0, *pairs_ci_loose(source[0], v1)), False
+
+
+def yen_info_worked(f):
+    """In a check block: (index of the tool's `clinical_info` row, the row the block's own
+    candidates give (`yen_info_row`), whether the second try gave it). None outside the gate: no
+    twin, not one such row, or neither v1's value (the tool's row's `openldr_v1`) holds a yen sign or
+    a run of spaces nor a source candidate of the block a run of spaces. YEN_UNKNOWN in the gate
+    where the candidates cannot be read, v1's value is not a text or null, or the tool's row is not
+    what the tool's own inputs (`check_input.fields`) give with the stored text alone."""
+    if f.rs_stage not in CHECK_STAGES:
+        return None
+    tool_check = (f.tool_stages or {}).get('check')
+    v1 = tool_check.get('v1') if isinstance(tool_check, dict) else None
+    if not isinstance(v1, dict) or v1.get('found') is not True:
+        return None
+    request = tool_check.get('request') if isinstance(tool_check.get('request'), dict) else {}
+    rows = request.get('fields') if isinstance(request.get('fields'), list) else []
+    at = [k for k, r in enumerate(rows) if isinstance(r, dict) and r.get('field') == 'clinical_info']
+    if len(at) != 1:
+        return None
+    value = rows[at[0]].get('openldr_v1', MISSING)
+    fields = (f.check_input or {}).get('fields') if isinstance(f.check_input, dict) else None
+    tool_source = yen_info_source(fields, None)
+    if f.rs_stage == 'check_alone':
+        own = tool_source
+    else:
+        own = yen_info_source((f.own_stages or {}).get('request'), f.facts.clinical_frames)
+    if not yen_held(value, True) and not any(yen_held(c, False) for c in own or ()):
+        return None
+    if own is None or tool_source is None or not (value is None or isinstance(value, str)):
+        return YEN_UNKNOWN
+    if not same_json(rows[at[0]], yen_info_row(tool_source, value, len(tool_source), second=False)[0]):
+        return YEN_UNKNOWN
+    row, moved = yen_info_row(own, value, len(INFO_KEYS))
+    return at[0], row, moved
+
+
+def yen_gate(f):
+    """(the groups `yen_buckets` gates, `yen_info_worked`) for a check block's probe or field."""
+    marks = marks_worked_out(f)
+    return (marks[5] if marks is not None else set()), yen_info_worked(f)
+
+
+def yen_results_flat(f):
+    """The tool's check, flat, with the result level as the rules that move it rebuild it on the
+    request, as `panel_results` reads it: in `check`, in the gate of `information-missing-kept`,
+    `missing_check_rebuilt`; else with a marked group or one this rule gates,
+    `marks_check_rebuilt`; else with a group `pairs-latest-runs` gates, `pairs_rebuilt`; else the
+    tool's. None when a rebuild the request needs cannot be made."""
+    if f.rs_stage == 'check':
+        missing = missing_check_worked(f)
+        if missing is MISSING_UNKNOWN:
+            return None
+        if missing is not None:
+            return missing_check_rebuilt(f)
+    marks, pairs = marks_worked_out(f), pairs_worked_out(f)
+    if marks is not None and (marks[1] or marks[5]):
+        return marks_check_rebuilt(f)
+    if pairs is not None and pairs[1]:
+        return pairs_rebuilt(f)
+    return flatten(f.tool_stages['check'], '', {})
+
+
+YEN_CACHE = {}
+
+
+def yen_check_rebuilt(f):
+    """The tool's check, flat, rebuilt as the rule above says (`yen_results_flat`, the
+    `clinical_info` row where the second try gives it, the panel row where
+    `panel-among-source-panels` moves it, the request summary and `passed`). None when it cannot
+    be made. Cached on the request's two lines."""
+    key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
+    hit = YEN_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
+        return hit[3]
+    out = None
+    flat = yen_results_flat(f)
+    info, panel = yen_info_worked(f), panel_worked_out(f)
+    request = f.tool_stages['check'].get('request')
+    if flat is not None and info is not YEN_UNKNOWN and panel is not PANEL_UNKNOWN and isinstance(request, dict) and isinstance(request.get('fields'), list):
+        rows = list(request['fields'])
+        moved = [(info[0], info[1])] if info is not None and info[2] else []
+        moved += [panel] if panel is not None else []
+        for k, row in moved:
+            rows[k] = row
+        summary = panel_summary(rows) if moved else request.get('summary')
+        if summary is not None:
+            new = {**request, 'fields': rows, 'summary': summary}
+            out = {p: v for p, v in flat.items() if not under(p, '.request') and p != '.passed'}
+            out.update(flatten(new, '.request', {}))
+            results = {k: out.get('.results.summary.' + k) for k in SUMMARY_KEYS}
+            out['.passed'] = pairs_request_pass({'request': new}) and pairs_results_pass(results)
+    YEN_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
+    return out
+
+
+def yen_and_spaces(f):
+    """A field of a check block that the second try moves: the request is in a gate (`yen_gate`),
+    the rebuild (`yen_check_rebuilt`) changes the field, and the field is `passed`, a count of
+    either summary, the status of a row of a gated group or the status or reason of that row's
+    `result` or `text_value` field (the tool's row at that place names the field), or a field of
+    the `clinical_info` row where the second try gives it; and the plugin holds the rebuilt value."""
+    if f.rs_stage not in CHECK_STAGES:
+        return False
+    buckets, info = yen_gate(f)
+    info = info if info is not None and info is not YEN_UNKNOWN and info[2] else None
+    if not buckets and info is None:
+        return False
+    rebuilt = yen_check_rebuilt(f)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    row, field = YEN_ROW.fullmatch(f.path), YEN_INFO.fullmatch(f.path)
+    if row:
+        rows = pairs_check_rows(f.tool_stages.get('check')) or []
+        i = int(row[1])
+        if i >= len(rows) or (rows[i].get('panel_code'), rows[i].get('param_code')) not in buckets:
+            return False
+        if row[2] is not None:
+            fields = rows[i].get('fields') if isinstance(rows[i].get('fields'), list) else []
+            k = int(row[2])
+            if k >= len(fields) or not isinstance(fields[k], dict) or fields[k].get('field') not in MARKS_FIELDS:
+                return False
+    elif field:
+        if info is None or int(field[1]) != info[0]:
+            return False
+    elif f.path != '.passed' and not f.path.startswith('.results.summary.') and not f.path.startswith('.request.summary.'):
+        return False
+    return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def yen_wrong(f):
+    """True when a request in a gate (`yen_gate`) does not hold what the second try gives: its
+    `clinical_info` row cannot be worked out (YEN_UNKNOWN); the plugin's check has no twin, a gated
+    group's rows are not those worked out, or its result summary or verdict is not what its own
+    rows give (`pairs_check_wrong`); its `clinical_info` row, at the tool's place, is not the row
+    worked out, or its request summary is not counted from its own request rows; or, in the check
+    alone, a field the rebuild (`yen_check_rebuilt`) changes does not hold its rebuilt value. `f` is
+    a probe of the request; a rule runs only for a field that differs, so a request that did not
+    move would pass without this."""
+    if f.rs_stage not in CHECK_STAGES:
+        return False
+    buckets, info = yen_gate(f)
+    if not buckets and info is None:
+        return False
+    if info is YEN_UNKNOWN:
+        return True
+    check = (f.own_stages or {}).get(f.rs_stage)
+    if pairs_check_wrong(check, marks_worked_out(f)[0] if buckets else [], buckets):
+        return True
+    if info is not None:
+        request = check.get('request') if isinstance(check.get('request'), dict) else {}
+        rows = request.get('fields') if isinstance(request.get('fields'), list) else []
+        at = [k for k, r in enumerate(rows) if isinstance(r, dict) and r.get('field') == 'clinical_info']
+        if at != [info[0]] or not same_json(rows[at[0]], info[1]):
+            return True
+        counted = panel_summary(rows)
+        if counted is None or not same_json(request.get('summary'), counted):
+            return True
+    if f.rs_stage != 'check_alone':
+        return False
+    rebuilt = yen_check_rebuilt(f)
+    return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
+                                  for p in set(rebuilt) | set(f.tool))
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -5992,6 +6333,7 @@ RULES = {
     MISSING_FAULT: information_missing_kept,
     ASIDE_FAULT: pairs_marks_aside,
     PANEL_FAULT: panel_among_source_panels,
+    YEN_FAULT: yen_and_spaces,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -6058,7 +6400,7 @@ class Field:
 
 
 # The faults an --allowed entry may name for either check block.
-CHECK_FAULTS = (PAIRS_FAULT, MARKS_FAULT, ASIDE_FAULT, PANEL_FAULT)
+CHECK_FAULTS = (PAIRS_FAULT, MARKS_FAULT, ASIDE_FAULT, PANEL_FAULT, YEN_FAULT)
 
 
 def load_allowed(path):
@@ -6175,8 +6517,8 @@ def print_verdicts(pairs, differing_names, failures, fixed):
     tool failed and the plugin passed, each request field that went from not a match to a match.
     Counts and names only. Returns True when no verdict is missing on a side and no request went
     from passed in the tool to failed in the plugin. Each such count above 0 gets its own line.
-    Nothing is forgiven. `pairs-latest-runs`, `pairs-marks-aside`, `format-marks` and
-    `panel-among-source-panels` can each only turn a mismatch into a match. The last moves only a
+    Nothing is forgiven. `pairs-latest-runs`, `pairs-marks-aside`, `format-marks`,
+    `yen-and-spaces` and `panel-among-source-panels` can each only turn a mismatch into a match. The last moves only a
     request the tool failed on its panel, so such a request cannot go from passed to failed. So where the tool and the plugin keep the same rows of a group, a
     request the tool passed cannot fail through them. Where `runs-per-order` gives the plugin more
     kept rows of a group than the tool had, the pairing starts from other rows, and a request the
@@ -6275,8 +6617,10 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_missing = any(e['fault'] == MISSING_FAULT for e in here)
     check_aside = rs_stage in CHECK_STAGES and any(e['fault'] == ASIDE_FAULT for e in here)
     check_panel = rs_stage in CHECK_STAGES and any(e['fault'] == PANEL_FAULT for e in here)
+    check_yen = rs_stage in CHECK_STAGES and any(e['fault'] == YEN_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
     frame11_missing = number_missing = pairs_missing = marks_missing = kept_missing = aside_missing = panel_missing = 0
+    yen_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -6395,6 +6739,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 panel_missing += 1
                 missing = True
                 failed_rules.add(PANEL_FAULT)
+        if check_yen:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'),
+                          stages_of(line), own, rs_stage, line.get('check_input'))
+            if yen_wrong(probe):
+                yen_missing += 1
+                missing = True
+                failed_rules.add(YEN_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -6495,6 +6847,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'pairing with the format marks set aside not held: {aside_missing} requests')
     if check_panel:
         print(f"panel among the source's panels not held: {panel_missing} requests")
+    if check_yen:
+        print(f'yen sign and runs of spaces read not held: {yen_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -6521,6 +6875,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not kept_missing
         and not aside_missing
         and not panel_missing
+        and not yen_missing
     )
 
 

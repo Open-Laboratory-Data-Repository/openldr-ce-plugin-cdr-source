@@ -202,9 +202,10 @@ folder, and their `.partial` files, before it writes. They were made from the ol
 then prints two more blocks after the five stages:
 
 - `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here but the
-  pairing of `pairs-latest-runs` and `pairs-marks-aside`, the format marks of `format-marks` and the
-  panel of `panel-among-source-panels` (below). `--allowed` can name this stage or `check` for those
-  four faults only, and `check` for `information-missing-kept`:
+  pairing of `pairs-latest-runs` and `pairs-marks-aside`, the format marks of `format-marks`, the
+  panel of `panel-among-source-panels` and the yen sign and runs of spaces of `yen-and-spaces`
+  (below). `--allowed` can name this stage or `check` for those five faults only, and `check` for
+  `information-missing-kept`:
   an entry of another fault that does stops the run with exit code 2. The check alone reads the
   tool's kept rows, which lack a result "Information missing", so that fault moves nothing here.
 - `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
@@ -324,6 +325,7 @@ all its differing fields are listed under `fields different`.
 | `information-missing-kept` | The observations, the audit, the payload, FHIR and the whole plugin's check. A slot of the request's `tests` rows whose value, as the decoder reads it (as under `format-marks`), is "information missing", trimmed, case ignored, of a type other than 1, 2, 7 and 8 and a code other than `RJREA` and `RJREM`. Each such slot must be an item of the tool's `observations.all` that the plugin's `flatten` keeps and the tool's dropped, with that value, in a run that holds an item the tool kept, or the request fails. The kept and dropped runs are worked out again as under `runs-per-order` (below), each side with its own `flatten`. The tool's side is rebuilt with the rows kept: `kept` with each row in its place, where its run is kept, the items after it the tool's moved down one place (from the number rule's rebuild where `number-not-comment` gates the request), and the dropped runs' `observationCount`; the audit's `scanned_observations`, and the `panel_iterations_superseded` and `panel_specimen_mismatch` findings counted again, with the payload's block; in FHIR the documentation (Questionnaires, then QuestionnaireResponses) worked out again from the kept items, with the tool's patient, order and `authored`, the tool's own documentation being what the same function gives its kept items. A field the rebuild changes must equal the plugin's, or be a change another fault's rule allows on the rebuilt value. In the whole plugin's check: each (panel code, parameter code) group that holds a kept row with that text (the plugin's own observations `kept`; the tool kept none) is worked out again with the port of the result level, with the groups `format-marks` and `pairs-latest-runs` rebuild, the summary counted again and `passed` decided again; only `passed`, the summary, the count of rows and the rows of such a group may differ, each to the rebuilt value. It fails closed, and the request fails, where a kept row is not documentation (its lab result and Observation are not worked out again), is of an antibiotic or a microscopy count, or its parameter is kept in another panel too (findings of their own). On a request in the `runs-per-order` gate that rule decides: its recompute keeps the rows |
 | `pairs-marks-aside` | The two check blocks only, `check_alone` and `check`. A (panel code, parameter code) group of the check's result level that holds a kept text line (type 5 or 6) with a format mark in a text its `result` or `text_value` field compares, and whose tool's pairing leaves a row holding a v1 row whose status is not `match`. The kept rows and v1's rows are those of `pairs-latest-runs`. The group is worked out again with the port of the result level, which pairs in three attempts, the first that makes every row holding a v1 row a match winning: the tool's pairing (first unused v1 row whose `result` matches on the stored text, else the first unused), then the latest rows where `pairs-latest-runs` applies, then the tool's pairing again with the match test reading the `result` field as the check compares it: the stored text first and, in a text line, the source's marks set aside after that (on the source side only). If none wins, the tool's pairing stands. The tool's check is rebuilt with every marked or paired group worked out again, the summary counted again and `passed` decided again; in `check`, on a request in the gate of `information-missing-kept`, with that rule's groups too, so a request in several gates is held to the rebuild of all. Only these may differ under this rule, each to the rebuilt value: any field of a row of a group that takes the marks-aside pairing (its v1 column, its fields, its status), the summary and `passed`. The printed source values keep their marks. A group in the gate that does not take it must hold the tool's pairing. A group with no marked line, or whose tool's pairing passes, is outside the gate: any difference there fails |
 | `panel-among-source-panels` | The two check blocks only, `check_alone` and `check`. A request whose registration record (`raw.ndjson`) gives test orders, 7-byte slots from byte 187, the code the first 5 characters, Latin-1, NUL read as space, trimmed, a blank slot no order, whose first order matches none of the panel codes of the tool's own check (`v1.all_panel_codes`) and another order matches one, each pair compared as the check compares a panel: equal after a trim and lower-casing. The row is worked out again as `diff_record` gives it: the first panel against each v1 code in turn, then each later order, in the request's order, against each v1 code in turn, the first pair that matches kept. The row is `match`, the source the order that matched, v1 the code it matched, no reason, and the note `matched via DISA fallback candidate`, or `matched via DISA + v1 fallback candidate` when the code is not v1's first. The tool's own row must be the first order against v1's first code, `mismatch` with the reason `string differs`, or the request fails. The tool's check is rebuilt with that row, the request summary counted again from the rows, and `passed` decided again from the result level as the rules that move it rebuild it on the request (`information-missing-kept` in `check`, else every marked or paired group, else the groups `pairs-latest-runs` gates, else the tool's). Only these may differ under this rule, each to the rebuilt value: the panel row's source, v1, status, reason and note, the request summary's match and mismatch counts, and `passed`. A request whose first order is in v1, or none of whose orders is, or with no registration record, is outside the gate: any difference there fails |
+| `yen-and-spaces` | The two check blocks only, `check_alone` and `check`. A (panel code, parameter code) group of the check's result level that holds a kept text line (type 5 or 6) where a text its `result` or `text_value` field compares holds a run of two or more spaces (the source's with its marks set aside) or, on v1's side, a yen sign (U+00A5) or such a run; and a request whose v1 `clinical_info` (the tool's row's `openldr_v1`) holds a yen sign or such a run, or whose `clinical_info` candidates such a run. The candidates are the ones the check of the block was given: `Notes`, `NotesText`, `ClinicalDiagnosis` and `ClinicalDiagnosisText` of the tool's `check_input.fields` in `check_alone`, of the plugin's own request stage in `check`, there with frame 11's texts after them where frame 11 holds clinical text. The port of the result level compares a text line's `result` and `text_value` as the check does: the stored text, then the marks set aside, then on that text v1's yen sign read as a backslash and each run of spaces read as one, on both sides, taking only a match, with the reason `equal once a yen sign or a run of spaces is set aside` or `substring match once a yen sign or a run of spaces is set aside`. The pairing's match test does not read it (ruling Q4). `clinical_info` is worked out as `diff_record` gives it: the first candidate that matches as stored, else the first that matches so read, with its fallback note, else the first. The tool's own `clinical_info` row must be what its own inputs give as stored, or the request fails. The tool's check is rebuilt with the result level as the rules that move it rebuild it on the request (so each gated group worked out again), the `clinical_info` row where the second try gives it, the panel row where `panel-among-source-panels` moves it, the request summary counted again from those rows and `passed` decided again. Only these may differ under this rule, each to the rebuilt value: the status of a row of a gated group and the status and reason of its `result` and `text_value` fields, the `clinical_info` row's source, status, reason and note where the second try gives it, the counts of both summaries that can move, and `passed`. A source's yen sign is never read as a backslash. Codes, numbers, dates and every other field are outside the gate: any difference there fails |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -613,7 +615,8 @@ count:
   `ClinicalDiagnosisText`, or, where the row notes a `registration text` fallback, the frame 11
   text or the frame 12 text (when not blank) as the rows give them. The `clinical_info` row's
   status must also be what the check's loose rule (equal, or one inside the other, after a trim
-  and lower-casing) gives on the row's own `disa` and `openldr_v1`. In the payload, a lab
+  and lower-casing) gives on the row's own `disa` and `openldr_v1`, or a match where that gives
+  none and the rule's second try of `yen-and-spaces` gives one. In the payload, a lab
   request's `clinical_info` or `icd10_codes` is not the one the rule works out, or the plugin has
   no request stage. In FHIR, a ServiceRequest's note is not. A request whose texts should move and
   that equals the tool fails here.
@@ -675,7 +678,17 @@ count:
   field the rebuild changes does not hold. A request whose panel should move
   and that equals the tool fails here. In `check` the summary is counted from the plugin's own
   rows, so a request field another fix moves in the whole plugin, such as `clinical_info` from
-  frame 11, counts as the plugin holds it.
+  frame 11, counts as the plugin holds it. In both blocks the `clinical_info` row may also be the
+  one `yen-and-spaces` works out, and in `check_alone` the rebuild holds that row too.
+- `yen sign and runs of spaces read not held: N requests`, in each check block the allowed file
+  names `yen-and-spaces` for, on each request in that fault's gate: the tool's `clinical_info` row
+  is not what its own inputs give as stored; or the plugin's check has no twin, a gated group's
+  rows are not those worked out again, its result summary is not the count of its own rows, its
+  `clinical_info` row (at the tool's place) is not the row worked out, its request summary is not
+  counted from its own request rows, or its `passed` is not what its own request rows and result
+  rows give. In `check_alone` also a field the rebuild changes does not hold. A request whose group
+  or `clinical_info` should move and that equals the tool fails here, and so does one that moves a
+  field the second try does not match.
 
 Any count above 0 fails the run.
 
@@ -735,6 +748,20 @@ passed to failed, and its verdict may differ from the tool's without failing the
 must still hold. Where v1 holds none of the source's panels, the row stays the tool's: the first
 panel, a mismatch. On the real sample this is 10 requests, on each of which every v1 panel is one
 of the source's (design section 2).
+
+`yen-and-spaces` needs no forgiveness either. It is one more stated way the check decides
+differently from the old tool. Where a text line's `result` or `text_value`, or `clinical_info`,
+matches no v1 text as stored (in a text line, nor with the format marks set aside), the check
+tries once more with v1's yen sign (U+00A5) read as a backslash and each run of two or more spaces
+read as one, on both sides, and takes that only on a match. `clinical_info` tries all its
+candidates again in their order, so a later candidate that matches as stored still wins over an
+earlier one that would match only so read. A source's yen sign stays a yen sign, and no other
+character is read as another. The pairing's match test does not read it (ruling Q4), so the
+pairing of a group is the one it was; a field of a pair can move from a mismatch to a match and
+nothing else, and so can an attempt of the pairing that makes every v1 row a match. A request the
+tool passed cannot fail through it. On the real sample this is 11 requests: 9 where the source
+holds a backslash (byte 0x5C) and v1 a yen sign, 2 where the source holds runs of spaces that v1
+holds as one (design section 2).
 
 On a request in the gate of `format-marks` and of `number-not-comment` in the audit or the
 payload, the marks rule rebuilds the tool's side from the number rule's rebuild, so a field is
@@ -800,7 +827,7 @@ refused that path. A request that fails only at differences no rule lists, with 
 gets one line with `rule` null and its paths. A request where every rule holds writes no line.
 In the two check blocks the `stage` is `check_alone` or `check`. In `check`, layer 3, a difference
 fails nothing, so only a rule whose probe failed (`pairs-latest-runs`, `format-marks`,
-`information-missing-kept`, `pairs-marks-aside` or `panel-among-source-panels`) gets a line there. The
+`information-missing-kept`, `pairs-marks-aside`, `panel-among-source-panels` or `yen-and-spaces`) gets a line there. The
 last line is `{"summary": ...}`: how many requests the file names, the count of lines per stage and
 rule (`lines`), and per stage the count of the requests with a line of no rule (`unlisted`).
 

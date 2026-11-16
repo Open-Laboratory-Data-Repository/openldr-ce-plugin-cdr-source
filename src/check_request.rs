@@ -4,8 +4,8 @@
 //! reference, where the map and its own comments say otherwise.
 
 use crate::check_cmp::{
-    datetime, facility_name, icd10, is_empty, output_reason, string_ci, string_ci_loose, string_ci_strip_v1_prefix, ward,
-    Cell, Outcome, Status,
+    datetime, facility_name, icd10, is_empty, loose_yen_and_spaces, output_reason, string_ci, string_ci_loose, string_ci_strip_v1_prefix,
+    ward, Cell, Outcome, Status,
 };
 use crate::observations::js_string;
 use crate::request::Request;
@@ -266,6 +266,12 @@ fn clinical_info(src: &SourceFields, mut def: Def) -> Def {
     def
 }
 
+/// Not the tool's (catalogue A25). The first pair of `def`, source candidate by source candidate,
+/// that `loose_yen_and_spaces` makes a match: its answer and the two indexes.
+fn yen_and_spaces_pair(def: &Def) -> Option<(Outcome, usize, usize)> {
+    def.source.iter().enumerate().find_map(|(i, s)| def.v1.iter().enumerate().find_map(|(j, v)| loose_yen_and_spaces(s, v).map(|o| (o, i, j))))
+}
+
 /// `diffRecord` (`diff.ts:36-115`). For each field, pair (0,0) is tried first. Then every other
 /// pair, source candidate by source candidate, until one matches. The loop checks for a match
 /// only after finishing a source candidate's v1 candidates, so when pair (0,0) already matches, a
@@ -297,6 +303,19 @@ pub fn diff_record(src: &SourceFields, twin: &Twin, format: PocFormat) -> Reques
             }
             if result.status == Status::Match {
                 break;
+            }
+        }
+        // Not the tool's (catalogue A25): a loose field (`clinical_info`) that no pair matched is
+        // tried again pair by pair in the same order, v1's yen sign read as a backslash and runs of
+        // spaces as one. Only a match is taken, so a field that matched as stored is untouched.
+        if result.status != Status::Match && matches!(def.rule, Rule::Loose) {
+            if let Some((alt, i, j)) = yen_and_spaces_pair(&def) {
+                result = alt;
+                chosen_source = def.source[i].clone();
+                chosen_v1 = def.v1[j].clone();
+                source_fallback = i > 0;
+                v1_fallback = j > 0;
+                own = i >= def.own_from;
             }
         }
         // `diff.ts:80-93`: the comment says every source candidate, the code looks at the first.
@@ -715,6 +734,98 @@ mod tests {
         // The same with the frame 11 text as clinical information matches on it.
         let s = SourceFields { frame_11_clinical: Some("Cough".to_string()), ..s };
         assert_eq!(clinical_against(&s, "Cough").0["status"], json!("match"));
+    }
+
+    // ---- yen-and-spaces ----
+    //
+    // `\` is U+005C and `¥` U+00A5. Each expected row is worked out by hand from `diff_record`:
+    // the loop as stored first; only where no pair matches, every pair again in the same order with
+    // v1's yen sign read as a backslash and each run of two or more spaces read as one
+    // (`yen_and_spaces_aside`), by `string_ci_loose`, the first match kept, with its fallback note.
+    // The printed pair is the one kept, as stored.
+
+    const YEN: &str = "equal once a yen sign or a run of spaces is set aside";
+    const ONE_MISMATCH: &str = r#"{"total":13,"match":12,"mismatch":1,"only_disa":0,"only_v1":0}"#;
+    const DIFFERS: &str = "string differs (no substring overlap)";
+
+    fn notes(text: &str) -> SourceFields {
+        SourceFields { notes: Some(text.to_string()), ..base_source() }
+    }
+
+    #[test]
+    fn the_yen_and_spaces_rows_hold_for_clinical_info_too() {
+        let cases: [(&str, &str, &str, Option<&str>); 7] = [
+            ("1\\2", "1\u{a5}2", "match", Some(YEN)),
+            ("Word\\", "Word\u{a5} ", "match", Some(YEN)),
+            ("1\u{a5}2", "1\\2", "mismatch", Some(DIFFERS)),
+            ("a   b  c", "a b c", "match", Some(YEN)),
+            ("a b", "a   b", "match", Some(YEN)),
+            ("a b", "a b", "match", None),
+            ("a?b", "a\u{ba}b", "mismatch", Some(DIFFERS)),
+        ];
+        for (source, v1, status, reason) in cases {
+            let (row, summary) = clinical_against(&notes(source), v1);
+            let mut want = json!({"field":"clinical_info","status":status,"disa":source,"openldr_v1":v1});
+            if let Some(r) = reason {
+                want["reason"] = json!(r);
+            }
+            assert_eq!(row, want, "{source:?} against {v1:?}");
+            let counts = if status == "match" { ALL_MATCH } else { ONE_MISMATCH };
+            assert_eq!(summary, serde_json::from_str::<Value>(counts).unwrap(), "{source:?}");
+        }
+    }
+
+    /// Pinned from the code before this change (task-4-red-rust.txt). The notes, `1\2`, would
+    /// meet v1's `1¥2` once the yen is read as a backslash, but the diagnosis text, a later
+    /// candidate, matches as stored: the field is a match as stored, so the second try never runs.
+    #[test]
+    fn a_clinical_info_that_matches_as_stored_on_a_later_candidate_is_not_touched() {
+        let s = SourceFields { clinical_diagnosis_text: Some("1\u{a5}2".to_string()), ..notes("1\\2") };
+        let (row, _) = clinical_against(&s, "1\u{a5}2");
+        assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"1\u{a5}2","openldr_v1":"1\u{a5}2","note":"matched via DISA fallback candidate"}));
+        let mut v1 = base_row();
+        v1["ClinicalInfo"] = json!("1\u{a5}2");
+        assert_eq!(serde_json::to_string(&run(&s, &["A"], &v1)).unwrap(), PINNED_LATER);
+    }
+
+    const PINNED_LATER: &str = r#"{"fields":[{"disa":"FX001","field":"facility_code","openldr_v1":"FX001","status":"match"},{"disa":"Fake clinic","field":"facility_name","openldr_v1":"Fake clinic","status":"match"},{"disa":"W1","field":"ward","openldr_v1":"W1","status":"match"},{"disa":"A","field":"panel_code","openldr_v1":"A","status":"match"},{"disa":"S1","field":"specimen_code","openldr_v1":"S1","status":"match"},{"disa":"03/04/2019 07:00","field":"taken_at","openldr_v1":"2019-03-04T07:00:00.000Z","status":"match"},{"disa":"03/04/2019 07:00","field":"collected_at","openldr_v1":"2019-03-04T07:00:00.000Z","status":"match"},{"disa":"03/05/2019 09:20","field":"received_at","openldr_v1":"2019-03-05T09:20:00.000Z","status":"match"},{"disa":"R","field":"priority","openldr_v1":"R","status":"match"},{"disa":"F","field":"sex","openldr_v1":"F","status":"match"},{"disa":null,"field":"icd10","openldr_v1":null,"status":"match"},{"disa":null,"field":"therapy","openldr_v1":null,"status":"match"},{"disa":"1¥2","field":"clinical_info","note":"matched via DISA fallback candidate","openldr_v1":"1¥2","status":"match"}],"summary":{"match":13,"mismatch":0,"only_disa":0,"only_v1":0,"total":13}}"#;
+
+    #[test]
+    fn the_second_try_keeps_the_first_pair_that_matches_with_its_note() {
+        // The notes meet nothing; the notes text meets v1 once its run of spaces is one.
+        let s = SourceFields { notes_text: Some("a  b".to_string()), ..notes("Other") };
+        let (row, summary) = clinical_against(&s, "a b");
+        assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"a  b","openldr_v1":"a b","reason":YEN,"note":"matched via DISA fallback candidate"}));
+        assert_eq!(summary, serde_json::from_str::<Value>(ALL_MATCH).unwrap());
+        // No pair matches either way: the first pair, as today.
+        let (row, summary) = clinical_against(&s, "x  y");
+        assert_eq!(row, json!({"field":"clinical_info","status":"mismatch","disa":"Other","openldr_v1":"x  y","reason":DIFFERS}));
+        assert_eq!(summary, serde_json::from_str::<Value>(ONE_MISMATCH).unwrap());
+        // A substring once v1's yen is read: the joined frame texts come before frame 11's own.
+        let s = SourceFields {
+            clinical_diagnosis_text: Some("Cough\\; Pneumonia".to_string()),
+            frame_11_clinical: Some("Cough\\".to_string()),
+            frame_12_clinical: Some("Pneumonia".to_string()),
+            ..base_source()
+        };
+        let (row, _) = clinical_against(&s, "Cough\u{a5} ");
+        let inside = "substring match once a yen sign or a run of spaces is set aside";
+        assert_eq!(row, json!({"field":"clinical_info","status":"match","disa":"Cough\\; Pneumonia","openldr_v1":"Cough\u{a5} ","reason":inside,"note":"matched via DISA fallback candidate"}));
+    }
+
+    #[test]
+    fn no_other_request_field_reads_the_yen_sign_or_the_spaces() {
+        let mut s = base_source();
+        s.ward = Some("W  1".to_string());
+        s.facility_name = Some("Fake  clinic".to_string());
+        s.therapy = Some("1\\2".to_string());
+        let mut row = base_row();
+        row["LIMSPointOfCareDesc"] = json!("Fake clinic~W 1");
+        row["Therapy"] = json!("1\u{a5}2");
+        let d = run(&s, &["A"], &row);
+        assert_eq!(field(&d, "ward"), json!({"field":"ward","status":"mismatch","disa":"W  1","openldr_v1":"W 1","reason":DIFFERS}));
+        assert_eq!(field(&d, "facility_name"), json!({"field":"facility_name","status":"mismatch","disa":"Fake  clinic","openldr_v1":"Fake clinic","reason":DIFFERS}));
+        assert_eq!(field(&d, "therapy"), json!({"field":"therapy","status":"mismatch","disa":"1\\2","openldr_v1":"1\u{a5}2","reason":"string differs"}));
     }
 
     #[test]
