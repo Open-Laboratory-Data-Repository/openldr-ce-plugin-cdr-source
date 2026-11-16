@@ -12,7 +12,7 @@ export const pt: Guide = {
     {
       id: 'before',
       title: 'Antes de começar',
-      lead: 'Um administrador prepara isto uma vez no estúdio. Precisa da função lab_admin para abrir esta página.',
+      lead: 'Um administrador prepara isto uma vez no studio. Precisa da função lab_admin para abrir esta página.',
       blocks: [
         { para: ['Este plugin lê dois tipos de base de dados de origem, a de um sistema de laboratório e a do OpenLDR v1. Só descodifica um sistema de laboratório para os locais para os quais tem um perfil. Hoje tem um perfil: ', { ui: 'check.site.tanzania' }, '. Um local de sistema de laboratório sem perfil não pode ser verificado até ser acrescentado um perfil ao plugin.'] },
         { steps: [
@@ -91,7 +91,7 @@ export const pt: Guide = {
           ['Por baixo, ', { ui: 'check.reference' }, ' indica a referência do local. Se não houver, a linha diz ', { ui: 'check.referenceNone' }, ' Não escolhe a referência: cada verificação usa a única referência do local.'],
           ['Abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.settings' }, '.'],
           ['Em ', { ui: 'check.opt.site' }, ', escolha o perfil do seu local. A página só mostra os perfis que o plugin tem.'],
-          ['Escreva o ', { ui: 'check.opt.labCode' }, '. O ', { ui: 'check.opt.labName' }, ' é opcional.'],
+          ['Escreva o ', { ui: 'check.opt.labCode' }, '. Cada origem tem o seu próprio código. O ', { ui: 'check.opt.labName' }, ' é opcional.'],
           ['Em ', { ui: 'check.opt.tz' }, ', escreva a diferença do laboratório em relação a UTC, por exemplo ', { code: '+03:00' }, '.'],
           ['Confirme que ', { ui: 'check.opt.requestIdPrefix' }, ' é o prefixo com que a referência foi lida. A página preenche-o a partir da referência.'],
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'check.start' }, '.'],
@@ -100,7 +100,8 @@ export const pt: Guide = {
         { para: ['Para uma origem OpenLDR v1, a página mostra ', { ui: 'check.v1NotCompared' }, ' no lugar da referência, e as definições pedem apenas o ', { ui: 'check.opt.tz' }, '.'] },
         { para: ['Se o repositório antigo escrever o local de atendimento a começar pelo distrito, escolha ', { ui: 'check.poc.district_facility_ward' }, ' em ', { ui: 'check.opt.pocFormat' }, ' antes de iniciar.'] },
         { para: ['Para parar uma verificação, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.stop' }, '. A verificação acaba a página de pedidos em curso e depois fica parada.'] },
-        { para: ['Quando uma verificação parou, terminou ou falhou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma origem, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },
+        { para: ['Quando uma verificação terminou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma origem, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },
+        { para: ['Quando uma verificação parou ou falhou, o menu mostra ', { ui: 'check.continue' }, ' e ', { ui: 'check.restartFromFirst' }, '. ', { ui: 'check.continue' }, ' continua de onde a verificação parou, e mantém as contagens e os pedidos retidos. ', { ui: 'check.restartFromFirst' }, ' começa no primeiro pedido, com contagens novas. Uma verificação também começa no primeiro pedido quando as opções ou a referência mudaram, ou quando a origem ou a referência foi lida de novo. Depois de iniciar, o separador diz o que aconteceu.'] },
       ],
     },
     {
@@ -113,12 +114,12 @@ export const pt: Guide = {
           { term: [{ ui: 'check.count.read' }], text: ['O número de pedidos que a verificação já leu da origem.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Estes pedidos passaram e estão guardados no OpenLDR.'] },
           { term: [{ ui: 'check.count.held' }], text: ['Estes pedidos não são guardados. Cada um fica, com o motivo, no separador ', { ui: 'tab.held' }, '.'] },
-          { term: [{ ui: 'check.count.failed' }], text: ['O plugin não conseguiu descodificar estes pedidos. Cada um aparece no separador ', { ui: 'tab.held' }, ' com um código de erro.'] },
+          { term: [{ ui: 'check.count.failed' }], text: ['O plugin não conseguiu descodificar estes pedidos, ou o OpenLDR não conseguiu guardá-los. Um pedido que o plugin não conseguiu descodificar aparece no separador ', { ui: 'tab.held' }, ' com um código de erro.'] },
         ] },
         { para: ['A ', { ui: 'check.labelsHeading' }, ' separa os pedidos pelo que a verificação encontrou:'] },
         { terms: [
           { term: [{ ui: 'label.passed' }], text: ['As regras não encontraram nenhum erro, e o pedido é igual à referência.'] },
-          { term: [{ ui: 'label.unchecked' }], text: ['As regras não encontraram nenhum erro, mas não foi encontrado nenhum pedido de referência para comparar.'] },
+          { term: [{ ui: 'label.unchecked' }], text: ['As regras não encontraram nenhum erro, e o pedido é guardado. Não foi comparado: o local não tem referência, a origem é OpenLDR v1, ou a referência não tem um pedido correspondente.'] },
           { term: [{ ui: 'label.held_rules' }], text: ['As regras do plugin encontraram um erro no pedido.'] },
           { term: [{ ui: 'label.held_check' }], text: ['O pedido é diferente da referência.'] },
           { term: [{ ui: 'label.held_both' }], text: ['As regras encontraram um erro, e o pedido é diferente da referência.'] },
@@ -147,14 +148,14 @@ export const pt: Guide = {
     {
       id: 'share',
       title: 'Partilhar o que ficou retido',
-      lead: 'Cada exportação guarda um ficheiro CSV. Abra o menu de três pontos, escolha a exportação e guarde o ficheiro. As exportações dos pedidos retidos seguem as listas por cima da tabela. Com um laboratório escolhido, o nome do ficheiro tem o seu código.',
+      lead: 'Cada exportação guarda um ficheiro CSV. Abra o menu de três pontos, escolha a exportação e guarde o ficheiro. As exportações dos pedidos retidos seguem as listas por cima da tabela. Com um laboratório escolhido, o nome do ficheiro tem o seu código. Enquanto a verificação da origem decorre, a página recusa estas exportações: espere que termine, ou pare-a.',
       blocks: [
         { terms: [
           { term: [{ ui: 'export.summary' }], text: ['No menu do separador ', { ui: 'tab.check' }, '. As quatro contagens, a distribuição, o estado, as horas de início e de fim, a origem, a referência e as opções da verificação. Esta exportação abrange sempre toda a origem, mesmo quando um só laboratório está selecionado. Quando o OpenLDR conta por laboratório, junta uma linha por laboratório.'] },
           { term: [{ ui: 'export.list' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. Uma linha por pedido retido no motivo e no laboratório escolhidos: o identificador, o motivo, o código de erro e quando ficou retido.'] },
           { term: [{ ui: 'export.page' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. As constatações dos pedidos da página que está a ver, só com os campos e resultados diferentes.'] },
           { term: [{ ui: 'export.all' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. O mesmo, para todos os pedidos retidos no motivo e no laboratório escolhidos. Acima de 50 000 pedidos, a página pergunta primeiro. Escolha ', { ui: 'export.bigYes' }, ' para continuar, ou ', { ui: 'copy.cancel' }, ' para parar. Enquanto a exportação lê, o menu de três pontos mostra ', { ui: 'export.cancel' }, '. Escolha-o para parar. Nesse caso nada é guardado.'] },
-          { term: [{ ui: 'export.request' }], text: ['No menu de três pontos de um pedido aberto. As suas constatações e todos os campos e resultados, incluindo os iguais.'] },
+          { term: [{ ui: 'export.request' }], text: ['No menu de três pontos de um pedido aberto. As suas constatações, e todos os campos e resultados da verificação, incluindo os que coincidem.'] },
         ] },
         { para: ['Estes ficheiros contêm dados de doentes. Guarde-os como guarda qualquer processo clínico, e partilhe-os só com quem tem autorização para os ver.'] },
         { para: ['Se o menu não mostrar nenhuma exportação, este OpenLDR ainda não consegue guardar ficheiros.'] },
@@ -170,7 +171,7 @@ export const pt: Guide = {
           { term: [{ ui: 'copy.status.failed' }], text: ['A linha mostra o último erro. Corrija a causa, abra o menu de três pontos da linha e escolha ', { ui: 'copy.readAgain' }, '. A leitura continua onde parou. Não lê de novo os conjuntos já terminados.'] },
           { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Algumas chaves não puderam ser lidas. São tentadas de novo no fim de cada passagem e sempre que a leitura é iniciada. Para as tentar já, escolha ', { ui: 'copy.readAgain' }, ' no menu da linha. Só essas chaves são lidas de novo a partir da base de dados.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['O servidor teve uma falha na base de dados. A verificação espera e lê de novo a mesma página, até 5 vezes. Não precisa de fazer nada.'] },
-          { term: [{ ui: 'check.status.failed' }], text: ['A falha continuou depois de 5 tentativas e a verificação parou. A linha de estado mostra o último erro. Corrija a causa e escolha ', { ui: 'check.restart' }, '.'] },
+          { term: [{ ui: 'check.status.failed' }], text: ['A verificação parou, por uma falha na base de dados que continuou depois de 5 tentativas ou por outra causa. A linha de estado mostra o último erro. Corrija a causa e escolha ', { ui: 'check.continue' }, '. Continua de onde parou.'] },
           { term: ['O servidor reiniciou'], text: ['Não precisa de fazer nada. Uma leitura continua sozinha, e uma verificação retoma após cerca de dois minutos.'] },
           { term: [{ ui: 'check.startError' }], text: ['O servidor recusou o início, e a linha diz porquê. Uma verificação só começa sobre uma origem terminada, com uma referência terminada ou sem referência. Depois de uma atualização do plugin que muda o que é lido, é preciso ler a origem de novo primeiro. Veja ', { see: 'after-fix', text: 'Depois de uma correção do plugin' }, '.'] },
           { term: [{ ui: 'run.actionError' }], text: ['Uma origem ou a referência não pode ser lida de novo nem removida enquanto corre uma verificação que a usa. Espere que a verificação termine, ou pare-a no separador ', { ui: 'tab.check' }, '.'] },

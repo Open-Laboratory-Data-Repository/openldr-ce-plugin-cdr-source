@@ -116,3 +116,13 @@ describe('an OpenLDR v1 source in the readme (P8)', () => {
     expect(guide).not.toMatch(/coming|comes later|next piece|not yet read/i);
   });
 });
+
+// The final fix wave: the readme says a stopped check carries on (design 11.1).
+describe('the readme after the final fix wave', () => {
+  it('names Continue check in step 9, and no longer calls a source a lab system’s records', () => {
+    const step9 = guide.split('\n').find((l) => l.startsWith('9. ')) ?? '';
+    expect(step9).toMatch(/\*\*Continue check\*\*/);
+    expect(step9).toMatch(/\*\*Start again from the first request\*\*/);
+    expect(guide).not.toMatch(/A source holds a lab system's records/);
+  });
+});

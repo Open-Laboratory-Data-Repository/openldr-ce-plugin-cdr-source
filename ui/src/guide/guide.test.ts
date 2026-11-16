@@ -290,3 +290,33 @@ describe('an OpenLDR v1 source (P8)', () => {
     }
   });
 });
+
+// The final fix wave: a stopped or failed check carries on (design 11.1), and each source has its
+// own laboratory code (M14).
+describe('the guide after the final fix wave', () => {
+  const section = (g: Guide, id: string) => g.sections.find((x) => x.id === id)!;
+  const keysOf = (g: Guide, id: string) => section(g, id).blocks.flatMap(lines).flat().flatMap((p) => (typeof p !== 'string' && 'ui' in p ? [p.ui] : []));
+  const textOf = (g: Guide, id: string) => section(g, id).blocks.flatMap(lines).flat().map((p) => (typeof p === 'string' ? p : '')).join(' ');
+
+  it('names Continue check and Start again from the first request where a check runs and where it stops', () => {
+    for (const locale of LOCALES) {
+      const g = guides[locale];
+      expect(keysOf(g, 'run-check'), locale).toEqual(expect.arrayContaining(['check.continue', 'check.restartFromFirst', 'check.restart']));
+      expect(keysOf(g, 'stops'), locale).toContain('check.continue');
+      expect(keysOf(g, 'stops'), locale).not.toContain('check.restart');
+    }
+    expect(textOf(guides.en, 'run-check')).toMatch(/carries on from where the check stopped/);
+    expect(textOf(guides.en, 'run-check')).not.toMatch(/Once a check has stopped, finished or failed/);
+  });
+
+  it('says each source has its own laboratory code, in every language', () => {
+    expect(textOf(guides.en, 'run-check')).toMatch(/Each source has its own code/);
+    expect(textOf(guides.fr, 'run-check')).toMatch(/Chaque source a son propre code/);
+    expect(textOf(guides.pt, 'run-check')).toMatch(/Cada origem tem o seu próprio código/);
+  });
+
+  it('says a request not compared is saved, and names the studio as CE does in Portuguese (M16)', () => {
+    expect(plain(guides.en).join('\n')).toMatch(/the request is saved\. It was not compared/);
+    expect(plain(guides.pt).join('\n')).not.toMatch(/estúdio/);
+  });
+});

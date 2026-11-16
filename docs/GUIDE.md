@@ -13,7 +13,7 @@ The server does the work. You can leave the page while a source is read or a che
 - Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
 - The `lab_admin` role, to open the plugin's page.
 
-Each connector is a **Source** or the **Reference**. A source holds a lab system's records, which are imported. Its kind is **Lab system** or **OpenLDR v1**. The reference holds the records of **OpenLDR v1**, the old repository, and each lab-system source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. An OpenLDR v1 source is not compared, and a site with a reference cannot have one. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
+Each connector is a **Source** or the **Reference**. A source holds records that are imported. Its kind is **Lab system** or **OpenLDR v1**. The reference holds the records of **OpenLDR v1**, the old repository, and each lab-system source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. An OpenLDR v1 source is not compared, and a site with a reference cannot have one. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
 
 ## First steps
 
@@ -21,11 +21,11 @@ Each connector is a **Source** or the **Reference**. A source holds a lab system
 2. **Add a source.** On the Sources tab, open the dots menu on the tab line and select **Add source or reference**. Choose the lab system's connector, **Source** and **Lab system**, then select **Start reading** in the sheet's menu.
 3. **Add an OpenLDR v1 source.** Skip this when the site has a reference. In the same sheet, choose the OpenLDR v1 database's connector, **Source** and **OpenLDR v1**. Leave **Database** empty to use OpenLDRData. Turn off **Patients table** or **ASTResults table** when the database has no such table, then select **Start reading** in the sheet's menu. If a read fails because a table is missing, remove the source from its row menu and add it again with that switch off.
 4. **Add the reference.** Do the same with the old repository's connector and **Reference**, whose kind is **OpenLDR v1**, and type the **Request id prefix**. Skip this when the site has none.
-5. **Run a check.** On the Processing tab, choose the source under **Source**. **Reference** shows the site's one reference, or says the site has none. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu. For an OpenLDR v1 source the page says it is not compared, and the settings ask for the **Time zone** only.
+5. **Run a check.** On the Processing tab, choose the source under **Source**. **Reference** shows the site's one reference, or says the site has none. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu. Each source has its own settings and its own **Laboratory code**. For an OpenLDR v1 source the page says it is not compared, and the settings ask for the **Time zone** only.
 6. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
-7. **Work through held requests.** On the Feedback tab, choose a reason, and a **Laboratory** when OpenLDR counts by laboratory, open a request, and read its findings and how it compares with the reference. Differences come first. For an OpenLDR v1 source, a request whose dates are out of order is held back, and it shows here with a finding that names the dates.
-8. **Share what was held.** Each export in the dots menu saves a CSV file, and follows the lists above the table. With a laboratory chosen, the file name holds its code. These files hold patient values.
-9. **When something stops.** A reading that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
+7. **Work through held requests.** On the Feedback tab, choose a reason, and a **Laboratory** when OpenLDR counts by laboratory, open a request, and read its findings and, where it was compared, how it compares with the reference. Differences come first. For an OpenLDR v1 source, a request whose dates are out of order is held back, and it shows here with a finding that names the dates.
+8. **Share what was held.** Each export in the dots menu saves a CSV file, and follows the lists above the table. With a laboratory chosen, the file name holds its code. While the check of that source runs, the page refuses these exports. These files hold patient values.
+9. **When something stops.** A reading that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries, or for another cause. Fix the cause, then select **Continue check** on the Processing tab: it carries on from where it stopped, with its counts kept. **Start again from the first request** begins anew.
 10. **After a fix to the plugin.** If the fix changes how requests are decoded or which rules hold them, select **Start again** on the Processing tab. The check runs over the same source, and its database is not read. If the fix changes what the plugin reads, a check refuses the source until it is read again. Select **Read again** in the source's row menu. The page asks which sets will be read again from the start; select **Read again** to confirm. Only the sets whose statements changed are emptied and read from the source again, which for a large database can take hours or days.
 
 ## What the counts mean
@@ -37,7 +37,7 @@ The counts cover the whole source. A Laboratory picker appears above them only w
 | Read | The check has read it from the source. |
 | Saved | It passed and is saved in OpenLDR. |
 | Held back | It is not saved. It is kept, with why, on the Feedback tab. |
-| Failed | The plugin could not decode it. It is listed on the Feedback tab with an error code. |
+| Failed | The plugin could not decode it, or OpenLDR could not save it. A request that could not be decoded is listed on the Feedback tab with an error code. |
 
 ## The full guide
 
