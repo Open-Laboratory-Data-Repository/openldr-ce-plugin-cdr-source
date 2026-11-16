@@ -292,17 +292,15 @@ fn is_stray_status_flag(t: u32, value: &ObsValue, raw_value: &str) -> bool {
     (t == 5 || t == 6) && trimmed == js_trim(raw_value)
 }
 
-/// `isInformationMissingSentinel` at `result-mapping.ts:133-136`.
-fn is_information_missing(value: &ObsValue) -> bool {
-    matches!(value, ObsValue::Text(s) if js_trim(s).to_lowercase() == "information missing")
-}
-
 /// The two rejection codes, from `result-mapping.ts:601` and `:675-678`.
 const REJECTION_REASON: &str = "RJREA";
 const REJECTION_MEMO: &str = "RJREM";
 
 /// `flattenDisa` at `result-mapping.ts:567-619`: one observation per result item, in run order.
-/// Unless `include_empty`, the items the toolchain drops are left out.
+/// Unless `include_empty`, the items the toolchain drops are left out, but one: the toolchain also
+/// dropped a result whose text is "Information missing" (`isInformationMissingSentinel` at
+/// `result-mapping.ts:133-136`), and v1 holds that row. It is kept here like any other result
+/// (catalogue A22).
 pub fn flatten(req: &Request, include_empty: bool) -> Vec<Obs> {
     let mut out = Vec::new();
     for run in &req.test_runs {
@@ -327,7 +325,7 @@ pub fn flatten(req: &Request, include_empty: bool) -> Vec<Obs> {
                 if !item.resulted && !coded_fallback {
                     continue;
                 }
-                if is_stray_status_flag(t, &value, &item.raw_value) || is_information_missing(&value) {
+                if is_stray_status_flag(t, &value, &item.raw_value) {
                     continue;
                 }
                 if param_code == REJECTION_REASON || param_code == REJECTION_MEMO {
@@ -969,12 +967,14 @@ mod tests {
         ];
         let req = request_with(vec![run(" P1 ", f64::NAN, Option::None, items)]);
         let kept = flatten(&req, false);
-        assert_eq!(codes(&kept), vec!["A", "C2", "D", "T1", "U2", "V"]);
+        // `E`, the text "Information missing", is kept now (catalogue A22); the toolchain dropped it.
+        assert_eq!(codes(&kept), vec!["A", "C2", "D", "E", "T1", "U2", "V"]);
         let a = &kept[0];
         assert_eq!((a.panel_code.as_str(), a.panel_index, a.order_index), ("P1", 0.0, 1));
         assert_eq!((a.value.clone(), a.value_str.as_str(), a.raw_value.as_str()), (ObsValue::Number(4.5), "4.5", "\u{1}"));
         assert_eq!((a.type_char, a.resulted, a.param_desc.as_deref()), ('\u{1}', true, Some(" A  desc")));
         assert_eq!(kept[2].order_index, 5);
+        assert_eq!((kept[3].order_index, kept[3].value_str.as_str()), (6, "Information MISSING"));
 
         let all = flatten(&req, true);
         assert_eq!(all.len(), 16);
@@ -983,6 +983,42 @@ mod tests {
         assert!(matches!(b.value, ObsValue::Number(n) if n.is_nan()));
         assert_eq!(b.value_str, "NaN");
         assert_eq!(all[5].value_str, "Information MISSING");
+    }
+
+    /// One run of `items` through `flatten(req, false)`.
+    fn kept_of(items: Vec<ResultItem>) -> Vec<Obs> {
+        flatten(&request_with(vec![run("P", 1.0, Option::None, items)]), false)
+    }
+
+    #[test]
+    fn information_missing_is_kept() {
+        // Catalogue A22: the text is kept as stored, trimmed as every text is.
+        let kept = kept_of(vec![item("IM", 5, text(" Information MISSING "), "x", true)]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].param_code, "IM");
+        assert_eq!(kept[0].value_str, "Information MISSING");
+        assert_eq!(kept[0].value, ObsValue::Text(" Information MISSING ".into()));
+    }
+
+    #[test]
+    fn information_missing_in_a_coded_slot_is_kept() {
+        let kept = kept_of(vec![item("IC", 3, text("Information missing"), "12", true)]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].raw_value, "12");
+        assert_eq!(kept[0].value_str, "Information missing");
+        assert_eq!(kept[0].type_char, '\u{3}');
+    }
+
+    #[test]
+    fn an_unresulted_information_missing_is_still_dropped() {
+        // Not resulted and not coded: dropped by the unresulted rule, as any such text is.
+        assert!(kept_of(vec![item("IU", 5, text("Information missing"), "", false)]).is_empty());
+    }
+
+    #[test]
+    fn a_stray_status_flag_is_still_dropped() {
+        // One character of type 5 that is its own raw text, trimmed: the existing case `C`.
+        assert!(kept_of(vec![item("C", 5, text("F"), " F ", true)]).is_empty());
     }
 
     #[test]

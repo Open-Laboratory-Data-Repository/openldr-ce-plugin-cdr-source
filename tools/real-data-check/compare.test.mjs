@@ -3026,10 +3026,11 @@ test('explain: a request where the runs rule fails is explained by shape, with n
   // The runs rule fails in the observations only: the audit and the payload hold the right runs.
   // Other rules that list a differing path and refuse it get their own line: in the request only
   // middle-name, in the observations the context, exponent and number rules, which list the value
-  // paths.
+  // paths, and information-missing-kept, which lists the kept list's paths.
   assert.deepEqual(out.rows.filter((l) => l.rule === 'runs-per-order').map((l) => l.stage), ['observations']);
   assert.deepEqual(out.rows.filter((l) => l.stage === 'request').map((l) => l.rule), ['middle-name']);
-  assert.deepEqual(out.rows.filter((l) => l.stage === 'observations').map((l) => l.rule), ['context-9-to-13', 'exponent-zeros', 'runs-per-order', 'number-not-comment']);
+  assert.deepEqual(out.rows.filter((l) => l.stage === 'observations').map((l) => l.rule),
+    ['context-9-to-13', 'exponent-zeros', 'runs-per-order', 'number-not-comment', 'information-missing-kept']);
   // The payload's runs hold, and its one difference no rule allows is listed by no rule: one line
   // with no rule. Its other paths are the results the runs rule allows.
   const pay = out.rows.filter((l) => l.stage === 'payload');
@@ -5119,4 +5120,493 @@ test('explain: a request where the format-marks rule fails names the rule and ho
   // The audit's finding is refused by every rule that lists its paths; the payload has none.
   const named = out.rows.map((l) => `${l.stage} ${l.rule}`);
   assert.ok(named.includes('audit format-marks') && named.includes('payload format-marks'), named.join(', '));
+});
+
+// ---- information-missing-kept ----
+//
+// Made-up requests with a documentation panel, VLID run 1, whose two coded slots (type 3) read
+// through context 7 of the dictionary: FXQ01's raw bytes `123` give the comment "Information
+// missing", FXQ02's `Y` give "Made up yes". The tool dropped the first (`isInformationMissingSentinel`);
+// the plugin keeps it (catalogue A22). Every expected value is worked out by hand: the kept list
+// from `flatten` and `supersede` in `src/observations.rs`, the audit from `audit` and
+// `superseded_iterations` in `src/audit.rs`, the forms from `documentation_resources` in
+// `src/fhir.rs`, and the check's rows from `diff_results` and `RESULT_FIELDS` in
+// `src/check_results.rs`. A documentation result is no lab result, so the payload of these
+// requests does not move unless a finding counts the row.
+
+const MISSING_ALLOWED = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault === 'information-missing-kept');
+const IM = 'Information missing';
+const IM_STAGES = ['observations', 'audit', 'payload', 'fhir'];
+const IM_REQUEST_ID = 'TZDISAZZFIX00001';
+const IM_AUTHORED = '2019-03-04T07:05:00+03:00';
+const IM_DESC = { FXQ01: 'Made up question one', FXQ02: 'Made up question two' };
+const IM_DICT = {
+  params: [{ code: 'FXQ01', context: 7, description: IM_DESC.FXQ01 }, { code: 'FXQ02', context: 7, description: IM_DESC.FXQ02 }],
+  comments: [[7, '123', IM], [7, 'Y', 'Made up yes']],
+};
+
+/** A test row of `panel` run `index` whose slots are [code, type, raw text] in frames 2, 3, ..., then one NUL. */
+function imTest(slots, { panel = 'VLID', index = 1 } = {}) {
+  const body = Buffer.alloc(12 * slots.length + 1);
+  slots.forEach(([code, type, raw], k) => {
+    body.write(code, 12 * k, 'latin1');
+    body[12 * k + 5] = type;
+    body[12 * k + 6] = 1;
+    body.write(raw, 12 * k + 7, 'latin1');
+  });
+  return { TESTCODE: panel, TESTINDEX: index, DATESTAMP: RUN_DAYS[index - 1].slice(0, -1), TESTDATA_STATUS: Buffer.concat([Buffer.alloc(80), body]).toString('base64') };
+}
+const IM_SLOTS = [['FXQ01', 3, '123'], ['FXQ02', 3, 'Y']];
+/** A coded result at place `j` of VLID run `index`, as the observations list writes it. */
+const imItem = (j, code, value, raw, { index = 1, panel = 'VLID' } = {}) => ({
+  panelCode: panel, panelIndex: index, datestamp: RUN_DAYS[index - 1], orderIndex: j, paramCode: code, paramDesc: IM_DESC[code] ?? null,
+  value, valueStr: value, rawValue: raw, type: '\u0003', isResulted: true,
+});
+const IM_R = imItem(0, 'FXQ01', IM, '123');
+const IM_Q = imItem(1, 'FXQ02', 'Made up yes', 'Y');
+const ROUTED = {
+  class: 'routed_as_form', severity: 'info', message: '1 documentation panel(s) routed to the forms feed (no specimen required).',
+  panel_code: 'VLID', details: { documentation_panels: ['VLID'] },
+};
+const imWorst = (findings) => {
+  const order = ['info', 'warn', 'error'];
+  return findings.length ? order[Math.max(...findings.map((x) => order.indexOf(x.severity)))] : null;
+};
+/** The forms of the VLID items of `kept`: one Questionnaire and one QuestionnaireResponse. */
+function imForms(kept) {
+  const item = kept.filter((o) => o.panelCode === 'VLID').map((o) => ({ linkId: o.paramCode, text: IM_DESC[o.paramCode], answer: [{ valueString: o.valueStr }] }));
+  return [
+    { resourceType: 'Questionnaire', id: 'hiv-vl-documentation', url: 'urn:openldr:form:hiv_vl_documentation', name: 'hiv_vl_documentation', status: 'active' },
+    {
+      resourceType: 'QuestionnaireResponse', id: 'ZZPAT1-hiv-vl-documentation', status: 'completed', questionnaire: 'urn:openldr:form:hiv_vl_documentation',
+      subject: { reference: 'Patient/ZZPAT1' }, authored: IM_AUTHORED, basedOn: [{ reference: `ServiceRequest/${IM_REQUEST_ID}-obr1` }], item,
+    },
+  ];
+}
+/** One side's four stages: the observations, the audit with `findings`, a payload with no lab result, the forms. */
+function imSide({ all = [IM_R, IM_Q], kept, superseded = [], findings = [ROUTED], before = [] }) {
+  const worst = imWorst(findings);
+  return {
+    // Each list its own copies, so an edit of one list is not an edit of the other.
+    observations: { all: structuredClone(all), kept: structuredClone(kept), superseded },
+    audit: { anomalies: findings, max_severity: worst, scanned_observations: kept.length },
+    payload: {
+      patient: { patient_guid: 'ZZPAT1' }, lab_requests: [{ obr_set_id: 1, request_id: IM_REQUEST_ID, panel_code: { concept_code: 'VLID' } }], lab_results: [],
+      ...(findings.length ? { data_quality: { max_severity: worst, audited_at: NOW, anomalies: structuredClone(findings) } } : {}),
+    },
+    fhir: { resources: [{ resourceType: 'Patient', id: 'ZZPAT1' }, ...before, ...imForms(kept)] },
+  };
+}
+const IM_TOOL = imSide({ kept: [IM_Q] });
+const IM_PLUGIN = imSide({ kept: [IM_R, IM_Q] });
+
+// The check's rows of the two VLID groups. v1 holds both rows with their codes.
+const imV1 = (obx, code, rpt, coded) => ({
+  panelCode: 'VLID', obrSetId: 1, obxSetId: obx, obxSubId: 1, paramCode: code, paramDesc: null, rptResult: rpt,
+  codedValue: coded, resultType: null, abnormalFlag: null, rptRange: null, siValue: null, siUnits: null,
+});
+const V_R = imV1(1, 'FXQ01', IM, '123');
+const V_Q = imV1(2, 'FXQ02', 'Made up yes', 'Y');
+const imOpenldr = (r) => ({ ...openldrOf(r), coded_value: r.codedValue });
+const imDisa = (o) => ({ ...disaOf(o), param_desc: o.paramDesc, type_name: 'Coded Comment' });
+/**
+ * A coded result paired with v1's row of the same text and code. `result` matches on the text;
+ * `observation_desc` on the code, after the description fails; `coded_value` on the text; no
+ * number and no text line, so `numeric_value` and `text_value` are left out.
+ */
+const imPaired = (i, o, r) => ({
+  panel_code: 'VLID', param_code: o.paramCode, occurrence: i, status: 'match', disa: imDisa(o), openldr_v1: imOpenldr(r),
+  fields: [
+    { field: 'result', status: 'match', disa: o.valueStr, openldr_v1: r.rptResult },
+    { field: 'observation_desc', status: 'match', disa: o.paramDesc, openldr_v1: r.paramCode },
+    { field: 'coded_value', status: 'match', disa: o.valueStr, openldr_v1: r.rptResult },
+  ],
+});
+/** v1's row with no source row: its three fields that v1 fills, only in v1. */
+const imV1Only = (i, r) => ({
+  panel_code: 'VLID', param_code: r.paramCode, occurrence: i, status: 'only_v1', disa: null, openldr_v1: imOpenldr(r),
+  fields: [
+    { field: 'result', status: 'only_v1', disa: null, openldr_v1: r.rptResult },
+    { field: 'observation_desc', status: 'only_v1', disa: null, openldr_v1: r.paramCode },
+    { field: 'coded_value', status: 'only_v1', disa: null, openldr_v1: r.rptResult },
+  ],
+});
+const IM_V1 = [V_R, V_Q];
+const IM_CHECK = {
+  // The tool, and the check alone on the tool's kept rows: v1's FXQ01 row is only in v1.
+  tool: pairsCheck(IM_V1, [imV1Only(0, V_R), imPaired(0, IM_Q, V_Q)]),
+  // The whole plugin pairs its kept row with it.
+  plugin: pairsCheck(IM_V1, [imPaired(0, IM_R, V_R), imPaired(0, IM_Q, V_Q)]),
+};
+const SUMMARY_KEYS_JS = ['total', 'match', 'mismatch', 'only_disa', 'only_v1'].flatMap((k) => [`observations_${k}`, `fields_${k}`]);
+const missingNotHeld = (n) => new RegExp(`a result "Information missing" kept not held: ${n} requests`);
+const missingAllowed = (n) => new RegExp(`allowed information-missing-kept: requests ${n}, `);
+
+/**
+ * One request of the two sides in the four stages (and the check when `check` is given), the
+ * plugin's side changed by `edit`, with its raw rows and dictionary. In a twin run the tool's line
+ * holds the check and `check_input.kept` (the tool's kept rows), and rs-check.ndjson the check
+ * alone (`alone`, else the tool's check: the check alone reads the tool's rows).
+ */
+function imRun(tool, plugin, { edit = () => {}, tests = [imTest(IM_SLOTS)], texts = [], dict = IM_DICT, check, alone, allowed = ownAllowed, explain = false } = {}) {
+  const p = structuredClone({ ...plugin, ...(check ? { check: check.plugin } : {}) });
+  edit(p);
+  const d = temp();
+  const stagesOf = (s) => ({ request: { a: 1 }, ...Object.fromEntries(IM_STAGES.map((n) => [n, s[n]])) });
+  const ts = { key: 'ZZFIX00001', stages: { ...stagesOf(tool), ...(check ? { check: check.tool } : {}) }, ...(check ? { check_input: { fields: {}, kept: tool.observations.kept } } : {}) };
+  const rs = { key: 'ZZFIX00001', stages: { ...stagesOf(p), ...(check ? { check: p.check } : {}) } };
+  writeFileSync(join(d, 'ts.ndjson'), JSON.stringify(ts) + '\n');
+  writeFileSync(join(d, 'rs.ndjson'), JSON.stringify(rs) + '\n');
+  if (check) writeFileSync(join(d, 'rs-check.ndjson'), JSON.stringify({ key: 'ZZFIX00001', stages: { check_alone: alone ?? check.tool } }) + '\n');
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+  const rows = { births: [], tests, texts, registration: [{ REGDAT4_STATUS: regRecord([]).toString('base64') }] };
+  writeFileSync(join(d, 'raw.ndjson'), JSON.stringify({ key: 'ZZFIX00001', rows }) + '\n');
+  writeDict(d, dict.params, dict.comments);
+  return explain ? explained(d, allowed) : compareWith(d, allowed);
+}
+/** The run passes; the rule allows the request and its probe holds in each of `moved`, and every other stage is identical. */
+function missingPasses(r, moved) {
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of moved) {
+    assert.match(stageOnly(r.stdout, stage), missingAllowed(1), stage);
+    assert.match(stageOnly(r.stdout, stage), missingNotHeld(0), stage);
+  }
+}
+/** The run fails, and the rule's probe says so in `stage`. */
+function missingFailsAt(r, stage) {
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(stageOnly(r.stdout, stage), missingNotHeld(1), stage);
+}
+/**
+ * The run fails, and the rule allows nothing in `stage`: its probe failed, or the wrong value is at
+ * a field the rebuild leaves as the tool's (the item before it had the same value there), which no
+ * rule allows.
+ */
+function missingRefusedAt(r, stage, path) {
+  assert.equal(r.status, 1, `${stage} ${path} ${r.stdout}${r.stderr}`);
+  assert.match(stageOnly(r.stdout, stage), /allowed information-missing-kept: requests 0, fields 0/, `${stage} ${path}`);
+}
+
+test('information-missing-kept: the kept result moves the observations, the audit, the forms and the whole plugin\'s check', () => {
+  const r = imRun(IM_TOOL, IM_PLUGIN, { check: IM_CHECK });
+  missingPasses(r, ['observations', 'audit', 'fhir', 'check']);
+  // A documentation result is no lab result and no finding counts it: the payload is the tool's.
+  assert.match(stageOnly(r.stdout, 'payload'), /requests identical: 1\n/);
+  assert.match(stageOnly(r.stdout, 'payload'), missingNotHeld(0));
+  // The check alone reads the tool's kept rows, which lack it: the tool's check, and no rule allows anything.
+  assert.match(stageOnly(r.stdout, 'check_alone'), /requests identical: 1\n/);
+  assert.doesNotMatch(stageOnly(r.stdout, 'check_alone'), /information-missing-kept/);
+  assert.match(stageOnly(r.stdout, 'check'), /verdict failed in the tool, passed in the plugin: 1\n/);
+  // Without the allowed file the same request fails.
+  const plain = imRun(IM_TOOL, IM_PLUGIN, { check: IM_CHECK, allowed: null });
+  assert.equal(plain.status, 1, plain.stdout);
+  // The text is read trimmed, case ignored, from a text row too: a text result (type 5) whose frame
+  // row holds it in capitals between spaces is in the gate, and kept with the text trimmed.
+  const shout = '  INFORMATION missing ';
+  const t1 = { ...imItem(0, 'FXQ01', 'INFORMATION missing', ''), type: '\u0005' };
+  const rows = { tests: [imTest([['FXQ01', 5, ''], ['FXQ02', 3, 'Y']])], texts: [{ ...marksText(2, shout), TESTCODE: 'VLID' }] };
+  missingPasses(imRun(imSide({ all: [t1, IM_Q], kept: [IM_Q] }), imSide({ all: [t1, IM_Q], kept: [t1, IM_Q] }), rows), ['observations', 'audit', 'fhir']);
+});
+
+test('information-missing-kept: a result in a dropped run counts in that run\'s finding, in the audit and the payload', () => {
+  // VLID runs 1 and 2, each with FXQ02; run 1 also holds FXQ01, "Information missing". Run 2 is
+  // later and wins. The tool's dropped run 1 held one result; the plugin's holds two, so its
+  // `panel_iterations_superseded` finding counts two. The kept list and the forms do not move.
+  const q1 = imItem(1, 'FXQ02', 'Made up yes', 'Y');
+  const q2 = imItem(0, 'FXQ02', 'Made up yes', 'Y', { index: 2 });
+  const dropped = (n) => ({
+    class: 'panel_iterations_superseded', severity: 'info', message: `Panel "VLID" iteration 1 (${n} observation${n === 1 ? '' : 's'}) was superseded by iteration 2.`,
+    panel_code: 'VLID', panel_index: 1, details: { superseded_by_panel_index: 2, observation_count: n, panel_description: 'Made up form' },
+  });
+  const side = (n) => imSide({ all: [IM_R, q1, q2], kept: [q2], superseded: [{ panelCode: 'VLID', panelIndex: 1, supersededBy: 2, observationCount: n }], findings: [ROUTED, dropped(n)] });
+  const tests = [imTest(IM_SLOTS), imTest([['FXQ02', 3, 'Y']], { index: 2 })];
+  const r = imRun(side(1), side(2), { tests });
+  missingPasses(r, ['observations', 'audit', 'payload']);
+  assert.match(stageOnly(r.stdout, 'fhir'), /requests identical: 1\n/);
+});
+
+test('information-missing-kept: a wrong value at each allowed path fails the run', () => {
+  // Each edit goes to one stage of the plugin's side, at one generic path the allowed file lists.
+  const q1 = imItem(1, 'FXQ02', 'Made up yes', 'Y');
+  const q2 = imItem(0, 'FXQ02', 'Made up yes', 'Y', { index: 2 });
+  const dropped = (n) => ({
+    class: 'panel_iterations_superseded', severity: 'info', message: `Panel "VLID" iteration 1 (${n} observation${n === 1 ? '' : 's'}) was superseded by iteration 2.`,
+    panel_code: 'VLID', panel_index: 1, details: { superseded_by_panel_index: 2, observation_count: n, panel_description: 'Made up form' },
+  });
+  const sup = (n) => imSide({ all: [IM_R, q1, q2], kept: [q2], superseded: [{ panelCode: 'VLID', panelIndex: 1, supersededBy: 2, observationCount: n }], findings: [ROUTED, dropped(n)] });
+  const SUP = { tool: sup(1), plugin: sup(2), tests: [imTest(IM_SLOTS), imTest([['FXQ02', 3, 'Y']], { index: 2 })] };
+  const BASE = { tool: IM_TOOL, plugin: IM_PLUGIN, check: IM_CHECK };
+  const wrong = (v) => (v === null || v === undefined ? 'ZZ wrong' : typeof v === 'number' ? v + 7 : typeof v === 'boolean' ? !v : `${v} ZZ`);
+  const kept = (key) => [BASE, (p) => (p.observations.kept[0][key] = wrong(p.observations.kept[0][key]))];
+  const item = (change) => [BASE, (p) => change(p.fhir.resources[2].item[0])];
+  const finding = (stage, change) => [SUP, (p) => change(stage === 'audit' ? p.audit.anomalies[1] : p.payload.data_quality.anomalies[1])];
+  const row = (change) => [BASE, (p) => change(p.check.results.observations[0])];
+  const summary = (key) => [BASE, (p) => (p.check.results.summary[key] += 1)];
+  const edits = {
+    observations: {
+      '.kept[#len]': [BASE, (p) => p.observations.kept.push(structuredClone(IM_Q))],
+      '.kept[].datestamp': kept('datestamp'), '.kept[].isResulted': kept('isResulted'), '.kept[].orderIndex': kept('orderIndex'),
+      '.kept[].panelCode': kept('panelCode'), '.kept[].panelIndex': kept('panelIndex'), '.kept[].paramCode': kept('paramCode'),
+      '.kept[].paramDesc': kept('paramDesc'), '.kept[].rawValue': kept('rawValue'), '.kept[].type': kept('type'),
+      '.kept[].value': kept('value'), '.kept[].valueStr': kept('valueStr'),
+      '.superseded[].observationCount': [SUP, (p) => (p.observations.superseded[0].observationCount = 3)],
+    },
+    audit: {
+      '.scanned_observations': [BASE, (p) => (p.audit.scanned_observations = 3)],
+      '.anomalies[].message': finding('audit', (x) => (x.message = wrong(x.message))),
+      '.anomalies[].details.observation_count': finding('audit', (x) => (x.details.observation_count = 3)),
+    },
+    payload: {
+      '.data_quality.anomalies[].message': finding('payload', (x) => (x.message = wrong(x.message))),
+      '.data_quality.anomalies[].details.observation_count': finding('payload', (x) => (x.details.observation_count = 1)),
+    },
+    fhir: {
+      '.resources[].item[#len]': [BASE, (p) => p.fhir.resources[2].item.push(structuredClone(p.fhir.resources[2].item[1]))],
+      '.resources[].item[].linkId': item((x) => (x.linkId = 'FXQ09')),
+      '.resources[].item[].text': item((x) => (x.text = wrong(x.text))),
+      '.resources[].item[].answer[#len]': item((x) => x.answer.push({ valueString: 'Made up yes' })),
+      '.resources[].item[].answer[].valueString': item((x) => (x.answer[0].valueString = 'Information missing.')),
+      '.resources[].item[].answer[].valueDecimal': item((x) => (x.answer[0] = { valueDecimal: 123 })),
+    },
+    check: {
+      '.passed': [BASE, (p) => (p.check.passed = false)],
+      ...Object.fromEntries(SUMMARY_KEYS_JS.map((k) => [`.results.summary.${k}`, summary(k)])),
+      '.results.observations[#len]': [BASE, (p) => p.check.results.observations.splice(1, 0, structuredClone(p.check.results.observations[0]))],
+      '.results.observations[].panel_code': row((x) => (x.panel_code = 'VLIX')),
+      '.results.observations[].param_code': row((x) => (x.param_code = 'FXQ09')),
+      '.results.observations[].occurrence': row((x) => (x.occurrence = 1)),
+      '.results.observations[].status': row((x) => (x.status = 'mismatch')),
+      '.results.observations[].reason': row((x) => (x.reason = 'ZZ wrong')),
+      '.results.observations[].disa': row((x) => (x.disa = null)),
+      '.results.observations[].openldr_v1': row((x) => (x.openldr_v1 = null)),
+      ...Object.fromEntries(['panel_code', 'panel_index', 'order_index', 'param_code', 'param_desc', 'value', 'type', 'type_name', 'is_resulted']
+        .map((k) => [`.results.observations[].disa.${k}`, row((x) => (x.disa[k] = wrong(x.disa[k])))])),
+      '.results.observations[].fields[#len]': row((x) => x.fields.pop()),
+      ...Object.fromEntries(['field', 'status', 'disa', 'openldr_v1', 'reason']
+        .map((k) => [`.results.observations[].fields[].${k}`, row((x) => (x.fields[0][k] = k === 'status' ? 'mismatch' : wrong(x.fields[0][k])))])),
+    },
+  };
+  assert.deepEqual(MISSING_ALLOWED.map((e) => e.stage), ['observations', 'audit', 'payload', 'fhir', 'check']);
+  for (const { stage, paths } of MISSING_ALLOWED) {
+    assert.deepEqual([...paths].sort(), Object.keys(edits[stage]).sort(), stage);
+    for (const p of paths) {
+      const [c, edit] = edits[stage][p];
+      const r = imRun(c.tool, c.plugin, { edit, tests: c.tests, check: c.check });
+      missingRefusedAt(r, stage, p);
+    }
+  }
+});
+
+test('information-missing-kept: a gated request that did not move fails, each stage apart', () => {
+  for (const stage of ['observations', 'audit', 'fhir']) {
+    const r = imRun(IM_TOOL, IM_PLUGIN, { check: IM_CHECK, edit: (p) => (p[stage] = structuredClone(IM_TOOL[stage])) });
+    missingFailsAt(r, stage);
+  }
+  // The whole plugin's check still the tool's: the probe fails, and layer 3 fails the run on it.
+  missingFailsAt(imRun(IM_TOOL, IM_PLUGIN, { check: IM_CHECK, edit: (p) => (p.check = structuredClone(IM_CHECK.tool)) }), 'check');
+  // A row in a dropped run: its count still the tool's, in the observations, the audit or the payload.
+  const q1 = imItem(1, 'FXQ02', 'Made up yes', 'Y');
+  const q2 = imItem(0, 'FXQ02', 'Made up yes', 'Y', { index: 2 });
+  const dropped = (n) => ({
+    class: 'panel_iterations_superseded', severity: 'info', message: `Panel "VLID" iteration 1 (${n} observation${n === 1 ? '' : 's'}) was superseded by iteration 2.`,
+    panel_code: 'VLID', panel_index: 1, details: { superseded_by_panel_index: 2, observation_count: n, panel_description: 'Made up form' },
+  });
+  const sup = (n) => imSide({ all: [IM_R, q1, q2], kept: [q2], superseded: [{ panelCode: 'VLID', panelIndex: 1, supersededBy: 2, observationCount: n }], findings: [ROUTED, dropped(n)] });
+  const tests = [imTest(IM_SLOTS), imTest([['FXQ02', 3, 'Y']], { index: 2 })];
+  for (const stage of ['observations', 'audit', 'payload']) {
+    missingFailsAt(imRun(sup(1), sup(2), { tests, edit: (p) => (p[stage] = structuredClone(sup(1)[stage])) }), stage);
+  }
+});
+
+test('information-missing-kept: a text that is not "Information missing", or a run the rows do not give, is outside the gate', () => {
+  // The comment of `123` reads "Information missing." (a full stop): not the text, so the tool kept
+  // it too. Both sides keep it and nothing moves; a plugin that drops it differs and is refused.
+  const dot = { ...IM_DICT, comments: [[7, '123', 'Information missing.'], [7, 'Y', 'Made up yes']] };
+  const d1 = imItem(0, 'FXQ01', 'Information missing.', '123');
+  const kept = imSide({ all: [d1, IM_Q], kept: [d1, IM_Q] });
+  const same = imRun(kept, kept, { dict: dot });
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  assert.match(stageOnly(same.stdout, 'observations'), missingNotHeld(0));
+  const lost = imRun(kept, imSide({ all: [d1, IM_Q], kept: [IM_Q] }), { dict: dot });
+  assert.equal(lost.status, 1, lost.stdout);
+  assert.match(stageOnly(lost.stdout, 'observations'), missingAllowed(0));
+  // The plugin's kept row with no slot of the rows behind it: the rows give no such text, so
+  // nothing is in the gate and the kept row is refused.
+  const bare = imRun(IM_TOOL, IM_PLUGIN, { tests: [imTest([['FXQ02', 3, 'Y']])] });
+  assert.equal(bare.status, 1, bare.stdout);
+  assert.match(stageOnly(bare.stdout, 'observations'), missingAllowed(0));
+  // A slot the rows give, whose item the tool's `observations.all` lacks: the gate cannot be
+  // worked out, and the probe fails.
+  const unknown = imRun(imSide({ all: [IM_Q], kept: [IM_Q] }), imSide({ all: [IM_Q], kept: [IM_R, IM_Q] }));
+  missingFailsAt(unknown, 'observations');
+});
+
+test('information-missing-kept: a kept result outside a documentation panel fails closed in the payload and FHIR', () => {
+  // FXP01 is no form panel, so the kept row is a lab result and an Observation, which this rule
+  // does not work out again: its probe fails there, whatever the plugin holds (not proven: the
+  // shape has no row on the 20,000).
+  const p1 = { ...IM_R, panelCode: 'FXP01' };
+  const p2 = { ...IM_Q, panelCode: 'FXP01' };
+  const tests = [imTest(IM_SLOTS, { panel: 'FXP01' })];
+  const side = (kept) => {
+    const s = imSide({ all: [p1, p2], kept, findings: [] });
+    s.fhir.resources = [{ resourceType: 'Patient', id: 'ZZPAT1' }];
+    return s;
+  };
+  const r = imRun(side([p2]), side([p1, p2]), { tests });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(stageOnly(r.stdout, 'observations'), missingNotHeld(0));
+  for (const stage of ['payload', 'fhir']) assert.match(stageOnly(r.stdout, stage), missingNotHeld(1), stage);
+});
+
+test('information-missing-kept: beside format-marks on one request, each rule holds its own change, in every stage and both check blocks', () => {
+  // FXP01 run 1 holds one text line FXT01 with two marks (frame 2); VLID run 1 the two coded
+  // results. The plugin adds the marks finding after ROUTED (`result_format_marks`) and keeps
+  // FXQ01. The check: the marked line matches once its marks are set aside, in both blocks; the
+  // kept FXQ01 pairs with v1's row in the whole plugin only.
+  const line = { ...lineItem(0, 'FXT01', LINE_1), paramDesc: null };
+  const all = [line, IM_R, IM_Q];
+  const tool = imSide({ all, kept: [line, IM_Q] });
+  // A fresh finding: an earlier test edits the shared ONE_LINE in place.
+  const plugin = imSide({ all, kept: [line, IM_R, IM_Q], findings: [ROUTED, marksFinding(1, ['^B', '^S'])] });
+  const tv = textV1(1, 'Smear negative');
+  const v1 = [tv, V_R, V_Q];
+  const check = {
+    tool: pairsCheck(v1, [textPaired(0, line, tv, 'mismatch', PAIRS_DIFFERS), imV1Only(0, V_R), imPaired(0, IM_Q, V_Q)]),
+    plugin: pairsCheck(v1, [textPaired(0, line, tv, 'match', MARKS_ASIDE), imPaired(0, IM_R, V_R), imPaired(0, IM_Q, V_Q)]),
+  };
+  const alone = pairsCheck(v1, [textPaired(0, line, tv, 'match', MARKS_ASIDE), imV1Only(0, V_R), imPaired(0, IM_Q, V_Q)]);
+  const rows = {
+    tests: [marksTest([['FXT01', 5]]), imTest(IM_SLOTS)], texts: [marksText(2, LINE_1)],
+    dict: { params: [{ code: 'FXT01', context: 0 }, ...IM_DICT.params], comments: IM_DICT.comments }, check, alone,
+  };
+  const r = imRun(tool, plugin, rows);
+  missingPasses(r, ['observations', 'audit', 'fhir', 'check']);
+  for (const stage of ['audit', 'payload', 'check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), marksAllowed(1), stage);
+    assert.match(stageOnly(r.stdout, stage), marksNotHeld(0), stage);
+  }
+  // A wrong count of lines, the marks finding missing, a wrong count of kept results, the kept row
+  // missing, or the check's kept row still only in v1: the rule that owns it fails the run.
+  for (const [stage, edit, says] of [
+    ['audit', (p) => (p.audit.anomalies[1].details.lines = 2), marksNotHeld(1)],
+    ['payload', (p) => p.payload.data_quality.anomalies.splice(1, 1), marksNotHeld(1)],
+    ['audit', (p) => (p.audit.scanned_observations = 2), missingNotHeld(1)],
+    ['observations', (p) => p.observations.kept.splice(1, 1), missingNotHeld(1)],
+    ['fhir', (p) => p.fhir.resources[2].item.splice(0, 1), missingNotHeld(1)],
+    ['check', (p) => (p.check.results.observations[1] = imV1Only(0, V_R)), missingNotHeld(1)],
+    ['check', (p) => (p.check.results.observations[0] = textPaired(0, line, tv, 'mismatch', PAIRS_DIFFERS)), marksNotHeld(1)],
+  ]) {
+    const bad = imRun(tool, plugin, { ...rows, edit });
+    assert.equal(bad.status, 1, `${stage} ${bad.stdout}`);
+    assert.match(stageOnly(bad.stdout, stage), says, stage);
+  }
+});
+
+test('information-missing-kept: beside number-not-comment on one request, each rule sees the other\'s rebuild', () => {
+  // VLID run 1 first, then FXP01 run 1 with FXPLT at 250, whose bytes spell `zC` (the tool read
+  // 4.747e27 from the comment and raised the unrealistic-number finding). The kept row comes first,
+  // so FXPLT moves from `kept[1]` to `kept[2]`: each rule's rebuild alone sees the other's change
+  // at the same place, and asks the other about it.
+  const plt = (value, text) => ({ ...numberSide(value, text).observations.kept[0] });
+  const side = (value, text, kept, findings) => {
+    const s = imSide({ all: [IM_R, IM_Q, plt(value, text)], kept: [...kept, plt(value, text)], findings });
+    const n = numberSide(value, text, { findings });
+    // The request's runs in the rows' order: VLID's first, then FXP01's (`TestResults[1]`).
+    const coded = (o) => ({ Type: '\u0003', Code: o.paramCode, Value: o.value, RawValue: o.rawValue, ResultType: 3, IsResulted: true });
+    s.request = { TestResults: [{ TESTCODE: 'VLID', ORDER: { CODE: 'VLID', ORDERS: [coded(IM_R), coded(IM_Q)] } }, ...n.request.TestResults] };
+    s.payload.lab_results = n.payload.lab_results;
+    s.fhir.resources.splice(1, 0, n.fhir.resources[0]);
+    return s;
+  };
+  const tool = side(PLT_OLD, PLT_OLD_TEXT, [IM_Q], [ROUTED, TOOL_UNSET]);
+  const plugin = side(PLT_NEW, '250', [IM_R, IM_Q], [ROUTED]);
+  const run = (edit = () => {}) => {
+    const p = structuredClone(plugin);
+    edit(p);
+    const d = temp();
+    const stagesOf = (s) => Object.fromEntries(NUMBER_STAGES.map((n) => [n, s[n]]));
+    writeFileSync(join(d, 'ts.ndjson'), JSON.stringify({ key: 'ZZFIX00001', stages: stagesOf(tool) }) + '\n');
+    writeFileSync(join(d, 'rs.ndjson'), JSON.stringify({ key: 'ZZFIX00001', stages: stagesOf(p) }) + '\n');
+    writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+    const rows = { births: [], tests: [imTest(IM_SLOTS), numberTest()], texts: [], registration: [{ REGDAT4_STATUS: regRecord([]).toString('base64') }] };
+    writeFileSync(join(d, 'raw.ndjson'), JSON.stringify({ key: 'ZZFIX00001', rows }) + '\n');
+    writeDict(d, [{ code: 'FXPLT', context: 2, description: 'Made up platelets', units: 'zz/L' }, ...IM_DICT.params], [[2, 'zC', 'Clumped'], ...IM_DICT.comments]);
+    return compareWith(d, ownAllowed);
+  };
+  const r = run();
+  missingPasses(r, ['observations', 'audit', 'fhir']);
+  numberPasses(r);
+  // The number at the tool's value, a wrong kept row, or a wrong count of kept results: the run
+  // fails. FXPLT's new place in `kept` is this rule's to hold (its rebuild starts from the number
+  // rule's), and the number rule's own places its own.
+  for (const [stage, edit, says] of [
+    ['observations', (p) => (p.observations.kept[2].value = PLT_OLD), missingNotHeld(1)],
+    ['observations', (p) => (p.observations.all[2].value = PLT_OLD), numberNotHeld(1)],
+    ['observations', (p) => (p.observations.kept[0].valueStr = 'Information missing.'), missingNotHeld(1)],
+    ['audit', (p) => (p.audit.scanned_observations = 2), missingNotHeld(1)],
+    ['audit', (p) => { p.audit.anomalies.push(structuredClone(TOOL_UNSET)); p.audit.max_severity = 'warn'; }, numberNotHeld(1)],
+    ['fhir', (p) => (p.fhir.resources[1].valueQuantity.value = PLT_OLD), numberNotHeld(1)],
+    ['fhir', (p) => p.fhir.resources[3].item.splice(0, 1), missingNotHeld(1)],
+  ]) {
+    const bad = run(edit);
+    assert.equal(bad.status, 1, `${stage} ${bad.stdout}`);
+    assert.match(stageOnly(bad.stdout, stage), says, stage);
+  }
+});
+
+test('runs-per-order: a kept result "Information missing" is the plugin\'s, so the runs rule keeps it too', () => {
+  // TWICE with a coded result FXC01 at place 1 of run 1, "Information missing", raw `123`. The tool
+  // dropped it; the plugin keeps it in order 1's run, which the plugin keeps (R12: the rule's port
+  // of `flatten` follows the plugin). Its lab result is the second of order 1, and its Observation
+  // the second of the list. No slot of the rows gives it, so `information-missing-kept` is not in
+  // the gate: the runs rule decides the whole request.
+  const im = { ...runObs(1), orderIndex: 1, paramCode: 'FXC01', paramDesc: 'Made up coded', value: IM, valueStr: IM, rawValue: '123', type: '\u0003' };
+  const tool = structuredClone(TWICE.tool);
+  tool.observations.all.splice(1, 0, im);
+  const plugin = runsSide({ all: [1, 2], kept: [1, 2], dropped: [], statuses: ['F', 'F'], results: [[1, 1], [0, 1], [2, 2]] });
+  plugin.observations.all.splice(1, 0, im);
+  plugin.observations.kept.splice(1, 0, im);
+  plugin.audit.scanned_observations = 3;
+  plugin.payload.lab_results[1] = { source_test_code: 'FXP01', obr_set_id: 1, obx_set_id: 2, observation_code: { concept_code: 'FXC01' }, result_value: IM, isolate_index: null, raw_result: { disa_type_code: 3, raw_value: '123' } };
+  const obs = plugin.fhir.resources.find((x) => x.id === 'R-obs-2');
+  delete obs.valueQuantity;
+  Object.assign(obs, { code: { coding: [{ code: 'FXC01' }] }, identifier: [{ system: 'urn:openldr:obx-set-id', value: '2' }], valueString: IM });
+  const c = { tool, plugin };
+  const r = runsRun(c);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of RUNS_STAGES) {
+    assert.match(stageBlock(r.stdout, stage), runsNotHeld(0), stage);
+    assert.match(stageBlock(r.stdout, stage), /allowed runs-per-order: requests 1,/, stage);
+  }
+  // The plugin that drops it, as the tool did: the runs rule's rebuild holds it, so the run fails.
+  const dropped = runsRun(c, (p) => {
+    p.observations.kept.splice(1, 1);
+    p.audit.scanned_observations = 2;
+  });
+  failsAt(dropped, 'observations');
+});
+
+test('explain: a request where the information-missing-kept rule fails names the rule and holds no value', () => {
+  const out = imRun(IM_TOOL, IM_PLUGIN, { edit: (p) => (p.fhir.resources[2].item[0].answer[0].valueString = 'Zqxv'), explain: true });
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  holdsNoSecret(out.text);
+  assert.doesNotMatch(out.text, /Information missing|Made up|123/i);
+  assert.ok(out.rows.some((l) => l.stage === 'fhir' && l.rule === 'information-missing-kept'), out.text);
+});
+
+test('information-missing-kept: it may name the whole plugin\'s check, and not the check alone', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  writeDict(d, []);
+  const ok = compareWith(d, allowedFile([{ fault: 'information-missing-kept', stage: 'check', paths: ['.passed'] }]));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const r = compareWith(d, allowedFile([{ fault: 'information-missing-kept', stage: 'check_alone', paths: ['.passed'] }]));
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stderr, /check stages cannot be allowed/);
+  // The rule reads the dictionary.
+  const none = folder({ now: NOW, options: OPTIONS, failed: 0 });
+  const e = compareWith(none, allowedFile([{ fault: 'information-missing-kept', stage: 'observations', paths: ['.kept[#len]'] }]));
+  assert.equal(e.status, 2, e.stdout);
+  assert.match(e.stderr, /information-missing-kept, and .*dict\.json cannot be read/);
 });

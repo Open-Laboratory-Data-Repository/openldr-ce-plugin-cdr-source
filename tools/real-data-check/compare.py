@@ -32,7 +32,10 @@ them. The pairs-latest-runs rule reads, in the two check blocks only, the tool's
 tool's line's `check_input.kept` and the plugin's own observations stage. The format-marks rule
 reads each request's test rows and text rows in <dir>/raw.ndjson, the parameters and comments in
 <dir>/dict.json (it exits with 2 when that file cannot be read), the plugin's own observations
-stage, and in the two check blocks what pairs-latest-runs reads.
+stage, and in the two check blocks what pairs-latest-runs reads. The information-missing-kept rule
+reads each request's test rows and text rows in <dir>/raw.ndjson, the parameters and comments in
+<dir>/dict.json (it exits with 2 when that file cannot be read), every stage of both sides of the
+same request, and in the `check` block what pairs-latest-runs reads there.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -46,7 +49,8 @@ from not a match to a match. They do not fail the run. A request missing on eith
 so does one with a verdict on one side only, one on which the probe of either of those two faults
 fails, or one that passed in the tool and failed in the plugin. Neither fault can turn a pass
 into a fail, so nothing is forgiven there. An --allowed entry naming either check stage for
-another fault exits with 2.
+another fault exits with 2, but one naming `check` for information-missing-kept, whose probe
+there fails the run too.
 
 --explain <file> writes one JSON line per request, stage and rule on which a value rule did not
 hold, and a summary line last (`Explainer`). In the check blocks the stage is `check_alone` or
@@ -66,7 +70,8 @@ import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
 
-# The two blocks of a twin run. Only `pairs-latest-runs` and `format-marks` may be allowed there.
+# The two blocks of a twin run. Only `pairs-latest-runs` and `format-marks` may be allowed there,
+# and `information-missing-kept` in `check`.
 CHECK_STAGES = ['check', 'check_alone']
 
 
@@ -1936,9 +1941,22 @@ def shaped(text, lengths, sep):
     return len(b) in lengths and all(c == sep if i in (2, 5) else 0x30 <= c <= 0x39 for i, c in enumerate(b))
 
 
+def is_information_missing(text):
+    """The text the tool's `isInformationMissingSentinel` dropped: "information missing", trimmed,
+    case ignored, as `flatten` in `src/observations.rs` matched it before catalogue A22."""
+    return isinstance(text, str) and js_trim(text).lower() == 'information missing'
+
+
+def tool_flatten_keeps(o):
+    """True when the tool's `flattenDisa` keeps this item of its `observations.all`: what the
+    plugin keeps (`flatten_keeps`), less a text "Information missing" (A22)."""
+    return flatten_keeps(o) and not is_information_missing(o['value'])
+
+
 def flatten_keeps(o):
     """True when `flatten(req, false)` in `src/observations.rs` keeps this item of
-    `flatten(req, true)`, the tool's `observations.all`."""
+    `flatten(req, true)`, the tool's `observations.all`. A result "Information missing" is kept
+    (`information-missing-kept`, A22); the tool's rule is `tool_flatten_keeps`."""
     t, v, raw = ord(o['type']), o['value'], o['rawValue']
     empty = value_empty(v)
     if t in (7, 8):
@@ -1959,8 +1977,6 @@ def flatten_keeps(o):
     if isinstance(v, str):
         s = js_trim(v)
         if len(s.encode('utf-16-le')) <= 2 and t in (5, 6) and s == js_trim(raw):
-            return False
-        if s.lower() == 'information missing':
             return False
     return o['paramCode'] not in ('RJREA', 'RJREM')
 
@@ -2162,10 +2178,13 @@ class Recompute:
     """The kept and dropped runs of one request under both rules. `tool_kept` and `tool_dropped` are
     the old rule's, equal to the tool's own lists; `kept` and `dropped` the plugin's rule's. `old`
     and `new` link a run to its order under each rule. `moved` holds each order whose kept runs
-    differ between the two, and `counts` the plugin's kept items linked to each order."""
+    differ between the two, and `counts` the plugin's kept items linked to each order. `obs` is
+    the items the plugin's `flatten` keeps, `tool_obs` those the tool's kept (`tool_flatten_keeps`):
+    the plugin keeps a result "Information missing" too (A22)."""
 
-    def __init__(self, obs, tool_kept, tool_dropped, kept, dropped, old, new):
+    def __init__(self, obs, tool_kept, tool_dropped, kept, dropped, old, new, tool_obs=None):
         self.obs, self.tool_kept, self.tool_dropped, self.kept, self.dropped = obs, tool_kept, tool_dropped, kept, dropped
+        self.tool_obs = obs if tool_obs is None else tool_obs
         self.old, self.new = old, new
 
         def by_order(items, links):
@@ -2202,10 +2221,13 @@ def recompute_runs_why(f):
     if not isinstance(stage, dict) or not all(isinstance(stage.get(k), list) for k in ('all', 'kept', 'superseded')):
         return None, 'no_tool_lists'
     try:
+        # Each side's own `flatten`: the tool's drops a result "Information missing", the
+        # plugin's keeps it (A22).
+        tool_obs = [o for o in stage['all'] if tool_flatten_keeps(o)]
         obs = [o for o in stage['all'] if flatten_keeps(o)]
         old = OrderLinks(f.facts.orders, f.facts.runs, False)
         new = OrderLinks(f.facts.orders, f.facts.runs, True)
-        tool_kept, tool_dropped = supersede_obs(obs, lambda o: (o['panelCode'],))
+        tool_kept, tool_dropped = supersede_obs(tool_obs, lambda o: (o['panelCode'],))
         kept, dropped = supersede_obs(obs, lambda o: (o['panelCode'], new.position(o['panelCode'], o['panelIndex'])))
     except (TypeError, KeyError, AttributeError):
         return None, 'unreadable_item'
@@ -2223,7 +2245,7 @@ def recompute_runs_why(f):
         return None, 'tool_kept_differs'
     if not same_json(ordered(tool_dropped), stage['superseded']):
         return None, 'tool_dropped_differs'
-    return Recompute(obs, tool_kept, ordered(tool_dropped), kept, ordered(dropped), old, new), 'reproduced'
+    return Recompute(obs, tool_kept, ordered(tool_dropped), kept, ordered(dropped), old, new, tool_obs), 'reproduced'
 
 
 # The site's test-record header (`TANZANIA` in `src/site.rs:107-114`), bytes 0 to 79: the
@@ -5209,6 +5231,384 @@ def composed(rule):
     return holds
 
 
+# ---- information-missing-kept ----
+#
+# The tool's `flattenDisa` dropped a result whose text is "information missing", trimmed, case
+# ignored (`isInformationMissingSentinel`). v1 holds the row. The plugin keeps it (catalogue A22):
+# `flatten` in `src/observations.rs` no longer drops it, so it is kept, superseded, counted, saved
+# and sent on like any other result. The rule is gated on the request's own raw rows
+# (`missing_rows`): a slot of a test run whose value, as `result_item` in `src/request.rs` reads it
+# (`marks_value`), is that text. A number (types 1 and 2) is read from its bytes and a date or a time
+# (7, 8) is no such text once kept, and the two rejection codes stay dropped, so those are left out.
+# Each such slot must be an item of the tool's `observations.all` that the plugin's `flatten` keeps
+# and the tool's dropped (`missing_worked_out`), whose run holds an item the tool kept; else the
+# request is in the gate and cannot be worked out, and its probe fails. The kept and dropped runs
+# are then `runs-per-order`'s recompute (`runs_recompute`), whose port of `flatten` follows the
+# plugin (R12). What moves, each worked out again on the tool's side (`missing_rebuilt`):
+# - the observations: the row in `kept`, in its place, where its run is kept, and the dropped
+#   run's `observationCount` where it is not. On a request in the gate of `number-not-comment` too,
+#   the rebuild starts from that rule's rebuild (`missing_start`): the row moves the items after it
+#   down one place, so a number there is the plugin's only against the rebuild of both.
+# - the audit: `scanned_observations`, and the `panel_iterations_superseded` and
+#   `panel_specimen_mismatch` findings that count the row (`runs_expected_findings`). The payload's
+#   `data_quality` block holds the same findings.
+# - FHIR: the documentation, Questionnaires then QuestionnaireResponses (`docs_of`), where the row
+#   is documentation, as all 3 such rows on the 20,000 are (VLID and EIDID).
+# - the whole plugin's check: the groups that hold such a kept row are worked out again with the
+#   port of the check's result level (`pairs_results`) from the plugin's own observations `kept`,
+#   with the groups of `format-marks` and `pairs-latest-runs` in the same rebuild
+#   (`missing_check_rebuilt`). The check alone reads the tool's kept rows, which lack the row, so it
+#   does not move and the rule does not name it.
+# A field the rebuild changes must hold the rebuilt value, or be a change the rule of another fault
+# allows on it (`missing_leaf_holds`). It fails closed where the row would move what this rule does
+# not work out: a kept row that is not documentation (a lab result, an Observation), a row whose
+# parameter is an antibiotic or a microscopy count, or one whose parameter is kept in another
+# panel too (the audit's per-observation and cross-panel findings). On a request in the gate of
+# `runs-per-order`, that rule's recompute holds the row and decides the request.
+
+MISSING_FAULT = 'information-missing-kept'
+# A request in the gate whose rows cannot be worked out: its probe fails.
+MISSING_UNKNOWN = object()
+# The types whose value is never a kept text "Information missing" (see above).
+MISSING_SKIPPED_TYPES = {1, 2, 7, 8}
+
+
+def missing_key(o):
+    """An observation's place, as `flatten` writes it: (test code, run index, datestamp, slot,
+    parameter code, type). From a structured item, or from a flat one (`findings`)."""
+    get = (lambda k: o.get('.' + k, MISSING)) if any(k.startswith('.') for k in o) else (lambda k: o.get(k, MISSING))
+    index, place = get('panelIndex'), get('orderIndex')
+    if kind(index) != 'number' or kind(place) != 'number':
+        return None
+    return (get('panelCode'), float(index), get('datestamp'), float(place), get('paramCode'), get('type'))
+
+
+def missing_rows(f):
+    """The gate: (key, value) of each slot of the request's runs (`Facts.numbers`) whose value
+    (`marks_value`) is "Information missing" (`is_information_missing`), its type not in
+    MISSING_SKIPPED_TYPES, its code not blank and not RJREA or RJREM. The key is `missing_key`'s,
+    worked out from the run and the slot. Empty outside the gate."""
+    if not f.facts.readable or not f.facts.numbers:
+        return []
+    if 'missing rows' in f.facts.cache:
+        return f.facts.cache['missing rows']
+    runs, texts = f.facts.numbers
+    dictionary = f.run.get('dictionary') or {}
+    out = []
+    for run in runs:
+        index = float(run[1]) if pairs_finite(run[1]) else 0.0
+        for j, slot in enumerate(run[3]):
+            code, _, ty, _, _ = slot
+            if ty in MISSING_SKIPPED_TYPES or not code or code in ('RJREA', 'RJREM'):
+                continue
+            value = marks_value(run, slot, texts, dictionary)
+            if is_information_missing(value):
+                out.append(((js_trim(run[0]), index, run[2], float(j), code, chr(ty)), value))
+    f.facts.cache['missing rows'] = out
+    return out
+
+
+class MissingFacts:
+    """What the kept rows give a request in the gate: `r` the recompute of `runs-per-order`, `keys`
+    the gated rows' places, `kept` those of them the plugin keeps (their run is kept)."""
+
+    def __init__(self, r, keys):
+        self.r, self.keys = r, keys
+        self.kept = [o for o in r.kept if missing_key(o) in keys]
+
+
+def missing_worked_out(f):
+    """None outside the gate (`missing_rows`). MISSING_UNKNOWN when the request is in it and the
+    rows cannot be worked out: no recompute (`runs_recompute`); the items of the tool's
+    `observations.all` the plugin's `flatten` keeps and the tool's dropped are not exactly the gated
+    rows, with their values; a gated row's run holds no item the tool kept (the row would add a run,
+    which moves the dropped runs, the orders' statuses and the orphan and empty-record findings); or
+    a kept gated row is of an antibiotic or a microscopy count (a finding of its own), or its
+    parameter is kept in another panel (the cross-panel finding). Else `MissingFacts`. Cached."""
+    if 'missing' in f.facts.cache:
+        return f.facts.cache['missing']
+    rows = missing_rows(f)
+    out = None
+    if rows:
+        out = MISSING_UNKNOWN
+        r = runs_recompute(f)
+        keys = {k for k, _ in rows}
+        if r is not None:
+            added = [o for o in r.obs if not tool_flatten_keeps(o)]
+            values = dict(rows)
+            held = len(added) == len(rows) == len(keys) and all(
+                missing_key(o) in keys and o['value'] == o['valueStr'] == values[missing_key(o)] for o in added)
+            runs = {k[:3] for k in map(missing_key, r.tool_obs) if k is not None}
+            if held and all(k[:3] in runs for k in keys):
+                w = MissingFacts(r, keys)
+                d = f.run.get('dictionary') or {}
+                params, antibiotic = d.get('params') or {}, d.get('antibiotic') or set()
+                alone = all(
+                    o['paramCode'] not in antibiotic
+                    and not (params.get(o['paramCode']) and MICROSCOPY_PARAM.search(params[o['paramCode']][0]))
+                    and not any(x['paramCode'] == o['paramCode'] and x['panelCode'] != o['panelCode'] for x in r.tool_kept)
+                    for o in w.kept)
+                if alone:
+                    out = w
+    f.facts.cache['missing'] = out
+    return out
+
+
+def missing_start(f):
+    """The side the observations rebuild starts from: where the allowed file names
+    `number-not-comment` for the stage and the request holds a slot in that fault's gate, that rule's
+    rebuild (`number_rebuilt`); the tool's side when that gives none, as on a side already rebuilt
+    with the plugin's numbers. Else the tool's side."""
+    if f.stage == 'observations' and any(e['fault'] == NUMBER_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ()):
+        slots = number_slots(f)
+        if slots:
+            return number_rebuilt(f, slots) or f.tool
+    return f.tool
+
+
+def missing_observations(f, w):
+    """The tool's side of the observations (`missing_start`) with `kept` the recompute's, each item
+    the side's own: a gated row from the side's `all`, any other from its `kept`, in order. The
+    items of the side's `kept` that are not gated rows must be the tool's kept items in order. The
+    dropped runs, where the side holds the list, are the recompute's, counting the gated rows."""
+    start = missing_start(f)
+    items = [x for x in findings(start, '.kept') if missing_key(x) not in w.keys]
+    if [missing_key(x) for x in items] != [missing_key(o) for o in w.r.tool_kept]:
+        return None
+    every = findings(start, '.all')
+    rest, out = iter(items), []
+    for o in w.r.kept:
+        k = missing_key(o)
+        x = next((a for a in every if missing_key(a) == k), None) if k in w.keys else next(rest, None)
+        if x is None or missing_key(x) != k:
+            return None
+        out.append(x)
+    rebuilt = replaced(start, '.kept', out, holds_list(start, '.kept'))
+    if holds_list(start, '.superseded'):
+        rebuilt = replaced(rebuilt, '.superseded', [flatten(s, '', {}) for s in w.r.dropped])
+    return rebuilt
+
+
+def missing_findings(f, w):
+    """The tool's side of the audit or the payload with the findings that count the rows worked
+    out again (`runs_expected_findings`: the dropped runs' findings, each panel's mismatch counted
+    again), the worst severity of the list, and in the audit `scanned_observations` the plugin's
+    kept count, the tool's being its own. In the payload, only where every kept gated row is
+    documentation (no lab result moves) and the block neither comes nor goes."""
+    base = FINDING_LISTS[f.stage]
+    want = runs_expected_findings(findings(f.tool, base), w.r)
+    if want is None:
+        return None
+    out = replaced(f.tool, base, want, holds_list(f.tool, base))
+    if SEVERITY_PATHS[f.stage] in f.tool:
+        out[SEVERITY_PATHS[f.stage]] = worst(want)
+    if f.stage == 'audit' and '.scanned_observations' in f.tool:
+        if not same(f.tool['.scanned_observations'], len(w.r.tool_kept)):
+            return None
+        out['.scanned_observations'] = len(w.r.kept)
+    if f.stage == 'payload' and (any(is_documentation(o, f) is not True for o in w.kept) or has_block(f.tool) != bool(want)):
+        return None
+    return out
+
+
+DOC_KINDS = ('Questionnaire', 'QuestionnaireResponse')
+
+
+def missing_fhir(f, w):
+    """The tool's side of FHIR with its documentation, the resources from the first Questionnaire
+    or QuestionnaireResponse on, `docs_of` the recompute's kept items, with the tool's patient, order
+    and `authored` (`docs_head`). The tool's own documentation must be what `docs_of` gives the
+    tool's kept items. Only where every kept gated row is documentation."""
+    if any(is_documentation(o, f) is not True for o in w.kept):
+        return None
+    try:
+        tool_fhir, tool_payload = f.tool_stages['fhir'], f.tool_stages['payload']
+        resources = tool_fhir['resources']
+        at = next((i for i, x in enumerate(resources) if x.get('resourceType') in DOC_KINDS), len(resources))
+        tail = resources[at:]
+        if any(x.get('resourceType') not in DOC_KINDS for x in tail):
+            return None
+        head = docs_head(tool_payload, tail, f.tz)
+        if not same_json(tail, docs_of(f, w.r.tool_kept, head)):
+            return None
+        docs = docs_of(f, w.r.kept, head)
+    except (TypeError, KeyError, AttributeError, IndexError):
+        return None
+    if docs is None:
+        return None
+    return replaced(f.tool, '.resources', findings(f.tool, '.resources')[:at] + [flatten(x, '', {}) for x in docs])
+
+
+def missing_rebuilt(f, w):
+    """The tool's side of the field's stage with the gated rows kept, or None (see each part)."""
+    if f.stage == 'observations':
+        return missing_observations(f, w)
+    if f.stage in FINDING_LISTS:
+        return missing_findings(f, w)
+    if f.stage == 'fhir':
+        return missing_fhir(f, w)
+    return None
+
+
+def missing_leaf_holds(f, rebuilt, p):
+    """The plugin holds the rebuilt value at `p`, or the difference is one the rule of another
+    fault allows on the rebuilt value: an entry of the --allowed file for this stage, not this
+    fault's nor `runs-per-order`'s, lists the path, and its rule holds (as `marks_leaf_holds`)."""
+    if pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING)):
+        return True
+    field = Field(f.stage, p, rebuilt, f.plugin, f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
+                  f.tool_stages, f.own_stages)
+    entries = [e for e in f.run.get('allowed') or () if e['stage'] == f.stage and e['fault'] not in (MISSING_FAULT, RUNS_FAULT)]
+    return any(field.generic in e['paths'] and RULES[e['fault']](field) and (e['fault'] != CONTEXT_FAULT or context_value_holds(field))
+               for e in entries)
+
+
+MISSING_CACHE = {}
+
+
+def missing_bucket_key(bucket):
+    """A group's place in the check's result level, which sorts `panel\\tparam` by UTF-16 units."""
+    return f'{bucket[0]}\t{bucket[1]}'.encode('utf-16-be', 'surrogatepass')
+
+
+def missing_check_worked(f):
+    """In the whole plugin's check (`check`): (rows, groups, others, lines), or None outside the
+    gate: no kept row of the plugin's own observations `kept` is a text "Information missing" (the
+    tool kept none), or the tool found no twin. `rows` are every group's rows worked out again by the
+    port (`pairs_results`) from that `kept` and the tool's own check's v1 rows, `groups` the (panel,
+    param) of each group with such a row, `others` the groups `format-marks` marks and
+    `pairs-latest-runs` gates (`marks_worked_out`), and `lines` the places of the rows. MISSING_UNKNOWN
+    when the rows cannot be read. Cached on the request's two lines."""
+    if f.rs_stage != 'check':
+        return None
+    key = (id(f.tool_stages), id(f.own_stages))
+    hit = MISSING_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages:
+        return hit[2]
+    tool_check = (f.tool_stages or {}).get('check')
+    v1 = tool_check.get('v1') if isinstance(tool_check, dict) else None
+    v1_items = v1.get('observations') if isinstance(v1, dict) and v1.get('found') is True else None
+    obs = (f.own_stages or {}).get('observations')
+    kept = obs.get('kept') if isinstance(obs, dict) else None
+    out = None
+    if isinstance(v1_items, list) and isinstance(kept, list):
+        added = [x for x in kept if isinstance(x, dict) and is_information_missing(x.get('value'))]
+        if added:
+            worked = pairs_results(kept, v1_items, every=True)
+            out = MISSING_UNKNOWN
+            if worked is not None:
+                marks = marks_worked_out(f)
+                others = (marks[1] | marks[2]) if marks is not None else set()
+                lines = {marks_line_key(PairsObs(x)) for x in added}
+                out = (worked[0], {(x['panelCode'], x['paramCode']) for x in added}, others, lines)
+    MISSING_CACHE[key] = (f.tool_stages, f.own_stages, out)
+    return out
+
+
+def missing_check_rebuilt(f):
+    """The tool's check, flat, with the rows of each group of `missing_check_worked` (its own and
+    the others) replaced by the rows worked out again, in the group's place (where the tool has no
+    row of the group, in its sorted place), the summary counted again from the rows and `passed`
+    decided again. The tool's rows of each group must hold the same source rows, but for the gated
+    rows the tool did not keep. None outside the gate or when they do not."""
+    worked = missing_check_worked(f)
+    if worked is None or worked is MISSING_UNKNOWN:
+        return None
+    rows, groups, others, lines = worked
+    tool_check = f.tool_stages.get('check')
+    new_rows = pairs_check_rows(tool_check)
+    if new_rows is None:
+        return None
+    new_rows = list(new_rows)
+    bucket = lambda r: (r.get('panel_code'), r.get('param_code'))
+    for g in sorted(groups | others, key=missing_bucket_key):
+        want = pairs_bucket_rows(rows, g)
+        at = [i for i, r in enumerate(new_rows) if bucket(r) == g]
+        if at and at != list(range(at[0], at[-1] + 1)):
+            return None
+        held = [new_rows[i].get('disa') for i in at if new_rows[i].get('disa') is not None]
+        given = [x['disa'] for x in want if x['disa'] is not None and marks_line_key(x['disa']) not in lines]
+        if len(held) != len(given) or not all(same_json(a, b) for a, b in zip(held, given)):
+            return None
+        if at:
+            new_rows[at[0]:at[-1] + 1] = want
+        else:
+            place = next((i for i, r in enumerate(new_rows) if missing_bucket_key(bucket(r)) > missing_bucket_key(g)), len(new_rows))
+            new_rows[place:place] = want
+    summary = pairs_summary(new_rows)
+    rebuilt = dict(tool_check)
+    rebuilt['results'] = {**tool_check['results'], 'observations': new_rows, 'summary': summary}
+    rebuilt['passed'] = pairs_request_pass(tool_check) and pairs_results_pass(summary)
+    return flatten(rebuilt, '', {})
+
+
+def missing_check_field(f):
+    """A field of the whole plugin's check that the kept rows move: the rebuild
+    (`missing_check_rebuilt`) changes it, the plugin holds the rebuilt value, and it is `passed`, a
+    count of the summary, the count of rows, or in a row of a group that holds a gated row."""
+    rebuilt = missing_check_rebuilt(f)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    m = re.match(r'\.results\.observations\[(\d+)\]', f.path)
+    if m:
+        groups = missing_check_worked(f)[1]
+        if (rebuilt.get(f'.results.observations[{m[1]}].panel_code'), rebuilt.get(f'.results.observations[{m[1]}].param_code')) not in groups:
+            return False
+    elif f.path not in ('.passed', '.results.observations[#len]') and not f.path.startswith('.results.summary.'):
+        return False
+    return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def missing_runs_vouch(f):
+    """`runs-per-order` is allowed for the stage and every check of it holds on the request
+    (`runs_stage_holds`): its recompute keeps the gated rows, as the plugin does, and it has decided
+    the stage."""
+    runs_here = any(e['fault'] == RUNS_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ())
+    return runs_here and f.tool_stages is not None and runs_stage_holds(f)
+
+
+def information_missing_kept(f):
+    """In the observations, the audit, the payload and FHIR: the request is in the gate with its rows
+    worked out (`missing_worked_out`), outside the gate of `runs-per-order`, the field is one the
+    rebuild of the tool's side with the gated rows kept changes (`missing_rebuilt`), and the plugin
+    holds the rebuilt value there, or the rule of another fault allows the difference
+    (`missing_leaf_holds`). In the whole plugin's check: `missing_check_field`."""
+    if f.rs_stage in CHECK_STAGES:
+        return f.rs_stage == 'check' and missing_check_field(f)
+    w = missing_worked_out(f)
+    if w is None or w is MISSING_UNKNOWN or f.facts.runs_gate:
+        return False
+    rebuilt = missing_rebuilt(f, w)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    return missing_leaf_holds(f, rebuilt, f.path)
+
+
+def missing_wrong(f):
+    """True when a request in the gate does not hold the gated rows kept. In the observations, the
+    audit, the payload and FHIR: the rows cannot be worked out (`missing_worked_out`), the stage
+    cannot be rebuilt (`missing_rebuilt`), or a field the rebuild changes does not hold
+    (`missing_leaf_holds`); in the gate of `runs-per-order`, that rule does not hold the stage
+    (`missing_runs_vouch`). In the whole plugin's check: the rows cannot be read, or the plugin's
+    check does not hold the rows worked out again for each group with a gated row, or a summary or
+    verdict its own rows give (`pairs_check_wrong`). `f` is a probe of the request; a rule runs only
+    for a field that differs, so a request that did not move would pass without this."""
+    if f.rs_stage in CHECK_STAGES:
+        worked = missing_check_worked(f)
+        if worked is None:
+            return False
+        return worked is MISSING_UNKNOWN or pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), worked[0], worked[1])
+    w = missing_worked_out(f)
+    if w is None:
+        return False
+    if w is MISSING_UNKNOWN:
+        return True
+    if f.facts.runs_gate:
+        return not missing_runs_vouch(f)
+    rebuilt = missing_rebuilt(f, w)
+    return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not missing_leaf_holds(f, rebuilt, p) for p in set(rebuilt) | set(f.tool))
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -5228,6 +5628,7 @@ RULES = {
     NUMBER_FAULT: number_not_comment,
     PAIRS_FAULT: pairs_latest_runs,
     MARKS_FAULT: format_marks,
+    MISSING_FAULT: information_missing_kept,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -5314,7 +5715,7 @@ def load_allowed(path):
             return None, 'the --allowed file is not a list of { fault, stage, paths }'
         if e['fault'] not in RULES:
             return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
-        if e['stage'] in CHECK_STAGES and e['fault'] not in (PAIRS_FAULT, MARKS_FAULT):
+        if e['stage'] in CHECK_STAGES and e['fault'] not in (PAIRS_FAULT, MARKS_FAULT) and (e['fault'], e['stage']) != (MISSING_FAULT, 'check'):
             return None, f"the --allowed file names the stage {e['stage']}: the check stages cannot be allowed away"
     return entries, None
 
@@ -5500,8 +5901,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_number = any(e['fault'] == NUMBER_FAULT for e in here)
     check_pairs = rs_stage in CHECK_STAGES and any(e['fault'] == PAIRS_FAULT for e in here)
     check_marks = any(e['fault'] == MARKS_FAULT for e in here)
+    check_missing = any(e['fault'] == MISSING_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = number_missing = pairs_missing = marks_missing = 0
+    frame11_missing = number_missing = pairs_missing = marks_missing = kept_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -5596,6 +5998,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 marks_missing += 1
                 missing = True
                 failed_rules.add(MARKS_FAULT)
+        if check_missing:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'),
+                          stages_of(line), own, rs_stage, line.get('check_input'))
+            if missing_wrong(probe):
+                kept_missing += 1
+                missing = True
+                failed_rules.add(MISSING_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -5690,6 +6100,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'pairing of the latest runs not held: {pairs_missing} requests')
     if check_marks:
         print(f'format marks set aside and flagged not held: {marks_missing} requests')
+    if check_missing:
+        print(f'a result "Information missing" kept not held: {kept_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -5713,6 +6125,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not number_missing
         and not pairs_missing
         and not marks_missing
+        and not kept_missing
     )
 
 
@@ -6039,6 +6452,11 @@ def main():
         run['limits'] = parameter_limits(d + '/dict.json', run.get('site'))
         if run['dictionary'] is None or run['limits'] is None:
             print(f'the --allowed file names {NUMBER_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
+            return 2
+    if any(e['fault'] == MISSING_FAULT for e in allowed):
+        run['dictionary'] = run.get('dictionary') or dictionary_facts(d + '/dict.json')
+        if run['dictionary'] is None:
+            print(f'the --allowed file names {MISSING_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
             return 2
 
     print(f'requests in the toolchain output: {len(ts)}')
