@@ -519,7 +519,7 @@ mod tests {
     }
 
     fn options(site: &'static SiteProfile) -> DecodeOptions {
-        DecodeOptions { site, lab_code: "LAB".into(), lab_name: None, tz: "+03:00".into(), prefix: "PX".into() }
+        DecodeOptions { site, lab_code: "LAB".into(), lab_name: None, tz: "+03:00".into(), prefix: "PX".into(), poc_format: crate::twin::PocFormat::FacilityWard }
     }
 
     const NOW: &str = "2026-01-01T00:00:00.000Z";

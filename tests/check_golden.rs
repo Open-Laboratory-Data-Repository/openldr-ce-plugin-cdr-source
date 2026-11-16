@@ -267,3 +267,43 @@ fn no_output_reason_of_the_result_level_names_the_source_system() {
     assert!(named_in_tool_form > 0, "no tool-form reason names the source system; the test checks nothing");
     assert!(failures.is_empty(), "{} reasons name the source system:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// The verdict: `unchecked` with no twin, `passed` or `failed` as the tool's `passed` says.
+///
+/// Layer proven here: the joined verdict, natively, on made-up rows. Not proven: the wasm build,
+/// real rows.
+#[test]
+fn verdict_stage() {
+    use cdr_source::check::check;
+    let (mut unchecked, mut passed, mut failed) = (0, 0, 0);
+    let mut failures = Vec::new();
+    let all = fixtures();
+    assert!(all.len() >= MIN_FIXTURES, "only {} check fixtures", all.len());
+    for (name, f) in &all {
+        let input = &f["input"];
+        let options = parse_decode_options(&input["options"]).unwrap();
+        let format = parse_poc_format(input["options"]["poc_format"].as_str()).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let (kept, _) = supersede(flatten(&request, false));
+        let rows = |of: &str| input["twins"][of].as_array().cloned().unwrap_or_default();
+        let (requests, results) = (rows("requests"), rows("results"));
+        let twin = twin_key(input["key"].as_str().unwrap(), &options.prefix).and_then(|k| find_twin(&k, &requests, &results));
+        let got = check(&SourceFields::from_request(&request), &kept, twin.as_ref(), format).status();
+        let want = if f["expected"]["v1"]["found"] != json!(true) {
+            unchecked += 1;
+            "unchecked"
+        } else if f["expected"]["passed"] == json!(true) {
+            passed += 1;
+            "passed"
+        } else {
+            failed += 1;
+            "failed"
+        };
+        if got != want {
+            failures.push(format!("{name}: expected {want}, got {got}"));
+        }
+    }
+    assert!(unchecked > 0 && passed > 0 && failed > 0, "{unchecked} {passed} {failed}");
+    assert!(failures.is_empty(), "{} of {} differ:\n{}", failures.len(), all.len(), failures.join("\n"));
+}

@@ -48,7 +48,7 @@ const uiHtml = `<style>${css}</style><div id="app"></div><script>${js}</script>`
 writeFileSync(join(outDir, 'ui.html'), uiHtml);
 const uiSha = createHash('sha256').update(uiHtml).digest('hex');
 
-// source_decode is in payload.entrypoints only. importSource.entrypoints has no field for it yet.
+// source_decode and source_twin_keys are in payload.entrypoints only. importSource.entrypoints has no field for it yet.
 // importSource has no sourceSystem, so CE defaults it to the plugin id.
 const manifest = {
   schemaVersion: 1,
@@ -66,7 +66,7 @@ const manifest = {
     kind: 'plugin',
     pluginKind: 'sink',
     wasmSha256: sha,
-    entrypoints: ['import_copy', 'source_decode'],
+    entrypoints: ['import_copy', 'source_decode', 'source_twin_keys'],
     // wasm32-wasip1's std imports wasi_snapshot_preview1, so the sandbox must enable WASI.
     wasi: true,
     limits: { memoryMb: 512, timeoutMs: 30000 },

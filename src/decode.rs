@@ -4,13 +4,17 @@
 //! proven: the wasm build, CE's call into it, and real rows.
 
 use crate::audit::audit;
+use crate::check::{check, Check};
+use crate::check_request::SourceFields;
 use crate::codebook::Codebook;
 use crate::dict::Dictionaries;
 use crate::fhir::resources;
 use crate::options::{parse_decode_options, DecodeOptions};
 use crate::payload::PayloadCtx;
+use crate::observations::{flatten, supersede};
 use crate::payload_results::to_payload;
 use crate::request::{decode_request, PageRows};
+use crate::twin::{find_twin, twin_key};
 use serde_json::{json, Value};
 
 const NOW_MESSAGE: &str = "now must be a time like 2026-01-01T00:00:00.000Z";
@@ -66,6 +70,8 @@ fn holds_lists(v: Option<&Value>, names: &[&str]) -> bool {
 
 /// Decodes one page. See the README for the input and the output.
 ///
+/// Each request is checked against its twin in `twins` and carries the mark of the check.
+///
 /// A bad option, dictionary set, `now`, `keys` or `rows` fails the call with a fixed message. A
 /// missing set or detail fails it too, so a host that leaves one out learns of it. A request that
 /// fails gives its own group an `error` code. Neither holds a row value.
@@ -88,25 +94,62 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
         return Err("rows must hold the six details".into());
     }
     let page = PageRows::new(input.get("rows").unwrap_or(&Value::Null));
+    let twins_in = input.get("twins");
+    let twin_list = |name: &str| twins_in.and_then(|t| t.get(name)).and_then(Value::as_array);
+    let (Some(twin_requests), Some(twin_results)) = (twin_list("requests"), twin_list("results")) else {
+        return Err("twins must hold requests and results".into());
+    };
+    let twins = Twins { requests: twin_requests, results: twin_results };
 
-    let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &dict, &cb, &options, now, now_ms)).collect();
+    let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &dict, &cb, &twins, &options, now, now_ms)).collect();
     Ok(json!({ "groups": groups }))
 }
 
-fn decode_one(key: &str, page: &PageRows, dict: &Dictionaries, cb: &Codebook, options: &DecodeOptions, now: &str, now_ms: i64) -> Value {
+/// The v1 rows of a page: its `Requests` rows and its `LabResults` rows.
+struct Twins<'a> {
+    requests: &'a [Value],
+    results: &'a [Value],
+}
+
+/// Adds the mark of the check to every ServiceRequest, in the shape of any request attribute.
+fn add_mark(list: &mut [Value], value: &str) {
+    for r in list.iter_mut().filter(|r| r["resourceType"] == "ServiceRequest") {
+        let mark = json!({
+            "url": "urn:openldr:ext:request-attribute",
+            "extension": [
+                { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "v1-check" } },
+                { "url": "value", "valueString": value },
+            ],
+        });
+        match r.get_mut("extension").and_then(Value::as_array_mut) {
+            Some(ext) => ext.push(mark),
+            None => r["extension"] = json!([mark]),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_one(key: &str, page: &PageRows, dict: &Dictionaries, cb: &Codebook, twins: &Twins, options: &DecodeOptions, now: &str, now_ms: i64) -> Value {
     let req = match decode_request(key, page, dict) {
         Ok(r) => r,
         Err(code) => return json!({ "key": key, "held": false, "findings": [], "error": code }),
     };
+    let (kept, _) = supersede(flatten(&req, false));
+    let twin = twin_key(key, &options.prefix).and_then(|k| find_twin(&k, twins.requests, twins.results));
+    let verdict: Check = check(&SourceFields::from_request(&req), &kept, twin.as_ref(), options.poc_format);
+    let check_json = verdict.to_json();
     let report = audit(&req, &options.prefix, cb, options.site.doc_panels, now_ms);
     let findings = report.to_json()["anomalies"].take();
-    if report.held() {
-        return json!({ "key": key, "held": true, "findings": findings });
+    if report.held() || verdict.status() == "failed" {
+        return json!({ "key": key, "held": true, "findings": findings, "check": check_json });
     }
     let ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: now };
     let payload = to_payload(&req, &ctx);
     match resources(&req, &payload, &ctx) {
-        Ok(list) => json!({ "key": key, "held": false, "findings": findings, "resources": list }),
+        Ok(mut list) => {
+            add_mark(&mut list, verdict.status());
+            json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list })
+        }
         Err(code) => json!({ "key": key, "held": false, "findings": findings, "error": code }),
     }
 }
@@ -114,6 +157,7 @@ fn decode_one(key: &str, page: &PageRows, dict: &Dictionaries, cb: &Codebook, op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::source_twin_keys;
     use std::fs;
     use std::path::PathBuf;
 
@@ -157,7 +201,54 @@ mod tests {
             }
         }
         let first = first.unwrap();
-        json!({ "options": first["options"], "now": first["now"], "dictionaries": first["dictionaries"], "keys": keys, "rows": rows })
+        json!({ "options": first["options"], "now": first["now"], "dictionaries": first["dictionaries"], "keys": keys, "rows": rows, "twins": { "requests": [], "results": [] } })
+    }
+
+    /// The made-up check fixtures: each holds the rows and the twin's rows of one request.
+    fn check_fixtures() -> Vec<(String, Value)> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("check-fixtures");
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&dir).expect("tests/check-fixtures exists") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            out.push((name, serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The call input of one check fixture: its page of one key, with its twin's rows.
+    fn check_input(f: &Value) -> Value {
+        let i = &f["input"];
+        json!({ "options": i["options"], "now": i["now"], "dictionaries": i["dictionaries"], "keys": [i["key"]], "rows": i["rows"], "twins": i["twins"] })
+    }
+
+    /// The mark of design 6.4, as the plugin's other request attributes are written.
+    fn mark(value: &str) -> Value {
+        json!({ "url": "urn:openldr:ext:request-attribute", "extension": [
+            { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "v1-check" } },
+            { "url": "value", "valueString": value }] })
+    }
+
+    /// `resources` with the mark added to every ServiceRequest.
+    fn marked(resources: &Value, value: &str) -> Value {
+        let mut out = resources.clone();
+        for r in out.as_array_mut().unwrap() {
+            if r["resourceType"] == "ServiceRequest" {
+                if !r["extension"].is_array() {
+                    r["extension"] = json!([]);
+                }
+                r["extension"].as_array_mut().unwrap().push(mark(value));
+            }
+        }
+        out
+    }
+
+    fn service_requests(g: &Value) -> Vec<&Value> {
+        g["resources"].as_array().unwrap().iter().filter(|r| r["resourceType"] == "ServiceRequest").collect()
     }
 
     fn groups(out: &Value) -> &Vec<Value> {
@@ -206,7 +297,7 @@ mod tests {
         let out = source_decode(&page(&[&name])).unwrap();
         let g = &groups(&out)[0];
         assert_eq!(g["held"], json!(false));
-        assert_eq!(g["resources"], f["expected"]["fhir"]["resources"]);
+        assert_eq!(g["resources"], marked(&f["expected"]["fhir"]["resources"], "unchecked"));
         assert!(!g["resources"].as_array().unwrap().is_empty());
         assert!(g.as_object().unwrap().get("error").is_none());
     }
@@ -423,10 +514,218 @@ mod tests {
             } else {
                 clean += 1;
                 assert!(fhir["resources"].is_array(), "{name}");
-                assert_eq!(group["resources"], fhir["resources"], "{name}");
+                assert_eq!(group["resources"], marked(&fhir["resources"], "unchecked"), "{name}");
                 assert!(!obj.contains_key("error"), "{name}");
             }
         }
         assert_eq!((held, clean, errors), (44, 6, 1));
+    }
+
+    #[test]
+    fn a_call_without_twins_fails() {
+        let want = Err("twins must hold requests and results".to_string());
+        let good = page(&["plain-numeric"]);
+        let mut input = good.clone();
+        input.as_object_mut().unwrap().remove("twins");
+        assert_eq!(source_decode(&input), want);
+        for bad in [json!({}), json!({ "requests": [] }), json!({ "results": [] }), json!(null), json!([]), json!("x"), json!({ "requests": [], "results": null }), json!({ "requests": {}, "results": [] })] {
+            let mut input = good.clone();
+            input["twins"] = bad.clone();
+            assert_eq!(source_decode(&input), want, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_request_with_no_twin_is_unchecked_and_carries_the_mark() {
+        let name = first_with(false);
+        let out = source_decode(&page(&[&name])).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!(g["check"], json!({ "status": "unchecked" }));
+        assert_eq!(g["held"], json!(false));
+        let srs = service_requests(g);
+        assert!(!srs.is_empty());
+        for sr in srs {
+            assert_eq!(sr["extension"].as_array().unwrap().last().unwrap(), &mark("unchecked"));
+        }
+    }
+
+    /// The first check fixture whose check gives `status` and whose request has no decode error.
+    /// Every check fixture lacks a specimen, so the audit holds each one: this reads the check.
+    fn first_check_group(status: &str) -> (String, Value, Value) {
+        for (name, f) in check_fixtures() {
+            let out = source_decode(&check_input(&f)).unwrap();
+            let g = groups(&out)[0].clone();
+            if g["check"]["status"] == json!(status) && g.get("error").is_none() {
+                return (name, f, g);
+            }
+        }
+        panic!("no check fixture gives {status}");
+    }
+
+    /// A call for one clean fixture with a made-up twin that agrees with it on every compared
+    /// field and holds no result rows. A row only in the source passes the result level.
+    fn clean_page_with_twin(name: &str) -> Value {
+        use crate::check_request::SourceFields;
+        use crate::dict::Dictionaries;
+        use crate::request::{decode_request, PageRows};
+        let mut input = page(&[name]);
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let key = input["keys"][0].as_str().unwrap().to_string();
+        let req = decode_request(&key, &PageRows::new(&input["rows"]), &dict).unwrap();
+        let s = SourceFields::from_request(&req);
+        let text = |o: &Option<String>| o.as_ref().map_or(Value::Null, |v| json!(v));
+        let facility_and_ward = match &s.ward_resolved.clone().or(s.ward.clone()) {
+            Some(w) => format!("{}~{}", s.facility_name.clone().unwrap_or_default(), w),
+            None => s.facility_name.clone().unwrap_or_default(),
+        };
+        let row = json!({
+            "__key": format!("TZDISA{key}"), "RequestID": format!("TZDISA{key}"), "OBRSetID": 1,
+            "RequestingFacilityCode": s.facility_code, "LIMSPointOfCareDesc": facility_and_ward,
+            "LIMSPanelCode": text(&s.first_panel), "LIMSSpecimenSourceCode": text(&s.specimen),
+            "SpecimenDateTime": text(&s.taken.clone().or(s.collected.clone())),
+            "ReceivedDateTime": text(&s.received_in_lab.clone().or(s.registered.clone())),
+            "HL7PriorityCode": text(&s.priority), "HL7SexCode": text(&s.sex), "ICD10ClinicalInfoCodes": text(&s.icd10),
+            "Therapy": text(&s.therapy.clone().or(s.therapy_text.clone())),
+            "ClinicalInfo": text(&s.notes.clone().or(s.notes_text.clone()).or(s.clinical_diagnosis.clone()).or(s.clinical_diagnosis_text.clone())),
+        });
+        input["twins"] = json!({ "requests": [row], "results": [] });
+        input
+    }
+
+    fn clean_names() -> Vec<String> {
+        fixtures()
+            .into_iter()
+            .filter(|(_, f)| f["expected"]["audit"]["max_severity"] != "error" && f["expected"]["fhir"]["resources"].is_array())
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    #[test]
+    fn a_request_that_passes_carries_the_mark_passed() {
+        let names = clean_names();
+        assert!(!names.is_empty());
+        for name in &names {
+            let out = source_decode(&clean_page_with_twin(name)).unwrap();
+            let g = &groups(&out)[0];
+            assert_eq!(g["check"]["status"], json!("passed"), "{name}: {}", g["check"]);
+            assert_eq!(g["held"], json!(false), "{name}");
+            assert!(g["check"]["fields"].as_array().is_some_and(|l| l.len() == 13), "{name}");
+            let srs = service_requests(g);
+            assert!(!srs.is_empty(), "{name}");
+            for sr in srs {
+                let marks: Vec<&Value> = sr["extension"].as_array().unwrap().iter().filter(|e| e["url"] == "urn:openldr:ext:request-attribute" && e["extension"][0]["valueCoding"]["code"] == "v1-check").collect();
+                assert_eq!(marks, vec![&mark("passed")], "{name}");
+            }
+            // The resources are the stored ones plus the mark and nothing else.
+            let f = fixture(name);
+            let want = marked(&crate::fixture_overrides::expected(name, "fhir", &f)["resources"], "passed");
+            assert_eq!(g["resources"], want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_check_holds_the_request_and_still_returns_the_findings() {
+        // A clean request whose twin differs in one field: the audit does not hold it, the check does.
+        let name = &clean_names()[0];
+        let mut input = clean_page_with_twin(name);
+        input["twins"]["requests"][0]["HL7SexCode"] = json!("QQ");
+        let clean = source_decode(&page(&[name])).unwrap();
+        let out = source_decode(&input).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!(groups(&clean)[0]["held"], json!(false));
+        assert_eq!(g["check"]["status"], json!("failed"), "{}", g["check"]);
+        assert_eq!(g["held"], json!(true));
+        assert!(g.as_object().unwrap().get("resources").is_none());
+        assert_eq!(g["findings"], groups(&clean)[0]["findings"]);
+        let differing: Vec<&Value> = g["check"]["fields"].as_array().unwrap().iter().filter(|r| r["status"] != "match").collect();
+        assert_eq!(differing.len(), 1);
+        assert_eq!(differing[0]["field"], json!("sex"));
+        assert_eq!(differing[0]["status"], json!("mismatch"));
+        assert_eq!(differing[0]["v1"], json!("QQ"));
+        assert!(differing[0]["source"].is_string());
+        // A check fixture that fails also keeps the audit's findings and carries its rows.
+        let (fname, f, fg) = first_check_group("failed");
+        assert_eq!(fg["held"], json!(true), "{fname}");
+        assert!(fg.as_object().unwrap().get("resources").is_none(), "{fname}");
+        let src = &f["input"];
+        let plain = source_decode(&json!({ "options": src["options"], "now": src["now"], "dictionaries": src["dictionaries"], "keys": [src["key"]], "rows": src["rows"], "twins": { "requests": [], "results": [] } })).unwrap();
+        assert_eq!(fg["findings"], groups(&plain)[0]["findings"], "{fname}");
+        let any_row = fg["check"]["fields"].as_array().unwrap().iter().any(|r| r["status"] != "match") || fg["check"]["results"]["rows"].as_array().is_some_and(|r| !r.is_empty());
+        assert!(any_row, "{fname}");
+    }
+
+    #[test]
+    fn only_the_rows_that_differ_are_returned_for_results() {
+        let mut saw_rows = false;
+        for (name, f) in check_fixtures() {
+            let out = source_decode(&check_input(&f)).unwrap();
+            let g = &groups(&out)[0];
+            if g["check"]["status"] == json!("unchecked") || g.get("error").is_some() {
+                continue;
+            }
+            let r = &g["check"]["results"];
+            let n = |k: &str| r[k].as_u64().unwrap();
+            let rows = r["rows"].as_array().unwrap();
+            assert_eq!(rows.len() as u64, n("mismatch") + n("only_source") + n("only_v1"), "{name}");
+            assert_eq!(n("total"), n("match") + n("mismatch") + n("only_source") + n("only_v1"), "{name}");
+            assert!(rows.iter().all(|row| ["mismatch", "only_source", "only_v1"].contains(&row["status"].as_str().unwrap())), "{name}");
+            for row in rows {
+                assert!(row["panel_code"].is_string() && row["param_code"].is_string() && row["fields"].is_array(), "{name}");
+            }
+            saw_rows |= !rows.is_empty();
+        }
+        assert!(saw_rows, "no fixture has a row that differs");
+    }
+
+    #[test]
+    fn the_twin_keys_come_back_in_order() {
+        let options = json!({ "site": "tanzania", "labCode": "TDS", "tz": "+03:00", "requestIdPrefix": "TZDISA" });
+        let out = source_twin_keys(&json!({ "options": options, "keys": ["0000000001", "", "0000000002"] })).unwrap();
+        assert_eq!(out, json!({ "keys": ["TZDISA0000000001", null, "TZDISA0000000002"] }));
+        assert_eq!(source_twin_keys(&json!({ "options": options, "keys": [] })), Ok(json!({ "keys": [] })));
+        assert_eq!(source_twin_keys(&json!({ "options": null, "keys": [] })), Err("site must name a known site".to_string()));
+        for bad in [json!(null), json!(5), json!(["a", 1]), json!("x")] {
+            assert_eq!(source_twin_keys(&json!({ "options": options, "keys": bad })), Err("keys must be a list of texts".to_string()));
+        }
+        assert_eq!(source_twin_keys(&json!({ "options": options })), Err("keys must be a list of texts".to_string()));
+    }
+
+    /// Every key, status and reason text in a check's output form.
+    fn texts_of(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, w) in m {
+                    out.push(k.clone());
+                    if k == "reason" || k == "status" {
+                        if let Some(s) = w.as_str() {
+                            out.push(s.to_string());
+                        }
+                    }
+                    texts_of(w, out);
+                }
+            }
+            Value::Array(l) => l.iter().for_each(|w| texts_of(w, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn no_check_output_names_the_source_system() {
+        let all = check_fixtures();
+        assert!(all.len() >= 100, "only {} check fixtures", all.len());
+        let (mut reasons, mut checked) = (0, 0);
+        for (name, f) in &all {
+            let out = source_decode(&check_input(f)).unwrap();
+            let g = &groups(&out)[0];
+            let Some(check) = g.get("check") else { continue };
+            checked += 1;
+            let mut texts = Vec::new();
+            texts_of(check, &mut texts);
+            reasons += texts.len();
+            for t in &texts {
+                assert!(!t.to_lowercase().contains("disa"), "{name}: {t}");
+            }
+        }
+        assert!(checked >= 100 && reasons > 0, "{checked} {reasons}");
     }
 }
