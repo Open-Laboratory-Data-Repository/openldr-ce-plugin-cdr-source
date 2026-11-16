@@ -780,6 +780,38 @@ test('I3 A1: a finding may appear only as the zero-time date and the date of bir
   assert.equal(one(audit([], null), audit([future('03/04/1988')], 'error'), gained, 'audit').status, 1);
 });
 
+test('a finding that appears holds the birth row\'s own date, the plugin\'s own message and its own keys', () => {
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  const run = (found, rows = born) => one(audit([], null), audit([found], 'error'), zero, 'audit', rows);
+  const right = afterSpecimen('03/10/2019', '03/04/2019 00:00');
+  const ok = run(right);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // A later date, two days or more after the zero-time date, that is not the birth row's.
+  assert.equal(run(afterSpecimen('03/12/2019', '03/04/2019 00:00')).status, 1);
+  // The same date with no birth row dated, or another birth row date.
+  assert.equal(run(right, [{ DOBDATE: null }]).status, 1);
+  assert.equal(run(right, [{ DOBDATE: '2019-03-11T00:00:00.000' }]).status, 1);
+  // Extra text in the message, before or after.
+  assert.equal(run(afterSpecimen('03/10/2019', '03/04/2019 00:00', `${right.message} Extra.`)).status, 1);
+  assert.equal(run(afterSpecimen('03/10/2019', '03/04/2019 00:00', `Note. ${right.message}`)).status, 1);
+  // Another key in the details, or one the plugin writes missing, or another key on the finding.
+  assert.equal(run({ ...right, details: { ...right.details, extra: 'x' } }).status, 1);
+  const { taken_at_raw, ...short } = right.details;
+  assert.equal(run({ ...right, details: short }).status, 1);
+  assert.equal(run({ ...right, panel_code: 'X' }).status, 1);
+  // A future-dated finding that appears: its own message and one key only.
+  const gained = regRecord([[159, MARCH_4], [414, [30]]]);
+  const f = future('03/04/1989');
+  assert.equal(one(audit([], null), audit([f], 'error'), gained, 'audit').status, 0);
+  assert.equal(one(audit([], null), audit([{ ...f, message: `${f.message} Extra.` }], 'error'), gained, 'audit').status, 1);
+  assert.equal(one(audit([], null), audit([{ ...f, details: { dob_raw: '03/04/1989', extra: 'x' } }], 'error'), gained, 'audit').status, 1);
+  // A gained date of birth with an after-specimen finding: the same shape is required.
+  const after = afterSpecimen('03/04/1989', '03/04/2019 00:00');
+  assert.equal(one(audit([], null), audit([{ ...after, message: 'ANY' }], 'error'), gained, 'audit').status, 1);
+  assert.equal(one(audit([], null), audit([{ ...after, details: { ...after.details, extra: 'x' } }], 'error'), gained, 'audit').status, 1);
+});
+
 test('I3 A2: under no stored age a date-of-birth finding may only go', () => {
   const wrong = one(audit([], null), audit([afterSpecimen('03/04/2019', '03/04/2019 07:05')], 'error'), NO_AGE, 'audit');
   assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);

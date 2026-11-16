@@ -276,7 +276,7 @@ tests that were meant to catch the faults above.
 - **Found by:** review: a made-up result of 4.5 against 999 passed.
 - **Check:** for every allowed path, try a wrong value and expect a failure.
 - **Fix:** each fix has a value rule, gated on the request's own raw rows.
-- **State:** fixed, and tightened three times since. The last review still found eight wrong values the two date rules let through (a finding of the right class with any content, the wrong date in a fallback chain, any age number, a wrong zone); those are closed in f7d3bc3. One hole is left: a date-of-birth finding that appears is accepted with any date two days or more after the zero-time date, because the rule does not read the birth row's own date.
+- **State:** fixed, and tightened three times since. The last review still found eight wrong values the two date rules let through (a finding of the right class with any content, the wrong date in a fallback chain, any age number, a wrong zone); those are closed in f7d3bc3. The one hole left is closed too, in the commit "fix: a date-of-birth finding that appears must hold the birth row's date": the finding must hold the birth row's own date, the plugin's own message and its own keys.
 
 ### D2. A fixture could not show a case the real data held
 - **Examples:** a number between two texts (B1); a digit code at a fixed context (A4); a date with no time (A1); a damaged date (B2).

@@ -229,23 +229,32 @@ def dob_from_age(collected, age):
     return (c[0], c[1] + 1, c[2])
 
 
-def dated_birth(rows):
-    """True when the request's first birth row holds a date: a `DOBDATE` text that starts with
-    YYYY-MM-DD, month 1 to 12 and day 1 to 31. Only that row reaches the date of birth
-    (`request.rs:470-475`); a row without such a date leaves the record's own value."""
+def birth_date(rows):
+    """(year, month, day) of the request's first birth row when it holds a date: a `DOBDATE` text
+    that starts with YYYY-MM-DD, month 1 to 12 and day 1 to 31. Only that row reaches the date of
+    birth (`request.rs:470-475`); a row without such a date leaves the record's own value. None
+    when it holds none."""
     births = rows.get('births') if isinstance(rows, dict) else None
     if not isinstance(births, list) or not births or not isinstance(births[0], dict):
-        return False
+        return None
     text = births[0].get('DOBDATE')
     m = re.match(r'(\d{4})-(\d{2})-(\d{2})', text) if isinstance(text, str) else None
-    return m is not None and 1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31
+    if m is None or not (1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31):
+        return None
+    return (int(m[1]), int(m[2]), int(m[3]))
+
+
+def dated_birth(rows):
+    """True when the request's first birth row holds a date (`birth_date`)."""
+    return birth_date(rows) is not None
 
 
 class Facts:
     """What the request's own registration record and birth rows hold. `zero_time`, `timed` and
-    `datetimes` are as `record_dates` gives them."""
+    `datetimes` are as `record_dates` gives them. `birth` is the date of the first birth row, or None."""
 
-    def __init__(self, zero_time=None, age=(1, 0, 0), dated=True, readable=False, timed=None, datetimes=None):
+    def __init__(self, zero_time=None, age=(1, 0, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None):
+        self.birth = birth
         self.zero_time = zero_time or {}
         self.age, self.dated_birth, self.readable = age, dated, readable
         self.timed = set(timed or ())
@@ -293,7 +302,7 @@ def registration_facts(path):
                 rows = obj['rows']
                 record = base64.b64decode(rows['registration'][0]['REGDAT4_STATUS'])
                 zero_time, timed, datetimes = record_dates(record)
-                out[obj['key']] = Facts(zero_time, age_of(record), dated_birth(rows), True, timed, datetimes)
+                out[obj['key']] = Facts(zero_time, age_of(record), dated_birth(rows), True, timed, datetimes, birth_date(rows))
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
     return out
@@ -692,21 +701,43 @@ def same_finding(x, y, f, base):
     return True
 
 
+FINDING_SHAPES = {
+    'dob_future_dated': ('Patient DOB "{}" is in the future.', ()),
+    'dob_after_specimen_date': (
+        'Patient DOB "{}" is after the earliest specimen-event date.',
+        ('taken_at_raw', 'collected_at_raw', 'received_at_raw'),
+    ),
+}
+
+
+def finding_shape_holds(item, cls, dob):
+    """The finding is the one `patient` in `src/audit.rs` writes for `dob`: its fixed message, and
+    exactly the keys it writes (the class, the severity, the message, and `dob_raw` with the three
+    event dates for `dob_after_specimen_date`), no more and no fewer."""
+    message, extra = FINDING_SHAPES[cls]
+    keys = {'.class', '.severity', '.message', '.details.dob_raw'} | {f'.details.{k}' for k in extra}
+    return set(item) == keys and item['.message'] == message.format(dob)
+
+
 def appeared_holds(item, cls, f):
     """A date-of-birth finding the plugin has and the tool has not, under `date-with-no-time`. Its
-    `dob_raw` is a whole date that its message holds in quotes. Either that date is the one worked
-    out from the age, or, for `dob_after_specimen_date`, the finding's collected or received date
-    is that field's zero-time date at 00:00 and the birth is two days or more after it
-    (`src/audit.rs:449-451`: more than a day, from a date at 00:00)."""
+    `dob_raw` is a whole date, and the finding has the plugin's own message and keys. Either that
+    date is the one worked out from the age, or, for `dob_after_specimen_date`, it is the first
+    birth row's date, and the finding's collected or received date is that field's zero-time date
+    at 00:00 and the birth is two days or more after it (`src/audit.rs:449-451`: more than a day,
+    from a date at 00:00)."""
     dob = item.get('.details.dob_raw')
     if item.get('.severity') != 'error' or not isinstance(dob, str) or not WHOLE_MDY.fullmatch(dob):
         return False
-    if f'"{dob}"' not in str(item.get('.message')):
+    if not finding_shape_holds(item, cls, dob):
         return False
     gained = f.facts.gained_dob
     if gained is not None and dob == mdy(gained):
         return True
     if cls != 'dob_after_specimen_date':
+        return False
+    birth = f.facts.birth
+    if birth is None or dob != mdy(birth):
         return False
     born = date_ms(dob)
     for name in ('collected', 'received'):
