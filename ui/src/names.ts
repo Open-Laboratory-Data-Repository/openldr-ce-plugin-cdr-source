@@ -12,6 +12,15 @@ export const SEVERITIES = ['error', 'warn', 'info'] as const;
 export const VERDICTS = ['passed', 'failed', 'unchecked'] as const;
 /** The compare statuses in the check's output form. The other side is `v1` in the data, "Reference" on the page. */
 export const CMP_STATUSES = ['match', 'mismatch', 'only_source', 'only_v1'] as const;
+/** The request fields the check compares (`src/check_request.rs`, `fields`), then a result's
+ *  fields (`src/check_results.rs`, the field list). */
+export const FIELD_NAMES = [
+  'facility_code', 'facility_name', 'ward', 'panel_code', 'specimen_code', 'taken_at', 'collected_at', 'received_at',
+  'priority', 'sex', 'icd10', 'therapy', 'clinical_info',
+  'result', 'observation_desc', 'numeric_value', 'coded_value', 'text_value',
+] as const;
+/** The steps the dates rule compares (`src/audit.rs`, `text_step` and `time_step`). */
+export const STEPS = ['specimen', 'received', 'registered', 'analysed', 'authorised'] as const;
 
 /** Every key the page builds from a code. The i18n test checks each is in every language. */
 export const BUILT_KEYS: readonly string[] = [
@@ -20,6 +29,8 @@ export const BUILT_KEYS: readonly string[] = [
   ...SEVERITIES.map((s) => `severity.${s}`),
   ...VERDICTS.map((s) => `verdict.${s}`),
   ...CMP_STATUSES.map((s) => `cmp.${s}`),
+  ...FIELD_NAMES.map((f) => `field.${f}`),
+  ...STEPS.map((s) => `step.${s}`),
   ...SITES.map((s) => `check.site.${s}`),
   ...POC_FORMATS.map((p) => `check.poc.${p}`),
 ];
@@ -32,6 +43,14 @@ export const labelName = (l: string) => named('label', l);
 export const severityName = (s: string) => named('severity', s);
 export const verdictName = (s: string) => named('verdict', s);
 export const cmpName = (s: string) => named('cmp', s);
+export const fieldName = (f: string) => named('field', f);
+export const stepName = (s: string) => named('step', s);
+
+/** The text of an error, in the page language when it is one of the page's own codes. */
+export function errorText(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  return message === 'NO_CHECK_OPS' ? t('check.noOps') : message;
+}
 
 /** Label counts in the page's order, then any label the page does not know, by name. */
 export function orderedLabels(labels: Record<string, number>): Array<[string, number]> {

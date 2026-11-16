@@ -134,6 +134,7 @@ describe('the Check tab', () => {
     expect(byId('check-count-held').textContent).toContain('1,271');
     expect(byId('check-count-failed').textContent).toContain('25');
     const labels = within(byId('check-labels')).getAllByRole('listitem').map((li) => li.textContent);
+    expect(byId('check-labels-heading').textContent).toBe('Breakdown');
     expect(labels).toEqual([
       'Passed: 12,410', 'Not checked: 4,794', 'Held by rules: 842', 'Held by check: 429', 'Held by rules and check: 7', 'Other: 2', 'zz_new: 3',
     ]);
@@ -159,7 +160,7 @@ describe('the Check tab', () => {
     expect(status.mock.calls.length).toBe(after);
   });
 
-  it('shows the waiting line and the last error, and why a start failed', async () => {
+  it('shows the waiting line and its error', async () => {
     const waiting = checkRun({ status: 'waiting', waiting: { since: '2026-11-16T08:20:00.000Z', attempt: 3, error: 'DB_DOWN' } });
     await openCheck({ list: async () => [waiting], status: async () => waiting });
     expect(byId('check-waiting').textContent).toContain('3');
@@ -181,5 +182,123 @@ describe('the Check tab', () => {
     await screen.findByTestId('copy-panel');
     fireEvent.click(screen.getByTestId('tab-check'));
     expect((await screen.findByTestId('check-load-error')).textContent).toMatch(/could not load/);
+  });
+});
+
+describe('the Check tab after review', () => {
+  it('reads the copies and runs again when the tab comes back to the front', async () => {
+    const list = [unfinished];
+    setupFake({ copies: list });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-check'));
+    expect(await screen.findByTestId('check-none')).toBeTruthy();
+    // The copy finishes while the tester is on another tab.
+    list.splice(0, 1, { ...unfinished, status: 'completed' });
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await waitFor(() => expect(optionValues('check-source')).toEqual(['cp3']));
+  });
+
+  it('keeps the picked source copy when the lists are read again', async () => {
+    const second = copyRun({ id: 'cp5', connectorId: 'ms2' });
+    await openCheck({}, [source, second, reference]);
+    choose('check-source', 'cp5');
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect((byId('check-source') as HTMLSelectElement).value).toBe('cp5');
+  });
+
+  it('shows no problem under a field the user has not touched', async () => {
+    await openCheck();
+    expect(pane().queryByTestId('check-problem-labCode')).toBeNull();
+    expect(pane().queryByTestId('check-problem-tz')).toBeNull();
+    // Start is still not offered: the form is not valid yet.
+    expect((byId('check-actions') as HTMLButtonElement).disabled).toBe(true);
+    type('check-opt-labCode', ' ');
+    expect(byId('check-problem-labCode').textContent).toMatch(/Required/);
+    expect(pane().queryByTestId('check-problem-tz')).toBeNull();
+  });
+
+  it('says in the page language that this OpenLDR has no check operations', async () => {
+    setupFake({ copies: allCopies, locale: 'fr' });
+    delete (window as unknown as { openldr: { imports: { check?: unknown } } }).openldr.imports.check;
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-check'));
+    const text = (await screen.findByTestId('check-load-error')).textContent ?? '';
+    expect(text).toMatch(/vérifications/);
+    expect(text).not.toMatch(/no check operations/);
+  });
+
+  it('draws a run with no counts, no labels and no options without a crash', async () => {
+    const bare = { ...checkRun(), counts: null, options: null } as unknown as CheckRun;
+    await openCheck({ list: async () => [bare], status: async () => bare });
+    expect(byId('check-status').textContent).toBe('Checking');
+    expect(byId('check-count-read').textContent).toContain('0');
+    expect(pane().queryByTestId('check-labels')).toBeNull();
+  });
+
+  it('fills the request id prefix from the chosen reference copy when it is empty', async () => {
+    await openCheck();
+    choose('check-reference', 'cp2');
+    expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
+    type('check-opt-requestIdPrefix', 'MINE');
+    choose('check-reference', '');
+    choose('check-reference', 'cp2');
+    expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('MINE');
+  });
+
+  it('after a refused start, reads the runs again so a run made elsewhere shows', async () => {
+    let calls = 0;
+    const list = vi.fn(async () => (calls++ === 0 ? [] : [checkRun({ status: 'running' })]));
+    await openCheck({ list, start: async () => { throw new Error('RUN_IS_LIVE'); }, status: async () => checkRun({ status: 'running' }) });
+    fillGood();
+    click('check-actions');
+    click('check-start');
+    expect((await pane().findByTestId('check-start-error')).textContent).toContain('RUN_IS_LIVE');
+    await waitFor(() => expect(byId('check-status').textContent).toBe('Checking'));
+    click('check-actions');
+    expect(menuItems()).toEqual(['check-stop']);
+  });
+
+  it('after a start, gives focus to the menu button once it is on again, never leaving it on the page body', async () => {
+    await openCheck();
+    fillGood();
+    click('check-actions');
+    click('check-start');
+    await waitFor(() => expect(byId('check-status').textContent).toMatch(/Queued/));
+    // Queued: Stop is offered, so the button is on.
+    await waitFor(() => expect(document.activeElement).toBe(byId('check-actions')));
+  });
+
+  it('after a start that leaves nothing to do, gives focus to the status line', async () => {
+    // The server answers with a run that is already stopping: no item is usable, the button is off.
+    await openCheck({ start: async (input) => checkRun({ ...input, status: 'stopping' }), status: async () => checkRun({ status: 'stopping' }) });
+    fillGood();
+    click('check-actions');
+    click('check-start');
+    await waitFor(() => expect(byId('check-status').textContent).toMatch(/Stopping/));
+    await waitFor(() => expect(document.activeElement).toBe(byId('check-status')));
+  });
+
+  it('shows how many of the copied requests have been read, with a bar', async () => {
+    const withTotal = copyRun({ id: 'cp1', connectorId: 'ms', sets: { requests: { keys: 20053, rows: 1, bytes: 1, skipped: 0, done: true } } });
+    const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
+    await openCheck({ list: async () => [run], status: async () => run }, [withTotal, reference]);
+    expect(byId('check-progress').textContent).toBe('18,500 of 20,053 requests read');
+    const bar = byId('check-bar');
+    expect(bar.getAttribute('role')).toBe('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('18500');
+    expect(bar.getAttribute('aria-valuemax')).toBe('20053');
+  });
+
+  it('shows only the count read when the copy does not give a total', async () => {
+    const noTotal = copyRun({ id: 'cp1', connectorId: 'ms', sets: { parameters: { keys: 5, rows: 5, bytes: 1, skipped: 0, done: true } }, setOrder: ['parameters'] });
+    const run = checkRun({ counts: { ...checkRun().counts, read: 18500 } });
+    await openCheck({ list: async () => [run], status: async () => run }, [noTotal, reference]);
+    expect(byId('check-progress').textContent).toBe('18,500 requests read');
+    expect(pane().queryByTestId('check-bar')).toBeNull();
   });
 });

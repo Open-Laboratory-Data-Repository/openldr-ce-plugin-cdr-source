@@ -61,7 +61,8 @@ interface CheckOps {
 /** The check operations. A CE without them gives a plain error, which the tab shows. */
 const checks = (): CheckOps => {
   const ops = (imports() as unknown as { check?: CheckOps }).check;
-  if (!ops) throw new Error('this OpenLDR has no check operations yet');
+  // A bare code: the page shows it in its own language (`errorText` in names.ts).
+  if (!ops) throw new Error('NO_CHECK_OPS');
   return ops;
 };
 

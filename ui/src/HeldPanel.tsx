@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, checkApi, copyApi, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
+import { api, checkApi, copyApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
 import { formatNumber, formatTime, t } from './i18n';
-import { cmpName, labelName, severityName, verdictName } from './names';
+import { cmpName, errorText, fieldName, labelName, severityName, stepName, verdictName } from './names';
 import { Confirm } from './CopyPanel';
 
-const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const PAGE = 25;
 
 /** The filter by why. Each sends what CE's held list takes: a label, or the reason `error`. */
@@ -23,19 +22,48 @@ type Filter = (typeof FILTERS)[number]['value'];
 type Obj = Record<string, unknown>;
 const asObj = (v: unknown): Obj | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null);
 const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const text = (v: unknown): string => (typeof v === 'string' ? v : v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-/** A value of one side: `(none)` when it is absent. */
-const shown = (v: unknown): string => (v === null || v === undefined ? t('value.none') : text(v));
+const isPlain = (v: unknown) => v === null || v === undefined || typeof v !== 'object';
 
-interface Finding { severity: string; rule: string; message: string; values: string }
+/** Any value as plain words: no braces, brackets or quotes. A list joins with commas, an object
+ *  gives `key: value` parts. */
+function inline(v: unknown): string {
+  if (v === null || v === undefined) return t('value.none');
+  if (Array.isArray(v)) return v.map(inline).join(', ');
+  const o = asObj(v);
+  if (o) return Object.entries(o).map(([k, x]) => `${k}: ${inline(x)}`).join(' · ');
+  return String(v);
+}
+const text = (v: unknown): string => (v === null || v === undefined ? '' : inline(v));
+/** A value of one side: `(none)` when it is absent. */
+const sideValue = (v: unknown): string => inline(v);
+
+/** One object in a list of details: a pair of dates as a sentence, else its parts. */
+function objectLine(o: Obj): string {
+  if (typeof o.earlier === 'string' && typeof o.later === 'string') {
+    const test = o.test_code === undefined || o.test_code === null ? '' : ` (${inline(o.test_code)})`;
+    return t('finding.pair', {
+      earlier: stepName(o.earlier), earlierValue: inline(o.earlier_value), later: stepName(o.later), laterValue: inline(o.later_value), test,
+    });
+  }
+  return inline(o);
+}
+
+/** The lines of a finding's values: where it is, then what it saw. A list of objects gives one line each. */
+function valueLines(f: Obj): string[] {
+  const out: string[] = [];
+  for (const k of ['panel_code', 'panel_index', 'observation_code']) if (k in f) out.push(`${k}: ${inline(f[k])}`);
+  for (const [k, v] of Object.entries(asObj(f.details) ?? {})) {
+    if (Array.isArray(v) && v.length > 0 && v.every((x) => asObj(x))) out.push(...v.map((x) => objectLine(x as Obj)));
+    else out.push(`${k}: ${inline(v)}`);
+  }
+  return out;
+}
+
+interface Finding { severity: string; rule: string; message: string; values: string[] }
 function findingsOf(raw: unknown): Finding[] {
   return asList(raw).map((x) => {
     const f = asObj(x) ?? {};
-    const values: string[] = [];
-    // Where the finding is, then what it saw.
-    for (const k of ['panel_code', 'panel_index', 'observation_code']) if (k in f) values.push(`${k}: ${text(f[k])}`);
-    for (const [k, v] of Object.entries(asObj(f.details) ?? {})) values.push(`${k}: ${text(v)}`);
-    return { severity: text(f.severity), rule: text(f.class), message: text(f.message), values: values.join(' · ') };
+    return { severity: text(f.severity), rule: text(f.class), message: text(f.message), values: valueLines(f) };
   });
 }
 
@@ -43,26 +71,34 @@ interface FieldRow { field: string; source: unknown; reference: unknown; status:
 function fieldsOf(raw: unknown): FieldRow[] {
   return asList(raw).map((x) => {
     const f = asObj(x) ?? {};
-    return { field: text(f.field), source: f.source, reference: f.v1, status: text(f.status), reason: text(f.reason) };
+    return { field: isPlain(f.field) ? text(f.field) : '', source: f.source, reference: f.v1, status: text(f.status), reason: text(f.reason) };
   });
 }
+
+/** Rows that differ first, each group in its own order. */
+const differencesFirst = <T extends { status: string }>(list: T[]): T[] => [...list.filter((r) => r.status !== 'match'), ...list.filter((r) => r.status === 'match')];
 
 /** The check: its verdict, the request's fields, and the results that are not the same. */
 function checkOf(raw: unknown) {
   const c = asObj(raw);
   if (!c) return null;
   const status = text(c.status);
-  const fields = fieldsOf(c.fields);
+  const fields = differencesFirst(fieldsOf(c.fields));
   const res = asObj(c.results);
-  const rows = asList(res?.rows).map((x) => {
+  // One table row per field of each result. The result's name is on each of its rows.
+  const results = differencesFirst(asList(res?.rows).flatMap((x) => {
     const r = asObj(x) ?? {};
-    return { name: `${text(r.panel_code)} / ${text(r.param_code)}`, status: text(r.status), fields: fieldsOf(r.fields) };
-  });
+    const name = `${text(r.panel_code)} / ${text(r.param_code)}`;
+    const fs = fieldsOf(r.fields);
+    return fs.length === 0
+      ? [{ name, field: '', source: undefined, reference: undefined, status: text(r.status), reason: '' }]
+      : fs.map((f) => ({ ...f, name }));
+  }));
   const n = (k: string) => (typeof res?.[k] === 'number' ? (res[k] as number) : null);
   const summary = res && n('total') !== null
     ? { total: n('total') ?? 0, match: n('match') ?? 0, mismatch: n('mismatch') ?? 0, onlySource: n('only_source') ?? 0, onlyReference: n('only_v1') ?? 0 }
     : null;
-  return { status, fields, rows, summary, hasResults: res !== null };
+  return { status, fields, results, summary, hasResults: res !== null };
 }
 
 const whyOf = (r: HeldRow): string => (r.reason === 'error'
@@ -71,9 +107,10 @@ const whyOf = (r: HeldRow): string => (r.reason === 'error'
 
 /**
  * The requests a check held back, 25 a page, with a filter by why. A row opens a panel over the
- * page with its findings and its check. Close gives focus back to the row.
+ * page with its findings and its check. Close gives focus back to the row. While the check of the
+ * copy shown is live, the list is read again every `pollMs`.
  */
-export function HeldPanel({ shown: visible = true }: { shown?: boolean }) {
+export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: boolean; pollMs?: number }) {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connectors, setConnectors] = useState<AllowedConnector[]>([]);
@@ -87,42 +124,89 @@ export function HeldPanel({ shown: visible = true }: { shown?: boolean }) {
   const [open, setOpen] = useState<HeldRow | null>(null);
   const [detail, setDetail] = useState<{ item: HeldItem | null } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  // Bumped to read the list again with the same copy, filter and page.
+  const [reads, setReads] = useState(0);
   const opener = useRef<HTMLElement | null>(null);
+  const copyRef = useRef(copyId);
+  copyRef.current = copyId;
+
+  /** Reads the connectors, the copies and the runs. Keeps the copy shown while it has a run. */
+  async function load(isCancelled: () => boolean) {
+    const [allowed, copyList, runList] = await Promise.allSettled([
+      api.allowed(), copyApi.list(), Promise.resolve().then(() => checkApi.list()),
+    ]);
+    if (isCancelled()) return;
+    if (allowed.status === 'fulfilled') setConnectors(allowed.value);
+    if (copyList.status === 'fulfilled') setCopies(copyList.value);
+    const failed = [allowed, copyList, runList].find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    setLoadError(failed ? errorText(failed.reason) : null);
+    if (runList.status === 'fulfilled') {
+      const list = runList.value;
+      setRuns(list);
+      if (!list.some((r) => r.copyId === copyRef.current)) {
+        setCopyId(list[0]?.copyId ?? '');
+        setOffset(0);
+        setPage(null);
+      }
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [allowed, copyList, runList] = await Promise.allSettled([
-          api.allowed(), copyApi.list(), Promise.resolve().then(() => checkApi.list()),
-        ]);
-        if (cancelled) return;
-        if (allowed.status === 'fulfilled') setConnectors(allowed.value);
-        if (copyList.status === 'fulfilled') setCopies(copyList.value);
-        const failed = [allowed, copyList, runList].find((r): r is PromiseRejectedResult => r.status === 'rejected');
-        if (failed) setLoadError(errorText(failed.reason));
-        if (runList.status === 'fulfilled') {
-          setRuns(runList.value);
-          if (runList.value[0]) setCopyId(runList.value[0].copyId);
-        }
-      } finally {
-        if (!cancelled) setLoaded(true);
-      }
-    })();
+    load(() => cancelled).finally(() => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
   }, []);
 
-  // The list is read again each time the tab comes to the front, so a running check's new rows show.
+  // The panel stays in the page once opened. When its tab comes back to the front, the runs are
+  // read again, so a check started meanwhile shows. The list effect below reads its page again.
+  const wasShown = useRef(visible);
+  useEffect(() => {
+    const back = visible && !wasShown.current;
+    wasShown.current = visible;
+    if (!back) return;
+    let cancelled = false;
+    void load(() => cancelled);
+    return () => { cancelled = true; };
+  }, [visible]);
+
+  // The page of rows. A page past the end, after rows left the store, moves to the last page.
   useEffect(() => {
     if (!copyId || !visible) return;
     let cancelled = false;
     const query = FILTERS.find((f) => f.value === filter)!.query;
-    setListError(null);
     checkApi.held({ copyId, ...query, offset, limit: PAGE })
-      .then((next) => { if (!cancelled) setPage(next); })
+      .then((next) => {
+        if (cancelled) return;
+        setListError(null);
+        if (next.rows.length === 0 && next.total > 0 && offset > 0) setOffset(Math.floor((next.total - 1) / PAGE) * PAGE);
+        else setPage(next);
+      })
       .catch((e) => { if (!cancelled) setListError(errorText(e)); });
     return () => { cancelled = true; };
-  }, [copyId, filter, offset, visible]);
+  }, [copyId, filter, offset, visible, reads]);
+
+  // While the check of this copy is live, read its run and the page again, so new rows show.
+  const run = runs.find((r) => r.copyId === copyId) ?? null;
+  const live = run !== null && isCheckLive(run.status);
+  const runId = run?.id ?? null;
+  useEffect(() => {
+    if (!runId || !live || !visible) return;
+    let cancelled = false;
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      checkApi.status(runId)
+        .then((next) => {
+          if (cancelled) return;
+          if (next) setRuns((list) => list.map((r) => (r.id === next.id ? next : r)));
+          setReads((n) => n + 1);
+        })
+        .catch(() => { if (!cancelled) setReads((n) => n + 1); })
+        .finally(() => { inFlight = false; });
+    }, pollMs);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [runId, live, visible, pollMs]);
 
   // The detail of the row that is open. An answer for a row closed since is dropped.
   useEffect(() => {
@@ -240,32 +324,57 @@ export function HeldPanel({ shown: visible = true }: { shown?: boolean }) {
   );
 }
 
+/** A checkbox above a table: show only the rows that differ. */
+function OnlyDiff({ id, on, onChange }: { id: string; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label class="cs-check">
+      <input type="checkbox" data-testid={id} checked={on} onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)} />
+      {t('held.onlyDiff')}
+    </label>
+  );
+}
+
 function Detail({ item }: { item: HeldItem }) {
   const findings = findingsOf(item.findings);
   const check = checkOf(item.check);
+  const [fieldsDiff, setFieldsDiff] = useState(false);
+  const [resultsDiff, setResultsDiff] = useState(false);
+  const H = {
+    severity: t('held.col.severity'), message: t('held.col.message'), values: t('held.col.values'),
+    field: t('held.col.field'), source: t('held.col.source'), reference: t('held.col.reference'),
+    status: t('held.col.status'), reason: t('held.col.reason'), result: t('held.col.result'),
+  };
+  const fields = check ? check.fields.filter((f) => !fieldsDiff || f.status !== 'match') : [];
+  const results = check ? check.results.filter((r) => !resultsDiff || r.status !== 'match') : [];
+  const statusClass = (s: string) => (s === 'match' ? undefined : 'cs-sev-warn');
   return (
     <>
       {item.reason === 'error' ? <p class="cs-error cs-wrap" data-testid="held-error">{t('held.errorLine', { code: item.error ?? '' })}</p> : null}
 
       <h3 class="cs-subhead">{t('held.findings')}</h3>
       {findings.length === 0 ? <p class="cs-muted" data-testid="held-findings-none">{t('held.findingsNone')}</p> : (
-        <div class="cs-table-wrap">
-          <table class="cs-table" data-testid="held-findings">
+        // Each table is a stack of blocks below 640 pixels: each cell names its column (styles.css).
+        <div class="cs-table-wrap cs-stack-wrap">
+          <table class="cs-table cs-stack" data-testid="held-findings">
             <thead>
               <tr>
-                <th scope="col">{t('held.col.severity')}</th>
-                <th scope="col">{t('held.col.rule')}</th>
-                <th scope="col">{t('held.col.message')}</th>
-                <th scope="col">{t('held.col.values')}</th>
+                <th scope="col">{H.severity}</th>
+                <th scope="col">{H.message}</th>
+                <th scope="col">{H.values}</th>
               </tr>
             </thead>
             <tbody>
               {findings.map((f, i) => (
                 <tr key={i} data-severity={f.severity}>
-                  <td class={f.severity === 'error' ? 'cs-sev-error' : f.severity === 'warn' ? 'cs-sev-warn' : undefined}>{severityName(f.severity)}</td>
-                  <td>{f.rule}</td>
-                  <td class="cs-cell-wrap">{f.message}</td>
-                  <td class="cs-cell-wrap">{f.values}</td>
+                  <td data-label={H.severity} data-head class={f.severity === 'error' ? 'cs-sev-error' : f.severity === 'warn' ? 'cs-sev-warn' : undefined}>{severityName(f.severity)}</td>
+                  <td data-label={H.message} class="cs-cell-wrap">
+                    {f.message}
+                    {/* The rule's code: the message already says it in words. */}
+                    {f.rule ? <span class="cs-code">{f.rule}</span> : null}
+                  </td>
+                  <td data-label={H.values} class="cs-cell-wrap">
+                    {f.values.map((line, j) => <span key={j} class="cs-line">{line}</span>)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -279,30 +388,35 @@ function Detail({ item }: { item: HeldItem }) {
           <p data-testid="held-check-status" class="cs-row-title">{verdictName(check.status)}</p>
           {check.status === 'unchecked' ? <p class="cs-muted" data-testid="held-check-unchecked">{t('held.checkUnchecked')}</p> : null}
           {check.fields.length > 0 ? (
-            <div class="cs-table-wrap">
-              <table class="cs-table" data-testid="held-check-fields">
-                <thead>
-                  <tr>
-                    <th scope="col">{t('held.col.field')}</th>
-                    <th scope="col">{t('held.col.source')}</th>
-                    <th scope="col">{t('held.col.reference')}</th>
-                    <th scope="col">{t('held.col.status')}</th>
-                    <th scope="col">{t('held.col.reason')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {check.fields.map((f, i) => (
-                    <tr key={i} data-status={f.status}>
-                      <td>{f.field}</td>
-                      <td class="cs-cell-wrap">{shown(f.source)}</td>
-                      <td class="cs-cell-wrap">{shown(f.reference)}</td>
-                      <td class={f.status === 'match' ? undefined : 'cs-sev-warn'}>{cmpName(f.status)}</td>
-                      <td class="cs-cell-wrap">{f.reason}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <>
+              <OnlyDiff id="held-check-diff" on={fieldsDiff} onChange={setFieldsDiff} />
+              {fields.length === 0 ? <p class="cs-muted" data-testid="held-check-same">{t('held.noDifferences')}</p> : (
+                <div class="cs-table-wrap cs-stack-wrap">
+                  <table class="cs-table cs-stack" data-testid="held-check-fields">
+                    <thead>
+                      <tr>
+                        <th scope="col">{H.field}</th>
+                        <th scope="col">{H.source}</th>
+                        <th scope="col">{H.reference}</th>
+                        <th scope="col">{H.status}</th>
+                        <th scope="col">{H.reason}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fields.map((f, i) => (
+                        <tr key={i} data-status={f.status}>
+                          <td data-label={H.field} data-head class="cs-cell-name">{fieldName(f.field)}</td>
+                          <td data-label={H.source} data-labelled class="cs-cell-wrap">{sideValue(f.source)}</td>
+                          <td data-label={H.reference} data-labelled class="cs-cell-wrap">{sideValue(f.reference)}</td>
+                          <td data-label={H.status} data-head class={statusClass(f.status)}>{cmpName(f.status)}</td>
+                          <td data-label={H.reason} class="cs-cell-wrap cs-cell-reason">{f.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
           ) : null}
 
           {check.hasResults ? (
@@ -316,35 +430,38 @@ function Detail({ item }: { item: HeldItem }) {
                   })}
                 </p>
               ) : null}
-              {check.rows.length === 0 ? <p class="cs-muted" data-testid="held-results-none">{t('held.resultsNone')}</p> : (
-                <div class="cs-table-wrap">
-                  <table class="cs-table" data-testid="held-results">
-                    <thead>
-                      <tr>
-                        <th scope="col">{t('held.col.result')}</th>
-                        <th scope="col">{t('held.col.field')}</th>
-                        <th scope="col">{t('held.col.source')}</th>
-                        <th scope="col">{t('held.col.reference')}</th>
-                        <th scope="col">{t('held.col.status')}</th>
-                        <th scope="col">{t('held.col.reason')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {check.rows.flatMap((r, i) => (r.fields.length === 0
-                        ? [<tr key={`${i}`} data-status={r.status}><td>{r.name}</td><td /><td /><td /><td>{cmpName(r.status)}</td><td /></tr>]
-                        : r.fields.map((f, j) => (
-                          <tr key={`${i}-${j}`} data-status={f.status}>
-                            <td>{r.name}</td>
-                            <td>{f.field}</td>
-                            <td class="cs-cell-wrap">{shown(f.source)}</td>
-                            <td class="cs-cell-wrap">{shown(f.reference)}</td>
-                            <td class={f.status === 'match' ? undefined : 'cs-sev-warn'}>{cmpName(f.status)}</td>
-                            <td class="cs-cell-wrap">{f.reason}</td>
+              {check.results.length === 0 ? <p class="cs-muted" data-testid="held-results-none">{t('held.resultsNone')}</p> : (
+                <>
+                  <OnlyDiff id="held-results-diff" on={resultsDiff} onChange={setResultsDiff} />
+                  {results.length === 0 ? <p class="cs-muted" data-testid="held-results-same">{t('held.noDifferences')}</p> : (
+                    <div class="cs-table-wrap cs-stack-wrap">
+                      <table class="cs-table cs-stack" data-testid="held-results">
+                        <thead>
+                          <tr>
+                            <th scope="col">{H.result}</th>
+                            <th scope="col">{H.field}</th>
+                            <th scope="col">{H.source}</th>
+                            <th scope="col">{H.reference}</th>
+                            <th scope="col">{H.status}</th>
+                            <th scope="col">{H.reason}</th>
                           </tr>
-                        ))))}
-                    </tbody>
-                  </table>
-                </div>
+                        </thead>
+                        <tbody>
+                          {results.map((r, i) => (
+                            <tr key={i} data-status={r.status}>
+                              <td data-label={H.result} data-head class="cs-cell-name">{r.name}</td>
+                              <td data-label={H.field} data-labelled>{r.field ? fieldName(r.field) : ''}</td>
+                              <td data-label={H.source} data-labelled class="cs-cell-wrap">{r.field ? sideValue(r.source) : ''}</td>
+                              <td data-label={H.reference} data-labelled class="cs-cell-wrap">{r.field ? sideValue(r.reference) : ''}</td>
+                              <td data-label={H.status} data-head class={statusClass(r.status)}>{cmpName(r.status)}</td>
+                              <td data-label={H.reason} class="cs-cell-wrap cs-cell-reason">{r.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
               )}
             </>
           ) : null}

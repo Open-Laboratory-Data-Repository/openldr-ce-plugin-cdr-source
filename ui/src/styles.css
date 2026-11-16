@@ -389,6 +389,42 @@ select.cs-input:disabled { background: var(--surface-2); color: var(--text-muted
 .cs-sheet-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; }
 .cs-sheet-head .cs-btn { flex: 0 0 auto; }
 
+/* A finding's values, one line each, and the rule's code small under the message. */
+.cs-line { display: block; }
+.cs-code { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+/* "Only differences" above a table. */
+.cs-check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; margin: 4px 0 0; cursor: pointer; }
+.cs-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+/* A run's progress through the source copy. */
+.cs-bar { margin-top: 10px; height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+.cs-bar > span { display: block; height: 100%; background: var(--accent); }
+.cs-run > p[data-testid="check-updated"] { margin: 8px 0 0; }
+
+/* Below 640 pixels a table in the detail panel turns into a stack of blocks, so nothing scrolls
+   sideways. Each cell names its column from data-label. Cells marked data-head share the first
+   line; the rest take a line each. */
+@media (max-width: 639px) {
+  .cs-stack-wrap { overflow-x: visible; border: none; border-radius: 0; }
+  .cs-stack, .cs-stack tbody { display: block; width: 100%; }
+  .cs-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .cs-stack tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 10px;
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+  .cs-table.cs-stack td { display: block; grid-column: 1 / -1; padding: 0; border: none; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+  .cs-table.cs-stack td[data-head] { grid-column: auto; order: -1; font-weight: 600; }
+  .cs-table.cs-stack td[data-head] + td[data-head], .cs-table.cs-stack td[data-head]:not(:first-child) { text-align: right; }
+  .cs-table.cs-stack td[data-labelled]::before { content: attr(data-label) ": "; color: var(--text-muted); font-weight: 400; }
+  .cs-table.cs-stack td:empty { display: none; }
+  .cs-table.cs-stack td.cs-cell-reason { color: var(--text-muted); font-size: 13px; }
+}
+
 @media (max-width: 560px) {
   .cs-body { padding: 16px; }
   .cs-head { padding: 12px 16px 4px; }

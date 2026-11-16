@@ -135,12 +135,16 @@ describe('page strings', () => {
     'held.help', 'held.none', 'held.copy', 'held.filter', 'held.filter.all', 'held.filter.error', 'held.empty', 'held.emptyFiltered',
     'held.col.request', 'held.col.why', 'held.col.when', 'held.why.held', 'held.why.error', 'held.range', 'held.prev', 'held.next', 'held.pages',
     'held.detailLoading', 'held.detailError', 'held.gone', 'held.close', 'held.errorLine',
-    'held.findings', 'held.findingsNone', 'held.col.severity', 'held.col.rule', 'held.col.message', 'held.col.values',
+    'held.findings', 'held.findingsNone', 'held.col.severity', 'held.col.message', 'held.col.values',
     'severity.error', 'severity.warn', 'severity.info',
     'held.check', 'held.checkNone', 'held.checkUnchecked', 'held.col.field', 'held.col.source', 'held.col.reference', 'held.col.status', 'held.col.reason',
     'verdict.passed', 'verdict.failed', 'verdict.unchecked',
     'cmp.match', 'cmp.mismatch', 'cmp.only_source', 'cmp.only_v1',
     'held.results', 'held.resultsSummary', 'held.resultsNone', 'held.col.result', 'value.none',
+    'check.noOps', 'check.progress', 'check.progressUnknown', 'held.onlyDiff', 'held.noDifferences', 'finding.pair',
+    ...['facility_code', 'facility_name', 'ward', 'panel_code', 'specimen_code', 'taken_at', 'collected_at', 'received_at', 'priority', 'sex', 'icd10', 'therapy', 'clinical_info',
+      'result', 'observation_desc', 'numeric_value', 'coded_value', 'text_value'].map((f) => `field.${f}`),
+    ...['specimen', 'received', 'registered', 'analysed', 'authorised'].map((s) => `step.${s}`),
   ];
 
   it('has every Check and Held back string in en, fr and pt, each in its own words', () => {
@@ -159,5 +163,15 @@ describe('page strings', () => {
     for (const locale of ['en', 'fr', 'pt'] as const) {
       expect(NEW_KEYS.filter((k) => /disa|\bv1\b/i.test(bundles[locale][k] ?? ''))).toEqual([]);
     }
+  });
+
+  it('says a reference copy needs its own connector, in every language', () => {
+    expect(bundles.en['options.roleHelp']).toMatch(/connector of its own/);
+    expect(bundles.fr['options.roleHelp']).toMatch(/son propre connecteur/);
+    expect(bundles.pt['options.roleHelp']).toMatch(/conector próprio/);
+  });
+
+  it('calls the label counts a breakdown', () => {
+    expect([bundles.en['check.labelsHeading'], bundles.fr['check.labelsHeading'], bundles.pt['check.labelsHeading']]).toEqual(['Breakdown', 'Répartition', 'Distribuição']);
   });
 });

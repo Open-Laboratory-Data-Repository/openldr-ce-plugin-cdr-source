@@ -77,7 +77,7 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
       </div>
       {pane('copy', <CopyPanel pollMs={pollMs} shown={tab === 'copy'} />)}
       {pane('check', <CheckPanel pollMs={pollMs} shown={tab === 'check'} />)}
-      {pane('held', <HeldPanel shown={tab === 'held'} />)}
+      {pane('held', <HeldPanel pollMs={pollMs} shown={tab === 'held'} />)}
     </div>
   );
 }

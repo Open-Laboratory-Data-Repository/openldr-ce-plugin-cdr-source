@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { App } from './App';
 import { resetLocale } from './i18n';
-import type { HeldItem, HeldRow } from './api';
+import type { CheckRun, HeldItem, HeldRow } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
 
 // Layer proven here: the Held back tab's own logic against a fake SDK, in jsdom. Not proven:
@@ -33,13 +33,13 @@ const item = (over: Partial<HeldItem> = {}): HeldItem => ({
     fields: [
       { field: 'collected_at', status: 'match', source: '04/03/2019 07:00', v1: '2019-03-04T07:00:00.000Z' },
       { field: 'panel_code', status: 'mismatch', source: 'FBC', v1: 'FBCD', reason: 'codes differ' },
-      { field: 'ward', status: 'brand_new', source: null, v1: 'Ward nine' },
+      { field: 'zz_field', status: 'brand_new', source: null, v1: 'Ward nine' },
     ],
     results: {
       total: 3, match: 1, mismatch: 0, only_source: 1, only_v1: 1,
       rows: [
         { panel_code: 'FBC', param_code: 'WBC', status: 'only_v1', fields: [{ field: 'result', status: 'only_v1', source: null, v1: '6.4' }] },
-        { panel_code: 'FBC', param_code: 'HGB', status: 'only_source', fields: [{ field: 'result', status: 'only_source', source: 12.1, v1: null }] },
+        { panel_code: 'FBC', param_code: 'HGB', status: 'only_source', fields: [{ field: 'observation_desc', status: 'match', source: 'Made up hgb', v1: 'Made up hgb' }, { field: 'result', status: 'only_source', source: 12.1, v1: null }] },
       ],
     },
   },
@@ -52,7 +52,7 @@ const choose = (id: string, value: string) => fireEvent.change(byId(id), { targe
 const keysShown = () => within(byId('held-table')).getAllByRole('row').slice(1).map((r) => r.getAttribute('data-key'));
 
 async function openHeld(check: Partial<FakeCheck> = {}) {
-  setupFake({ copies, check: { list: async () => runs, ...check } });
+  setupFake({ copies, check: { list: async () => runs, status: async () => runs[0]!, ...check } });
   render(<App pollMs={5} />);
   await screen.findByTestId('copy-panel');
   fireEvent.click(screen.getByTestId('tab-held'));
@@ -145,27 +145,32 @@ describe('the Held back tab', () => {
     expect(within(detail).getByTestId('held-detail-why').textContent).toBe('Held by rules and check');
 
     const findings = within(byId('held-findings')).getAllByRole('row').slice(1).map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent));
+    // The rule code sits small under the message, which already says it in words.
     expect(findings).toEqual([
-      ['Error', 'specimen_missing', 'No specimen is recorded for an ordered test.', ''],
-      ['Warning', 'dates_out_of_order', 'Dates are out of order.', 'panel_code: FBC · registered: 03/04/2019 08:15 · analysed: 2019-03-03T10:00'],
-      ['grave', 'new_rule', 'Made up.', 'count: 2 · ok: false · list: ["a","b"]'],
+      ['Error', 'No specimen is recorded for an ordered test.specimen_missing', ''],
+      ['Warning', 'Dates are out of order.dates_out_of_order', 'panel_code: FBCregistered: 03/04/2019 08:15analysed: 2019-03-03T10:00'],
+      ['grave', 'Made up.new_rule', 'count: 2ok: falselist: a, b'],
     ]);
+    expect(within(byId('held-findings')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Severity', 'Message', 'Values']);
+    expect(byId('held-findings').querySelector('.cs-code')!.textContent).toBe('specimen_missing');
 
     expect(byId('held-check-status').textContent).toBe('Failed');
     const fieldTable = byId('held-check-fields');
     expect(within(fieldTable).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Field', 'Source', 'Reference', 'Status', 'Reason']);
     const fields = within(fieldTable).getAllByRole('row').slice(1).map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent));
+    // Differences first, in their own order; fields get plain names; an unknown one keeps its code.
     expect(fields).toEqual([
-      ['collected_at', '04/03/2019 07:00', '2019-03-04T07:00:00.000Z', 'Same', ''],
-      ['panel_code', 'FBC', 'FBCD', 'Different', 'codes differ'],
-      ['ward', '(none)', 'Ward nine', 'brand_new', ''],
+      ['Test panel', 'FBC', 'FBCD', 'Different', 'codes differ'],
+      ['zz_field', '(none)', 'Ward nine', 'brand_new', ''],
+      ['Time collected', '04/03/2019 07:00', '2019-03-04T07:00:00.000Z', 'Same', ''],
     ]);
 
     expect(byId('held-results-summary').textContent).toBe('Results: 3. Same: 1. Different: 0. Only in source: 1. Only in reference: 1.');
     const results = within(byId('held-results')).getAllByRole('row').slice(1).map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent));
     expect(results).toEqual([
-      ['FBC / WBC', 'result', '(none)', '6.4', 'Only in reference', ''],
-      ['FBC / HGB', 'result', '12.1', '(none)', 'Only in source', ''],
+      ['FBC / WBC', 'Result', '(none)', '6.4', 'Only in reference', ''],
+      ['FBC / HGB', 'Result', '12.1', '(none)', 'Only in source', ''],
+      ['FBC / HGB', 'Test name', 'Made up hgb', 'Made up hgb', 'Same', ''],
     ]);
     // The data names the two sides by system. The page never shows those names.
     expect(detail.textContent).not.toMatch(/disa|v1|only_source|only_v1/i);
@@ -218,7 +223,7 @@ describe('the Held back tab', () => {
     fireEvent.click(await pane().findByTestId('held-open-W1'));
     expect(await screen.findByTestId('held-findings-none')).toBeTruthy();
     const fields = within(byId('held-check-fields')).getAllByRole('row').slice(1).map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent));
-    expect(fields).toEqual([['', '(none)', '(none)', '', ''], ['', '(none)', '(none)', '', ''], ['ward', '(none)', '(none)', '', '']]);
+    expect(fields).toEqual([['', '(none)', '(none)', '', ''], ['', '(none)', '(none)', '', ''], ['Ward', '(none)', '(none)', '', '']]);
     expect(byId('held-results-none')).toBeTruthy();
     expect(screen.queryByTestId('held-results-summary')).toBeNull();
   });
@@ -245,6 +250,112 @@ describe('the Held back tab', () => {
       for (const value of ['REQ0001', 'FBCD', 'Ward nine', '6.4', '03/04/2019']) expect(labelled).not.toContain(value);
     } finally {
       for (const s of spies) s.mockRestore();
+    }
+  });
+});
+
+describe('the Held back tab after review', () => {
+  const lines = (cell: Element) => [...cell.querySelectorAll('.cs-line')].map((l) => l.textContent);
+
+  it('reads the runs again when the tab comes back to the front', async () => {
+    const list: CheckRun[] = [];
+    await openHeld({ list: async () => list, held: heldOver(rows(3)) });
+    expect(await pane().findByTestId('held-none')).toBeTruthy();
+    list.push(checkRun({ status: 'completed' }));
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+  });
+
+  it('goes to the last page when the page shown is now past the end', async () => {
+    const all = rows(60);
+    const held = heldOver(all);
+    await openHeld({ held });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    fireEvent.click(byId('held-next'));
+    await waitFor(() => expect(keysShown()[0]).toBe('REQ0026'));
+    // A Start again saved most of them.
+    all.splice(10);
+    fireEvent.click(screen.getByTestId('tab-copy'));
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await waitFor(() => expect(byId('held-range').textContent).toBe('1 to 10 of 10'));
+    expect(held).toHaveBeenLastCalledWith({ copyId: 'cp1', offset: 0, limit: 25 });
+    expect(pane().queryByTestId('held-empty')).toBeNull();
+  });
+
+  it('reads the list again while the check is live, without leaving the tab', async () => {
+    const all = rows(2);
+    await openHeld({ list: async () => [checkRun({ status: 'running' })], status: async () => checkRun({ status: 'running' }), held: heldOver(all) });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    all.push(...rows(3, 2));
+    await waitFor(() => expect(keysShown()).toHaveLength(5));
+  });
+
+  it('draws nested values as plain lines, the dates pairs as plain sentences, and never JSON', async () => {
+    const heldItem = async () => item({
+      findings: [
+        {
+          class: 'dates_out_of_order', severity: 'warn', message: '2 pair(s) of dates are out of order.',
+          details: { pairs: [
+            { earlier: 'registered', earlier_value: '03/04/2019 08:15', later: 'analysed', later_value: '2019-03-03T10:00:00', test_code: 'FBC' },
+            { earlier: 'specimen', earlier_value: '03/04/2019 07:00', later: 'received', later_value: '03/03/2019 09:00' },
+          ] },
+        },
+        { class: 'x', severity: 'info', message: 'Mixed.', details: { codes: ['A', 'B', 3], where: { panel: 'FBC', n: 2, inner: { a: true } }, rows: [{ a: 1, b: 'two' }], none: null } },
+      ],
+    });
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    const valueCells = [...byId('held-findings').querySelectorAll('tbody tr')].map((r) => r.querySelectorAll('td')[2]!);
+    expect(lines(valueCells[0]!)).toEqual([
+      'registered 03/04/2019 08:15, then analysed 2019-03-03T10:00:00 (FBC)',
+      'specimen 03/04/2019 07:00, then received 03/03/2019 09:00',
+    ]);
+    expect(lines(valueCells[1]!)).toEqual(['codes: A, B, 3', 'where: panel: FBC · n: 2 · inner: a: true', 'a: 1 · b: two', 'none: (none)']);
+    for (const c of valueCells) expect(c.textContent).not.toMatch(/[{}[\]"]/);
+  });
+
+  it('names the date steps in French', async () => {
+    resetLocale();
+    setupFake({ copies, locale: 'fr', check: { list: async () => runs, held: heldOver([heldRow({ key: 'R1' })]), heldItem: async () => item({
+      findings: [{ class: 'dates_out_of_order', severity: 'warn', message: 'm', details: { pairs: [{ earlier: 'registered', earlier_value: 'a', later: 'analysed', later_value: 'b' }] } }],
+    }) } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-held'));
+    fireEvent.click(await screen.findByTestId('held-open-R1'));
+    await screen.findByTestId('held-findings');
+    expect(lines(byId('held-findings').querySelectorAll('tbody td')[2]!)).toEqual(['enregistrement a, puis analyse b']);
+  });
+
+  it('marks the panel tables to stack on a phone, each cell with its column name', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => item() });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-results');
+    for (const id of ['held-findings', 'held-check-fields', 'held-results']) {
+      const table = byId(id);
+      expect(table.classList.contains('cs-stack')).toBe(true);
+      const heads = [...table.querySelectorAll('th')].map((h) => h.textContent);
+      for (const row of table.querySelectorAll('tbody tr')) {
+        expect([...row.querySelectorAll('td')].map((c) => c.getAttribute('data-label'))).toEqual(heads);
+      }
+    }
+  });
+
+  it('shows only the differences when asked, in the check and in the results', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => item() });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-results');
+    const count = (id: string) => byId(id).querySelectorAll('tbody tr').length;
+    for (const [box, table, all, diff] of [['held-check-diff', 'held-check-fields', 3, 2], ['held-results-diff', 'held-results', 3, 2]] as const) {
+      const input = byId(box) as HTMLInputElement;
+      expect(input.checked).toBe(false);
+      expect(input.closest('label')!.textContent).toBe('Only differences');
+      expect(count(table)).toBe(all);
+      fireEvent.click(input);
+      expect(count(table)).toBe(diff);
+      expect([...byId(table).querySelectorAll('tbody tr')].every((r) => r.getAttribute('data-status') !== 'match')).toBe(true);
     }
   });
 });

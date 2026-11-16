@@ -3,13 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { api, canRestartCheck, canStopCheck, checkApi, copyApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun } from './api';
 import { decodeProblems, fromDecodeOptions, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
-import { checkStatusName, labelName, orderedLabels } from './names';
+import { checkStatusName, errorText, labelName, orderedLabels } from './names';
 import { useMenu } from './CopyPanel';
 
-const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-/** The decode fields in the order the form draws them. A field with `choices` is a select: the
- *  plugin takes a fixed list there. The rest are text. */
 const FIELDS: Array<{ key: DecodeField; label: string; help?: string; choices?: Array<{ value: string; name: string }> }> = [
   { key: 'site', label: 'check.opt.site', choices: SITES.map((s) => ({ value: s, name: `check.site.${s}` })) },
   { key: 'labCode', label: 'check.opt.labCode', help: 'check.opt.labCodeHelp' },
@@ -46,6 +42,8 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const [actionError, setActionError] = useState<string | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
   const [openMenu, setOpenMenu] = useState<'check' | null>(null);
+  // A field shows its problem only once the user has typed in it.
+  const [touched, setTouched] = useState<ReadonlySet<DecodeField>>(new Set());
 
   const sources = copies.filter((c) => c.status === 'completed' && !isReferenceCopy(c));
   const references = copies.filter((c) => c.status === 'completed' && isReferenceCopy(c));
@@ -67,40 +65,60 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     setActionError(null);
     const existing = list.find((r) => r.copyId === id);
     if (existing) {
-      setForm(fromDecodeOptions(existing.options));
+      setForm(fromDecodeOptions(existing.options ?? {}));
       setReferenceId(existing.referenceCopyId && refs.some((c) => c.id === existing.referenceCopyId) ? existing.referenceCopyId : '');
     }
   }
 
+  // The picked source copy, read inside a load that started before a later pick.
+  const sourceRef = useRef(sourceId);
+  sourceRef.current = sourceId;
+
+  /** Reads the connectors, the copies and the runs. The first time, it opens on a run that is
+   *  still going, else on the newest run, else on the first copy. Later it keeps the copy picked,
+   *  while that copy is still offered. */
+  async function load(isCancelled: () => boolean) {
+    // Each list loads on its own, so one failed call does not blank the others.
+    const [allowed, copyList, runList] = await Promise.allSettled([
+      api.allowed(), copyApi.list(), Promise.resolve().then(() => checkApi.list()),
+    ]);
+    if (isCancelled()) return;
+    if (allowed.status === 'fulfilled') setConnectors(allowed.value);
+    const failed = [allowed, copyList, runList].find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    setLoadError(failed ? errorText(failed.reason) : null);
+    const cs = copyList.status === 'fulfilled' ? copyList.value : [];
+    const rs = runList.status === 'fulfilled' ? runList.value : [];
+    setCopies(cs);
+    setRuns(rs);
+    const srcs = cs.filter((c) => c.status === 'completed' && !isReferenceCopy(c));
+    const refs = cs.filter((c) => c.status === 'completed' && isReferenceCopy(c));
+    if (sourceRef.current && srcs.some((c) => c.id === sourceRef.current)) return;
+    const open = rs.find((r) => isCheckLive(r.status) && srcs.some((c) => c.id === r.copyId))
+      ?? rs.find((r) => srcs.some((c) => c.id === r.copyId));
+    const first = open?.copyId ?? srcs[0]?.id;
+    if (first) pickSource(first, rs, refs);
+    else setSourceId('');
+  }
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        // Each list loads on its own, so one failed call does not blank the others.
-        const [allowed, copyList, runList] = await Promise.allSettled([
-          api.allowed(), copyApi.list(), Promise.resolve().then(() => checkApi.list()),
-        ]);
-        if (cancelled) return;
-        if (allowed.status === 'fulfilled') setConnectors(allowed.value);
-        const failed = [allowed, copyList, runList].find((r): r is PromiseRejectedResult => r.status === 'rejected');
-        if (failed) setLoadError(errorText(failed.reason));
-        const cs = copyList.status === 'fulfilled' ? copyList.value : [];
-        const rs = runList.status === 'fulfilled' ? runList.value : [];
-        setCopies(cs);
-        setRuns(rs);
-        const srcs = cs.filter((c) => c.status === 'completed' && !isReferenceCopy(c));
-        const refs = cs.filter((c) => c.status === 'completed' && isReferenceCopy(c));
-        // Open on a run that is still going, else on the newest run, else on the first copy.
-        const open = rs.find((r) => isCheckLive(r.status) && srcs.some((c) => c.id === r.copyId))
-          ?? rs.find((r) => srcs.some((c) => c.id === r.copyId));
-        const first = open?.copyId ?? srcs[0]?.id;
-        if (first) pickSource(first, rs, refs);
-      } finally {
-        if (!cancelled) setLoaded(true);
-      }
-    })();
+    load(() => cancelled).finally(() => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
   }, []);
+
+  // The panel stays in the page once opened. When its tab comes back to the front, the lists are
+  // read again, so a copy that finished meanwhile is offered. Not while a press is under way.
+  const wasShown = useRef(shown);
+  const busyRef = useRef(busy || starting);
+  busyRef.current = busy || starting;
+  useEffect(() => {
+    const back = shown && !wasShown.current;
+    wasShown.current = shown;
+    if (!back || busyRef.current) return;
+    let cancelled = false;
+    void load(() => cancelled);
+    return () => { cancelled = true; };
+  }, [shown]);
 
   // As CopyPanel: a read asked for before a press can answer after it, with the older status.
   const actions = useRef(0);
@@ -134,7 +152,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   // When a run stops, fails or finishes, the form opens again with the options it had.
   const wasLive = useRef(live);
   useEffect(() => {
-    if (wasLive.current && !live && run) setForm(fromDecodeOptions(run.options));
+    if (wasLive.current && !live && run) setForm(fromDecodeOptions(run.options ?? {}));
     wasLive.current = live;
   }, [live, run]);
 
@@ -150,6 +168,21 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     if (hadFocus) statusLine.current?.focus();
   }, [openMenu, menuUsable]);
 
+  // As CopyPanel's R33: the menu button is off while a start call is out, so a browser drops its
+  // focus to the page body. When the call ends, focus on the body or on that button goes to the
+  // button if it is on, else to the status line.
+  const wasStarting = useRef(starting);
+  useEffect(() => {
+    const ended = wasStarting.current && !starting;
+    wasStarting.current = starting;
+    if (!ended) return;
+    const at = document.activeElement;
+    const button = menuButton.current;
+    if (at !== null && at !== document.body && at !== button) return;
+    if (button && !button.disabled) button.focus();
+    else statusLine.current?.focus();
+  }, [starting]);
+
   async function start() {
     setOpenMenu(null);
     menuButton.current?.focus();
@@ -158,12 +191,21 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     setStartError(null);
     setActionError(null);
     actions.current += 1;
+    const copyId = sourceId;
     try {
-      const next = await checkApi.start({ copyId: sourceId, referenceCopyId: referenceId || null, options: toDecodeOptions(form) });
+      const next = await checkApi.start({ copyId, referenceCopyId: referenceId || null, options: toDecodeOptions(form) });
       actions.current += 1;
       put(next);
     } catch (e) {
       setStartError(errorText(e));
+      // A run may exist that this page has not seen, made from the CLI or another session.
+      // Read the runs once, so it shows.
+      try {
+        const found = (await checkApi.list()).find((r) => r.copyId === copyId);
+        if (found) put(found);
+      } catch {
+        // The start error is already shown.
+      }
     } finally {
       setBusy(false);
       setStarting(false);
@@ -186,11 +228,25 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     }
   }
 
+  function pickReference(id: string) {
+    setReferenceId(id);
+    // The prefix is the one the reference copy was made with. Fill it in, but never over what was typed.
+    const prefix = references.find((c) => c.id === id)?.options.requestIdPrefix;
+    if (prefix && form.requestIdPrefix === '') setForm({ ...form, requestIdPrefix: prefix });
+  }
+
   if (!loaded) return <p class="cs-status" data-testid="check-loading">{t('loading')}</p>;
 
   const nameOf = (connectorId: string) => connectors.find((c) => c.id === connectorId)?.name ?? connectorId;
-  const formShown = live && run ? fromDecodeOptions(run.options) : form;
-  const wrong = locked ? {} : decodeProblems(form);
+  const formShown = live && run ? fromDecodeOptions(run.options ?? {}) : form;
+  const problemsNow = locked ? {} : decodeProblems(form);
+  const wrong: Partial<Record<DecodeField, string>> = Object.fromEntries(Object.entries(problemsNow).filter(([k]) => touched.has(k as DecodeField)));
+  const counts = run?.counts ?? null;
+  const labels = counts?.labels ?? {};
+  // How many requests the source copy holds, when its run says so.
+  const sourceCopy = run ? copies.find((c) => c.id === run.copyId) : undefined;
+  const total = sourceCopy?.sets?.requests?.keys;
+  const read = counts?.read ?? 0;
   const dot = !run ? 'skip' : run.status === 'failed' ? 'fail' : run.status === 'completed' ? 'pass' : 'warn';
   const waitingError = run?.status === 'waiting' ? run.waiting?.error ?? null : null;
 
@@ -227,7 +283,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                     data-testid="check-reference"
                     value={live && run ? run.referenceCopyId ?? '' : referenceId}
                     disabled={locked}
-                    onChange={(e) => setReferenceId((e.currentTarget as HTMLSelectElement).value)}
+                    onChange={(e) => pickReference((e.currentTarget as HTMLSelectElement).value)}
                   >
                     <option value="">{t('check.noReference')}</option>
                     {references.map((c) => <option key={c.id} value={c.id}>{nameOf(c.connectorId)}</option>)}
@@ -274,7 +330,11 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                 {FIELDS.map((f) => {
                   const problem = wrong[f.key];
                   const id = `check-opt-${f.key}`;
-                  const set = (value: string) => { if (!locked) setForm({ ...form, [f.key]: value }); };
+                  const set = (value: string) => {
+                    if (locked) return;
+                    setForm({ ...form, [f.key]: value });
+                    setTouched((was) => (was.has(f.key) ? was : new Set([...was, f.key])));
+                  };
                   return (
                     <Fragment key={f.key}>
                       <label for={id}>{t(f.label)}</label>
@@ -309,9 +369,20 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             <span class={`cs-dot cs-dot-${dot}`} aria-hidden="true" />
             <span class="cs-row-main">
               <span class="cs-status-line" data-testid="check-status" ref={statusLine} tabIndex={-1}>{checkStatusName(run.status)}</span>
-              <span class="cs-muted" data-testid="check-updated">{t('check.updated', { time: formatTime(run.updatedAt) })}</span>
+              <span class="cs-muted" id="check-progress-text" data-testid="check-progress">
+                {total && total > 0
+                  ? t('check.progress', { read: formatNumber(read), total: formatNumber(total) })
+                  : t('check.progressUnknown', { read: formatNumber(read) })}
+              </span>
             </span>
           </div>
+          {total && total > 0 ? (
+            <div class="cs-bar" data-testid="check-bar" role="progressbar" aria-labelledby="check-progress-text"
+              aria-valuemin={0} aria-valuemax={total} aria-valuenow={Math.min(read, total)}>
+              <span style={{ width: `${Math.min(100, (read / total) * 100)}%` }} />
+            </div>
+          ) : null}
+          <p class="cs-muted" data-testid="check-updated">{t('check.updated', { time: formatTime(run.updatedAt) })}</p>
           {run.status === 'waiting' && run.waiting ? (
             <p class="cs-muted" data-testid="check-waiting">{t('check.waiting', { n: formatNumber(run.waiting.attempt), since: formatTime(run.waiting.since) })}</p>
           ) : null}
@@ -324,15 +395,15 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             {COUNTS.map((c) => (
               <div key={c.key} class="cs-count" data-testid={`check-count-${c.key}`}>
                 <dt class="cs-muted">{t(c.name)}</dt>
-                <dd class="cs-num">{formatNumber(run.counts[c.key])}</dd>
+                <dd class="cs-num">{formatNumber(counts?.[c.key] ?? 0)}</dd>
               </div>
             ))}
           </dl>
-          {Object.keys(run.counts.labels).length > 0 ? (
+          {Object.keys(labels).length > 0 ? (
             <>
-              <h3 class="cs-subhead">{t('check.labelsHeading')}</h3>
+              <h3 class="cs-subhead" data-testid="check-labels-heading">{t('check.labelsHeading')}</h3>
               <ul class="cs-labels" data-testid="check-labels">
-                {orderedLabels(run.counts.labels).map(([label, n]) => (
+                {orderedLabels(labels).map(([label, n]) => (
                   <li key={label} data-testid={`check-label-${label}`}>{t('check.labelCount', { name: labelName(label), n: formatNumber(n) })}</li>
                 ))}
               </ul>
