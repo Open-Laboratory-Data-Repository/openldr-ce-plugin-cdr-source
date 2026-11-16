@@ -24,6 +24,7 @@ use cdr_source::payload_results::to_payload;
 use cdr_source::request::{decode_request, PageRows};
 use serde_json::{json, Value};
 use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// The fewest fixtures a stage test accepts. A smaller count means files went missing.
@@ -412,7 +413,7 @@ fn a_request_with_only_a_registration_row_decodes() {
         assert_eq!(input["rows"][detail], json!([]), "{detail}");
     }
     let rows = json!({ "registration": input["rows"]["registration"].clone() });
-    let d = check("no-test-rows", "ZZFIX00008", &rows, &input["dictionaries"], &f["expected"]["request"]);
+    let d = check("no-test-rows", "ZZFIX00008", &rows, &input["dictionaries"], &expected_request("no-test-rows", &f));
     assert!(d.is_none(), "{d:?}");
     let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
     let r = decode_request("ZZFIX00008", &PageRows::new(&rows), &dict).unwrap();
@@ -575,4 +576,220 @@ fn every_override_file_names_a_fixture() {
     let names: Vec<String> = fixtures().into_iter().map(|(n, _)| n).collect();
     let bad = override_files_without_a_fixture(&override_file_names(), &names);
     assert!(bad.is_empty(), "override files with no fixture of that name: {bad:?}");
+}
+
+// ---- the paths a fault fix moves, on a fixture with its record bytes changed ----
+
+const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// A copy of `input` whose registration record has each piece placed at its offset.
+fn with_registration(input: &Value, parts: &[(usize, &[u8])]) -> Value {
+    let mut out = input.clone();
+    let field = &mut out["rows"]["registration"][0]["REGDAT4_STATUS"];
+    let mut bytes = cdr_source::text::base64_decode(field.as_str().unwrap());
+    for (at, piece) in parts {
+        bytes[*at..*at + piece.len()].copy_from_slice(piece);
+    }
+    *field = json!(b64(&bytes));
+    out
+}
+
+/// Every leaf as path -> value, as `compare.py` flattens: a list gets a `[#len]` leaf and an
+/// empty object a `{#len}` leaf.
+fn flat(value: &Value, path: String, out: &mut BTreeMap<String, Value>) {
+    match value {
+        Value::Object(m) => {
+            if m.is_empty() {
+                out.insert(path.clone() + "{#len}", json!(0));
+            }
+            for (k, v) in m {
+                flat(v, format!("{path}.{k}"), out);
+            }
+        }
+        Value::Array(a) => {
+            out.insert(path.clone() + "[#len]", json!(a.len()));
+            for (i, v) in a.iter().enumerate() {
+                flat(v, format!("{path}[{i}]"), out);
+            }
+        }
+        v => {
+            out.insert(path, v.clone());
+        }
+    }
+}
+
+/// The paths of the leaves that differ between two values of one stage.
+fn moved(a: &Value, b: &Value) -> Vec<String> {
+    let (mut fa, mut fb) = (BTreeMap::new(), BTreeMap::new());
+    flat(a, String::new(), &mut fa);
+    flat(b, String::new(), &mut fb);
+    let paths: BTreeSet<&String> = fa.keys().chain(fb.keys()).collect();
+    paths.into_iter().filter(|p| fa.get(*p) != fb.get(*p)).cloned().collect()
+}
+
+/// Each stage's name and its builder.
+const BUILDS: [(&str, Stage); 5] = [("request", request), ("observations", observations), ("audit", audit), ("payload", payload), ("fhir", fhir)];
+
+/// A path with every `[n]` written `[]`, as `compare.py` and `allowed-differences.json` write it.
+fn generic(path: &str) -> String {
+    let mut out = String::new();
+    let mut in_index = false;
+    for c in path.chars() {
+        match c {
+            '[' => in_index = true,
+            ']' => in_index = false,
+            c if in_index && c.is_ascii_digit() => continue,
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The (stage, path) pairs `tools/real-data-check/allowed-differences.json` lists for one fault.
+fn allowed_paths(fault: &str) -> BTreeSet<(String, String)> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools").join("real-data-check").join("allowed-differences.json");
+    let entries: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let mut out = BTreeSet::new();
+    for e in entries.iter().filter(|e| e["fault"] == fault) {
+        for p in e["paths"].as_array().unwrap() {
+            out.insert((e["stage"].as_str().unwrap().to_string(), p.as_str().unwrap().to_string()));
+        }
+    }
+    out
+}
+
+/// The three long date and time fields of the registration record: name, the request field,
+/// the date's offset and the time's offset.
+const LONG_DATES: [(&str, &str, usize, usize); 3] =
+    [("collected", "CollectedDateTime", 159, 163), ("received in lab", "ReceivedInLabDateTime", 666, 154), ("registered", "RegisteredDateTime", 126, 132)];
+
+/// Every fixture with a registration row, with one long date's time set to zero, against the same
+/// record with the whole date set to zero. The toolchain reads the two alike, as no date, and
+/// the golden tests prove the Rust reads six zero bytes as the toolchain does. So the first is the
+/// toolchain's answer for a date with no time of day, and every path that differs is a path the
+/// fix moves. With `years` above 0, byte 414 holds that age on both sides.
+///
+/// Returns (stage, generic path) -> the fixtures it moved in. The request's `RegistrationBlob`
+/// is left out: it is the record itself, and the two records differ in their date bytes, where
+/// the real tool and plugin read the same record.
+fn moved_by_a_zero_time(years: u8) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut fields_seen = 0;
+    for (name, f) in fixtures() {
+        let input = &f["input"];
+        if input["rows"]["registration"].as_array().is_none_or(|r| r.is_empty()) {
+            continue;
+        }
+        let tool_request = expected_request(&name, &f);
+        for (_, field, date_at, time_at) in LONG_DATES {
+            // Only a field the fixture holds as a date with a time of day.
+            let Some(timed) = tool_request[field].as_str() else { continue };
+            fields_seen += 1;
+            // Byte 414 is set only for an age; with 0 the fixture keeps its own age bytes.
+            let age: &[u8] = &[years];
+            let age_part: &[(usize, &[u8])] = if years > 0 { &[(414, age)] } else { &[] };
+            let no_date = with_registration(input, &[&[(date_at, &[0u8; 4][..]), (time_at, &[0u8; 2][..])][..], age_part].concat());
+            let zero_time = with_registration(input, &[&[(time_at, &[0u8; 2][..])][..], age_part].concat());
+            // The fixed reader gives the fixture's own date at 00:00: the tool's text with the
+            // time of day cut and 00:00 put in its place.
+            let got = request(&zero_time).unwrap();
+            assert_eq!(got[field].as_str(), Some(format!("{} 00:00", &timed[..timed.len() - 6]).as_str()), "{name} {field}");
+            for (stage, build) in BUILDS {
+                for p in moved(&build(&no_date).unwrap(), &build(&zero_time).unwrap()) {
+                    if stage == "request" && p == ".RegistrationBlob" {
+                        continue;
+                    }
+                    out.entry((stage.to_string(), generic(&p))).or_default().insert(name.clone());
+                }
+            }
+        }
+    }
+    assert!(fields_seen >= 100, "only {fields_seen} timed dates in the fixtures");
+    out
+}
+
+/// The fixture's `expected.request` with its override file applied.
+fn expected_request(name: &str, f: &Value) -> Value {
+    let mut e = f["expected"]["request"].clone();
+    apply_overrides(&mut e, &overrides_for(name).unwrap(), "request").unwrap();
+    e
+}
+
+/// Paths both date faults list for the real data that no fixture moves. A finding of class
+/// `sex_code_invalid` comes after the two date-of-birth findings, so it moves up a place when one
+/// goes (`sex_raw`), and the worst severity changes when such a finding was the only error. The
+/// payload's `data_quality` block goes with its last finding, or comes with its first, and its
+/// `audited_at` with it. The rules in `compare.py` check all of them against the whole finding list.
+const LISTED_FOR_REAL_DATA_ONLY: [(&str, &str); 5] = [
+    ("audit", ".anomalies[].details.sex_raw"),
+    ("audit", ".max_severity"),
+    ("payload", ".data_quality.anomalies[].details.sex_raw"),
+    ("payload", ".data_quality.audited_at"),
+    ("payload", ".data_quality.max_severity"),
+];
+
+fn real_data_only() -> BTreeSet<(String, String)> {
+    LISTED_FOR_REAL_DATA_ONLY.iter().map(|(s, p)| (s.to_string(), p.to_string())).collect()
+}
+
+#[test]
+fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
+    let mut moved = moved_by_a_zero_time(0);
+    for (k, v) in moved_by_a_zero_time(30) {
+        moved.entry(k).or_default().extend(v);
+    }
+    let allowed = allowed_paths("date-with-no-time");
+    assert!(!allowed.is_empty(), "allowed-differences.json lists nothing for date-with-no-time");
+    let shown: BTreeSet<(String, String)> = moved.keys().cloned().collect();
+    let unshown: BTreeSet<(String, String)> = allowed.difference(&shown).cloned().collect();
+    assert_eq!(unshown, real_data_only(), "listed but never moved by a zero time");
+    let rest: Vec<_> = shown.difference(&allowed).collect();
+    assert!(rest.is_empty(), "moved and not listed: {rest:?}");
+    // Whole findings appear only on the two fixtures with a damaged collected date.
+    let damaged: BTreeSet<String> = ["collected-date-all-ff", "collected-year-219"].iter().map(|s| s.to_string()).collect();
+    for stage in ["audit", "payload"] {
+        let len = if stage == "audit" { ".anomalies[#len]" } else { ".data_quality.anomalies[#len]" };
+        let from = &moved[&(stage.to_string(), len.to_string())];
+        assert!(from.is_subset(&damaged), "{stage} {len} moved in {from:?}");
+    }
+}
+
+#[test]
+fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
+    // Each fixture with a no-age-no-birth-date operation, against its expected value with only the
+    // other faults' operations applied: every path that differs from the plugin's value.
+    let fault = "no-age-no-birth-date";
+    let mut shown = BTreeSet::new();
+    let mut moved_fixtures = 0;
+    for (name, f) in fixtures() {
+        let ops = overrides_for(&name).unwrap();
+        if !ops.iter().any(|op| op["fault"] == fault) {
+            continue;
+        }
+        moved_fixtures += 1;
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != fault).collect();
+        for (stage, build) in BUILDS {
+            let mut e = f["expected"][stage].clone();
+            apply_overrides(&mut e, &others, stage).unwrap();
+            for p in moved(&e, &build(&f["input"]).unwrap()) {
+                shown.insert((stage.to_string(), generic(&p)));
+            }
+        }
+    }
+    assert_eq!(moved_fixtures, 44, "fixtures this fix moves");
+    let listed: BTreeSet<(String, String)> = allowed_paths(fault).difference(&real_data_only()).cloned().collect();
+    assert_eq!(listed, shown);
 }

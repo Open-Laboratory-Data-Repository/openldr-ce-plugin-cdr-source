@@ -1,0 +1,125 @@
+[
+ {
+  "input": "ZZFIX00047",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": "TZDISAZZFIX00047",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": "tzdisaZZFIX00047",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "tzdisaZZFIX00047"
+ },
+ {
+  "input": "TzDiSaZZFIX00047",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TzDiSaZZFIX00047"
+ },
+ {
+  "input": "  ZZFIX00047  ",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": "\tZZFIX00047\n",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": " ZZFIX00047﻿",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": "ZZFIX00047",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": "  TZDISAZZFIX00047  ",
+  "prefix": "TZDISA",
+  "disa": "ZZFIX00047",
+  "v1": "TZDISAZZFIX00047"
+ },
+ {
+  "input": "",
+  "prefix": "TZDISA",
+  "throws": true
+ },
+ {
+  "input": "   ",
+  "prefix": "TZDISA",
+  "throws": true
+ },
+ {
+  "input": "",
+  "prefix": "",
+  "throws": true
+ },
+ {
+  "input": "ZZFIX00047",
+  "prefix": "",
+  "disa": "ZZFIX00047",
+  "v1": "ZZFIX00047"
+ },
+ {
+  "input": "  ZZFIX00047 ",
+  "prefix": "",
+  "disa": "ZZFIX00047",
+  "v1": "ZZFIX00047"
+ },
+ {
+  "input": "TZDISA0001",
+  "prefix": "TZDISA",
+  "disa": "0001",
+  "v1": "TZDISA0001"
+ },
+ {
+  "input": "TZDIS00001",
+  "prefix": "TZDISA",
+  "disa": "TZDIS00001",
+  "v1": "TZDISATZDIS00001"
+ },
+ {
+  "input": "TZDISA",
+  "prefix": "TZDISA",
+  "disa": "",
+  "v1": "TZDISA"
+ },
+ {
+  "input": "ZZFÉX0001",
+  "prefix": "TZDISA",
+  "disa": "ZZFÉX0001",
+  "v1": "TZDISAZZFÉX0001"
+ },
+ {
+  "input": "tzdısaZZ0001",
+  "prefix": "TZDISA",
+  "disa": "ZZ0001",
+  "v1": "tzdısaZZ0001"
+ },
+ {
+  "input": "tzdißaZZ0001",
+  "prefix": "TZDISA",
+  "disa": "tzdißaZZ0001",
+  "v1": "TZDISAtzdißaZZ0001"
+ },
+ {
+  "input": "éZZ0001",
+  "prefix": "",
+  "disa": "éZZ0001",
+  "v1": "éZZ0001"
+ }
+]

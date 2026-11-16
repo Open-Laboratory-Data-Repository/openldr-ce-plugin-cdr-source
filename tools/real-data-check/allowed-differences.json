@@ -138,5 +138,120 @@
       ".resources[].name[].given[#len]",
       ".resources[].name[].given[]"
     ]
+  },
+  {
+    "fault": "date-with-no-time",
+    "stage": "request",
+    "paths": [
+      ".CollectedDateTime",
+      ".DobAge",
+      ".ReceivedInLabDateTime",
+      ".RegisteredDateTime"
+    ]
+  },
+  {
+    "fault": "date-with-no-time",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[#len]",
+      ".anomalies[].class",
+      ".anomalies[].details.collected_at_raw",
+      ".anomalies[].details.dob_raw",
+      ".anomalies[].details.received_at_raw",
+      ".anomalies[].details.sex_raw",
+      ".anomalies[].details.taken_at_raw",
+      ".anomalies[].message",
+      ".anomalies[].severity",
+      ".max_severity"
+    ]
+  },
+  {
+    "fault": "date-with-no-time",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[#len]",
+      ".data_quality.anomalies[].class",
+      ".data_quality.anomalies[].details.collected_at_raw",
+      ".data_quality.anomalies[].details.dob_raw",
+      ".data_quality.anomalies[].details.received_at_raw",
+      ".data_quality.anomalies[].details.sex_raw",
+      ".data_quality.anomalies[].details.taken_at_raw",
+      ".data_quality.anomalies[].message",
+      ".data_quality.anomalies[].severity",
+      ".data_quality.audited_at",
+      ".data_quality.max_severity",
+      ".isolates[].patient_age_days",
+      ".lab_requests[].collected_datetime",
+      ".lab_requests[].received_at",
+      ".lab_requests[].registered_at",
+      ".patient.date_of_birth",
+      ".patient.patient_data.age_years_at_received",
+      ".patient.patient_data.dob_or_age_raw",
+      ".patient.patient_data{#len}"
+    ]
+  },
+  {
+    "fault": "date-with-no-time",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].authored",
+      ".resources[].authoredOn",
+      ".resources[].birthDate",
+      ".resources[].collection.collectedDateTime",
+      ".resources[].effectiveDateTime",
+      ".resources[].receivedTime"
+    ]
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "request",
+    "paths": [
+      ".DobAge"
+    ]
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[#len]",
+      ".anomalies[].class",
+      ".anomalies[].details.collected_at_raw",
+      ".anomalies[].details.dob_raw",
+      ".anomalies[].details.received_at_raw",
+      ".anomalies[].details.sex_raw",
+      ".anomalies[].details.taken_at_raw",
+      ".anomalies[].message",
+      ".anomalies[].severity",
+      ".max_severity"
+    ]
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[#len]",
+      ".data_quality.anomalies[].class",
+      ".data_quality.anomalies[].details.collected_at_raw",
+      ".data_quality.anomalies[].details.dob_raw",
+      ".data_quality.anomalies[].details.received_at_raw",
+      ".data_quality.anomalies[].details.sex_raw",
+      ".data_quality.anomalies[].details.taken_at_raw",
+      ".data_quality.anomalies[].message",
+      ".data_quality.anomalies[].severity",
+      ".data_quality.audited_at",
+      ".data_quality.max_severity",
+      ".isolates[].patient_age_days",
+      ".patient.date_of_birth",
+      ".patient.patient_data.age_years_at_received",
+      ".patient.patient_data.dob_or_age_raw",
+      ".patient.patient_data{#len}"
+    ]
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].birthDate"
+    ]
   }
 ]

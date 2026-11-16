@@ -1,0 +1,73 @@
+[
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "11/10/65556",
+    "now": null
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.dob_or_age_raw",
+    "was": "11/10/65556"
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "audit",
+    "path": ".anomalies[4]",
+    "was": {
+      "class": "dob_after_specimen_date",
+      "severity": "error",
+      "message": "Patient DOB \"11/10/65556\" is after the earliest specimen-event date.",
+      "details": {
+        "dob_raw": "11/10/65556",
+        "taken_at_raw": "03/04/2019 07:00",
+        "collected_at_raw": "11/10/65556 15:15",
+        "received_at_raw": "03/05/2019 09:20"
+      }
+    }
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "audit",
+    "path": ".anomalies[3]",
+    "was": {
+      "class": "dob_future_dated",
+      "severity": "error",
+      "message": "Patient DOB \"11/10/65556\" is in the future.",
+      "details": {
+        "dob_raw": "11/10/65556"
+      }
+    }
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[4]",
+    "was": {
+      "class": "dob_after_specimen_date",
+      "severity": "error",
+      "message": "Patient DOB \"11/10/65556\" is after the earliest specimen-event date.",
+      "details": {
+        "dob_raw": "11/10/65556",
+        "taken_at_raw": "03/04/2019 07:00",
+        "collected_at_raw": "11/10/65556 15:15",
+        "received_at_raw": "03/05/2019 09:20"
+      }
+    }
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".data_quality.anomalies[3]",
+    "was": {
+      "class": "dob_future_dated",
+      "severity": "error",
+      "message": "Patient DOB \"11/10/65556\" is in the future.",
+      "details": {
+        "dob_raw": "11/10/65556"
+      }
+    }
+  }
+]

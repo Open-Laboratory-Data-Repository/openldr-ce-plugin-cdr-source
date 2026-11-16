@@ -174,3 +174,118 @@ but not in the dictionary. 23 have both. 31 have a specimen that does not fit th
   tests and, for the organisms, the 16 descriptions of the toolchain's own list.
 - The toolchain was not run on changed inputs. Where a fix's effect is described on an input no
   fixture holds, it comes from the plugin before and after the fix.
+
+## The check against OpenLDR v1
+
+The plugin checks each request against the same request in OpenLDR v1, its twin. The check is
+a port of the toolchain's. The design is `2026-11-16-cdr-source-v1-check-design.md` in the CE
+repository.
+
+Run 6: 2026-11-16, `TZ=UTC`. 1,739,522 source requests have a twin in the v1 database restored
+beside the source, both from the same afternoon in January 2019. 20,000 of them were sampled,
+spread evenly, through a login that can only read. The toolchain decoded and checked all 20,000
+and failed on none, in 1,066 s.
+
+### The check alone
+
+The Rust check was given the toolchain's own inputs for each request: its decoded request, its
+kept observations, and the twin's rows as CE would hand them over.
+
+| | |
+|---|---|
+| Requests compared | 20,000 |
+| Requests identical | 20,000 |
+| Fields different | 0 |
+| Time, the Rust check | 9.4 s |
+
+This proves the port, whatever the plugin's own decode does. Before it, the port equalled the
+toolchain on 119 made-up cases, each run through the toolchain's own functions.
+
+### The whole plugin, as first built
+
+At 68650ac, before any change to the decode for this run. Verdicts:
+
+| | Toolchain | Plugin |
+|---|---|---|
+| Passed | 13,543 | 13,543 |
+| Failed | 6,457 | 6,457 |
+| Verdict differs | 0 | |
+
+What failed, by the toolchain's own rows: the collected date only in v1 in 6,020 requests, the
+taken date only in v1 in 6,004, clinical information only in v1 in 255, the taken date differing
+in 16, the test code differing in 10; a result that differs in 172 requests, a result only in
+v1 in 66.
+
+### The fault that run found
+
+In 6,003 of the 6,004 requests that failed on the taken date, the registration record holds
+the collected date in its four date bytes and zero in its two time bytes. The decoder's long
+time gives none for two zero bytes, and the whole date was dropped. v1 holds the same date at
+midnight. The toolchain has the fault and the plugin had copied it.
+
+Counted on the sample: the collected date has a zero time in 6,667 records, the received-in-lab
+date in 3,550, the registered date in 8. In the whole source table 848,351 of 2,326,075 records
+have a collected date with a zero time.
+
+Two fixes went in together, because the first uncovers the second.
+
+| Fix | Commit | What it changes on the sample |
+|---|---|---|
+| A date with no time of day is kept, at 00:00 | 5ab0109 | 6,844 requests: a collected, received or registered date where there was none, and what follows from it |
+| A zero stored age gives no date of birth | e6bcbc2 | 474 requests lose a date of birth that was the collection date itself |
+
+Of the 1,605 sampled records with a zero-time collected date and no birth row that holds a
+date, 321 have a zero age and so get no date of birth, and 1,284 gain one worked out from their
+age, as records with a timed date always have.
+
+### The whole plugin, at the branch head
+
+At f7d3bc3, on the same 20,000 requests.
+
+| | |
+|---|---|
+| The check alone | identical on 20,000 |
+| Passed in both | 13,543 |
+| Failed in both | 496 |
+| Failed in the toolchain, passed in the plugin | 5,961 |
+| Passed in the toolchain, failed in the plugin | 0 |
+| A verdict missing on a side | 0 |
+
+All 5,961 changed because the collected and taken dates went from "only in v1" to a match. So
+19,504 of 20,000 pass, where 13,543 did.
+
+The five older stages against the toolchain, with a value rule for every fix: result pass.
+Requests moved per fix: coded results at a fixed context 1,345; date of birth from the birth
+index 10,081; neutral messages 286; middle name 1; a date with no time 6,844; no age no birth
+date 474. One request gains a finding and one loses one, both of the class that compares a date
+of birth with the specimen date.
+
+Pages of 500 with their twins, natively: 40 pages in 12.6 s, the slowest 0.47 s. 1,917 held:
+496 by the check and the rest by the audit.
+
+### Dates in an impossible order
+
+Counted on the plugin's own output at the branch head, 40,114 order rows of the sample. A later
+step dated before an earlier one makes any turnaround time negative.
+
+| Earlier | Later | Both set | Out of order |
+|---|---|---|---|
+| collected | received | 38,917 | 176 |
+| registered | analysed | 33,817 | 250 |
+| analysed | authorised | 30,904 | 8 |
+| received | analysed | 33,822 | 4 |
+
+In all 176 the received date had no time and is written as 00:00, on the same day as a timed
+collection. That comes from the first fix above, not from the source. A date with no time
+should leave as a date only. This is open.
+
+### Not covered
+
+- The wasm build of either entrypoint. Nothing calls them yet.
+- A v1 of another layout or another site. This one is schema 1.1.1: no patient table, no
+  susceptibility table, an age and no date of birth.
+- Whether the 496 that still fail are faults of the decode, of v1, or of the check's own loose
+  rules. `docs/fault-catalogue.md` lists what is known of each.
+- The date of birth worked out from a stored age. It rests on which bytes hold the days, which
+  only v1's stored age can settle: of 1,605 sampled records, 1,248 have both byte 417 and byte
+  418 set, where the decoder reads 418 as hours.

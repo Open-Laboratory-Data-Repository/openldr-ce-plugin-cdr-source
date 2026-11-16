@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { asPluginRow, fetchRecpt, fill, loadToolchain } from '../../tests/plugin-rows.mts';
 import { TANZANIA, loadStageContext, refuseUnlessUtc, stages } from '../../tests/stages.mts';
 import { checkDumpFolder } from './dump-folder.mjs';
+import { DETAIL_PAGE, KEY_PAGE, connectionFromEnv, errorName, readDetails, readDictionaries, runEach, sqlKey } from './dump-parts.mjs';
 import { KeysFileError, parseKeys, checkKeysFile } from './keys-file.mjs';
 import { openOutputs, writeRunFile } from './outputs.mjs';
 import { makePicker } from './sample.mjs';
@@ -82,34 +83,13 @@ if (keysFile !== null) {
   }
 }
 refuseUnlessUtc();
-const env = process.env;
-for (const name of ['CDR_CHECK_HOST', 'CDR_CHECK_PORT', 'CDR_CHECK_USER', 'CDR_CHECK_PASSWORD']) {
-  if (!env[name]) {
-    console.error(`${name} is not set`);
-    process.exit(2);
-  }
-}
-
 // One object, handed both to getPool and to the toolchain, so both share one pool.
-const config = {
-  server: env.CDR_CHECK_HOST,
-  port: Number(env.CDR_CHECK_PORT),
-  user: env.CDR_CHECK_USER,
-  password: env.CDR_CHECK_PASSWORD,
-  database: 'DisalabData',
-  options: { encrypt: false, trustServerCertificate: true },
-  requestTimeout: 120000,
-  pool: { max: 8 },
-};
-const server = { config: { database: { driver: 'mssql', connection_string: config } } };
-
-const DETAILS = ['registration', 'tests', 'texts', 'audit', 'births', 'taken'];
-const KEY_PAGE = 10000;
-const DICT_PAGE = 1000;
-const DETAIL_PAGE = 200;
-
-/** A key as SQL Server compares it here: no case, no trailing spaces. */
-const sqlKey = (s) => String(s ?? '').replace(/ +$/, '').toUpperCase();
+const connection = connectionFromEnv(process.env);
+if (connection.problem) {
+  console.error(connection.problem);
+  process.exit(2);
+}
+const { config, server } = connection;
 
 const started = Date.now();
 const now = new Date(started).toISOString();
@@ -134,19 +114,7 @@ try {
   const dictSets = copy.sets.filter((s) => s.name !== 'requests');
 
   // Dictionaries, whole, a page at a time until a page comes back empty.
-  const dictionaries = {};
-  for (const set of dictSets) {
-    const all = [];
-    let after = '';
-    for (;;) {
-      const page = await run(fill(set.keyQuery.sql, { limit: DICT_PAGE, after }));
-      if (page.length === 0) break;
-      all.push(...page);
-      after = String(page[page.length - 1].__key);
-    }
-    dictionaries[set.name] = all;
-  }
-  outputs.writeDict(dictionaries);
+  outputs.writeDict(await readDictionaries(run, fill, dictSets));
   // The code book and the site settings, once for the run.
   const ctx = await loadStageContext(server, now);
 
@@ -184,12 +152,7 @@ try {
     let pageKeys = keys.slice(at, at + DETAIL_PAGE);
 
     // The six detail sets for this page of keys, grouped by key.
-    const grouped = new Map(pageKeys.map((k) => [sqlKey(k), Object.fromEntries(DETAILS.map((d) => [d, []]))]));
-    for (const d of requests.detailQueries) {
-      for (const row of await run(fill(d.sql, { keys: pageKeys }))) {
-        grouped.get(sqlKey(row.__key))?.[d.name].push(row);
-      }
-    }
+    const grouped = await readDetails(run, fill, requests, pageKeys);
 
     if (givenKeys !== null) {
       // A key with no registration row at the source is skipped, and counted.
@@ -200,19 +163,7 @@ try {
 
     // The toolchain, several requests at once. It makes up to three database calls a result.
     // The stages themselves are synchronous, so the pinned clock never spans an await.
-    const results = new Array(pageKeys.length);
-    let next = 0;
-    const worker = async () => {
-      while (next < pageKeys.length) {
-        const i = next++;
-        try {
-          results[i] = { ok: stages(await fetchRecpt(tc, pageKeys[i], server), ctx) };
-        } catch (err) {
-          results[i] = { name: String((err && (err.code || err.name)) || 'error') };
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(concurrency, pageKeys.length) }, worker));
+    const results = await runEach(pageKeys, concurrency, async (key) => stages(await fetchRecpt(tc, key, server), ctx));
 
     pageKeys.forEach((key, i) => {
       const r = results[i];
@@ -230,7 +181,7 @@ try {
   writeRunFile(runFile + '.partial', { now, options: TANZANIA, failed: counts.failed });
   renameSync(runFile + '.partial', runFile);
 } catch (err) {
-  console.error(`failed: ${String((err && (err.code || err.name)) || 'error')}`);
+  console.error(`failed: ${errorName(err)}`);
   process.exitCode = 1;
   if (outputs) {
     await outputs.discard();

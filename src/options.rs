@@ -1,6 +1,7 @@
 //! Option parsing for the copy entrypoint.
 
 use crate::site::{site, SiteProfile};
+use crate::twin::{parse_poc_format, PocFormat};
 use serde_json::Value;
 
 /// Names of the three source databases.
@@ -42,6 +43,8 @@ pub struct DecodeOptions {
     pub lab_name: Option<String>,
     pub tz: String,
     pub prefix: String,
+    /// How v1's point-of-care text splits into facility and ward.
+    pub poc_format: PocFormat,
 }
 
 fn is_tz(s: &str) -> bool {
@@ -58,7 +61,7 @@ fn is_tz(s: &str) -> bool {
         && b[5].is_ascii_digit()
 }
 
-/// Reads `site`, `labCode`, `labName`, `tz` and `requestIdPrefix`. Unknown names are ignored.
+/// Reads `site`, `labCode`, `labName`, `tz`, `requestIdPrefix` and `poc_format`. Unknown names are ignored.
 pub fn parse_decode_options(v: &Value) -> Result<DecodeOptions, String> {
     let site = v
         .get("site")
@@ -84,7 +87,12 @@ pub fn parse_decode_options(v: &Value) -> Result<DecodeOptions, String> {
         Some(Value::String(s)) if s.len() <= 32 && s.bytes().all(|b| (0x20..=0x7e).contains(&b)) => s.clone(),
         Some(_) => return Err("requestIdPrefix must be at most 32 printable ASCII characters".to_string()),
     };
-    Ok(DecodeOptions { site, lab_code, lab_name, tz, prefix })
+    let poc_format = match v.get("poc_format") {
+        None | Some(Value::Null) => parse_poc_format(None)?,
+        Some(Value::String(s)) => parse_poc_format(Some(s))?,
+        Some(_) => parse_poc_format(Some(""))?,
+    };
+    Ok(DecodeOptions { site, lab_code, lab_name, tz, prefix, poc_format })
 }
 
 /// A table name with every part in brackets: `[db].[dbo].[name]`.
@@ -202,6 +210,16 @@ mod tests {
         assert_eq!(parse_decode_options(&with("requestIdPrefix", json!("x".repeat(32)))).unwrap().prefix.len(), 32);
         for bad in [json!("x".repeat(33)), json!("a\tb"), json!("caf\u{e9}"), json!(4)] {
             assert_eq!(parse_decode_options(&with("requestIdPrefix", bad)).unwrap_err(), msg);
+        }
+    }
+    #[test]
+    fn poc_format_defaults_and_refuses_other_names() {
+        let msg = "poc_format must be facility_ward or district_facility_ward";
+        assert_eq!(parse_decode_options(&base()).unwrap().poc_format, PocFormat::FacilityWard);
+        assert_eq!(parse_decode_options(&with("poc_format", json!(null))).unwrap().poc_format, PocFormat::FacilityWard);
+        assert_eq!(parse_decode_options(&with("poc_format", json!("district_facility_ward"))).unwrap().poc_format, PocFormat::DistrictFacilityWard);
+        for bad in [json!("ward"), json!(""), json!(3), json!(true)] {
+            assert_eq!(parse_decode_options(&with("poc_format", bad)).unwrap_err(), msg);
         }
     }
     #[test]

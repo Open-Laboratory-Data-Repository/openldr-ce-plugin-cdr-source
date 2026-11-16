@@ -519,7 +519,7 @@ mod tests {
     }
 
     fn options(site: &'static SiteProfile) -> DecodeOptions {
-        DecodeOptions { site, lab_code: "LAB".into(), lab_name: None, tz: "+03:00".into(), prefix: "PX".into() }
+        DecodeOptions { site, lab_code: "LAB".into(), lab_name: None, tz: "+03:00".into(), prefix: "PX".into(), poc_format: crate::twin::PocFormat::FacilityWard }
     }
 
     const NOW: &str = "2026-01-01T00:00:00.000Z";
@@ -797,8 +797,9 @@ mod tests {
             assert_eq!(payload["isolates"].as_array().map(Vec::len), Some(1));
             payload["isolates"][0]["patient_age_days"].clone()
         };
-        // No birth row: the registration's date, 2019-03-04, to received 2019-03-05 is 1 day.
-        assert_eq!(age(json!([])), json!(1));
+        // No birth row and no stored age: no date of birth, so no age. The toolchain worked one
+        // out from the collected date, 2019-03-04, and gave 1 day.
+        assert_eq!(age(json!([])), Value::Null);
         // Born 2019-01-01, received 2019-03-05: 31 days to 02-01, 28 more to 03-01, 4 more to
         // 03-05. 31 + 28 + 4 = 63.
         assert_eq!(age(json!([{ "__key": key, "DOBDATE": "2019-01-01T00:00:00.000", "LABNO": key }])), json!(63));

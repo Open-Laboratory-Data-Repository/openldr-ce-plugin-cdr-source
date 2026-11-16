@@ -21,7 +21,7 @@ const temp = () => {
 after(() => temps.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const NOW = '2026-01-01T00:00:00.000Z';
-const OPTIONS = { site: 'tanzania' };
+const OPTIONS = { site: 'tanzania', tz: '+03:00' };
 
 /** A made-up run of one request on which both sides agree. `run` is what run.json holds, or null for none. */
 function folder(run) {
@@ -74,8 +74,10 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
 });
 
 /**
- * A made-up run. `requests` is a list of { key, ts, rs, births } where `ts` and `rs` are the
- * payload stage and request stage values for that request, and `births` the number of birth rows.
+ * A made-up run. `requests` is a list of { key, ts, rs, births, reg } where `ts` and `rs` are the
+ * payload stage and request stage values for that request, `births` the number of birth rows (or
+ * the rows themselves) and
+ * `reg` the registration record, a Buffer, or undefined for no registration row.
  */
 function runOf(requests, { stage = 'payload' } = {}) {
   const d = temp();
@@ -85,7 +87,9 @@ function runOf(requests, { stage = 'payload' } = {}) {
   writeFileSync(join(d, 'ts.ndjson'), lines('ts'));
   writeFileSync(join(d, 'rs.ndjson'), lines('rs'));
   writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
-  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: Array(r.births ?? 0).fill({}) } }) + '\n').join('');
+  const registration = (r) => (r.reg ? { registration: [{ REGDAT4_STATUS: r.reg.toString('base64') }] } : {});
+  const births = (r) => (Array.isArray(r.births) ? r.births : Array(r.births ?? 0).fill({}));
+  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: births(r), ...registration(r) } }) + '\n').join('');
   writeFileSync(join(d, 'raw.ndjson'), raw);
   return d;
 }
@@ -358,4 +362,521 @@ test('a field is counted under the first entry in file order whose rule holds', 
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /allowed middle-name: requests 0, fields 0/);
   assert.match(r.stdout, /allowed organism-stems: requests 1, fields 1/);
+});
+
+// ---- the two check blocks of a twin run ----
+
+/** A check answer in the tool's form, with one request field. */
+const verdict = (passed, ward = 'match') => ({
+  twin_key: 'TZDISAZZFIX00001',
+  v1: { found: true },
+  request: { fields: [{ field: 'facility_code', status: 'match' }, { field: 'ward', status: ward }], summary: { match: ward === 'match' ? 2 : 1 } },
+  results: { observations: [], summary: {} },
+  passed,
+});
+
+/**
+ * A made-up twin run. Each request is { key, ts, rs, alone }: the `check` stage of the tool's
+ * line, of the plugin's line and the `check_alone` stage of the check's line. A side that is
+ * undefined leaves its stage out of that line; `alone: null` leaves the line out.
+ */
+function twinRun(requests, { rsCheck = true } = {}) {
+  const d = temp();
+  const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
+  const line = (key, stages) => JSON.stringify({ key, stages }) + '\n';
+  const withCheck = (name, v) => (v === undefined ? base : { ...base, [name]: v });
+  writeFileSync(join(d, 'ts.ndjson'), requests.map((r) => line(r.key, withCheck('check', r.ts))).join(''));
+  writeFileSync(join(d, 'rs.ndjson'), requests.map((r) => line(r.key, withCheck('check', r.rs))).join(''));
+  if (rsCheck) {
+    const alone = requests.filter((r) => r.alone !== null).map((r) => line(r.key, r.alone === undefined ? {} : { check_alone: r.alone }));
+    writeFileSync(join(d, 'rs-check.ndjson'), alone.join(''));
+  }
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+  return d;
+}
+
+test('a twin run where the check alone and the whole plugin agree with the tool passes', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: verdict(false, 'mismatch'), rs: verdict(false, 'mismatch'), alone: verdict(false, 'mismatch') },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /== stage check_alone ==\nthe check alone, on the tool's own inputs \(rs-check\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
+  assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
+  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 0\n  by request field that went from not a match to a match:\n    none\nverdict missing on a side: 0/);
+  assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  none\n/);
+  assert.match(r.stdout, /result: pass/);
+});
+
+test('the check alone differing from the tool fails the run, whatever --allowed says', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(false, 'mismatch') }]);
+  for (const allowed of [null, ownAllowed]) {
+    writeDict(d, []);
+    const r = compareWith(d, allowed);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /== stage check_alone ==[\s\S]*requests identical: 0[\s\S]*differs 1 of 1  \.passed /);
+    assert.match(r.stdout, /result: FAIL/);
+  }
+});
+
+test('a request whose check line is missing, or lacks check_alone, fails the run', () => {
+  for (const alone of [null, undefined]) {
+    const r = compare(twinRun([
+      { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+      { key: 'ZZFIX00002', ts: verdict(true), rs: verdict(true), alone },
+    ]));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /result: FAIL/);
+  }
+});
+
+test('a twin run with no rs-check.ndjson fails: the check alone was not produced', () => {
+  const r = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }], { rsCheck: false }));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /check_alone: not produced by the Rust side/);
+  assert.match(r.stdout, /result: FAIL/);
+});
+
+test('an rs-check.ndjson line that is an error fails the run', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  writeFileSync(join(d, 'rs-check.ndjson'), readFileSync(join(d, 'rs-check.ndjson'), 'utf8') + JSON.stringify({ key: 'ZZFIX00009', error: 'BAD_LINE' }) + '\n');
+  const r = compare(d);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /rs-check\.ndjson error or bad-line entries: 1/);
+});
+
+test('a tool line with no check, in a twin run, fails the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: undefined, rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /requests missing in the toolchain output: 1/);
+});
+
+test('a verdict the whole plugin changes is reported by field, and passed to failed fails the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(false, 'mismatch'), rs: verdict(true), alone: verdict(false, 'mismatch') },
+    { key: 'ZZFIX00002', ts: verdict(true), rs: verdict(false, 'mismatch'), alone: verdict(true) },
+    { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
+  assert.match(r.stdout, /result: FAIL/);
+  assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 3\nrequests identical: 1/);
+  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 1\nverdict failed in the tool, passed in the plugin: 1\n  by request field that went from not a match to a match:\n    ward: 1\nverdict missing on a side: 0/);
+  assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  passed: 2\n  request\.summary\.match: 2\n  request\.ward: 2\n/);
+  assert.doesNotMatch(r.stdout, /ZZFIX/);
+});
+
+test('M4: a request the tool failed and the plugin passed does not fail the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(false, 'mismatch'), rs: verdict(true), alone: verdict(false, 'mismatch') },
+    { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
+  assert.match(r.stdout, /result: pass/);
+});
+
+test('M4: a verdict missing on a side fails the run, and its line names the count', () => {
+  const unchecked = { twin_key: 'TZDISAZZFIX00001', v1: { found: false } };
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: unchecked, alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: verdict(true), rs: { ...verdict(true), passed: null }, alone: verdict(true) },
+    { key: 'ZZFIX00003', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /verdict missing on a side: 2\n/);
+  assert.match(r.stdout, /layer 3 fails: 2 requests have a verdict on one side only\n/);
+  assert.doesNotMatch(r.stdout, /passed in the tool and failed in the plugin\n/);
+  assert.match(r.stdout, /result: FAIL/);
+});
+
+test('a request missing from the whole plugin\'s check fails the run', () => {
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+    { key: 'ZZFIX00002', ts: verdict(true), rs: undefined, alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 1\n[\s\S]*requests whose Rust line lacks this stage: 1/);
+  assert.match(r.stdout, /result: FAIL/);
+  const none = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: undefined, alone: verdict(true) }]));
+  assert.equal(none.status, 1, none.stdout + none.stderr);
+  assert.match(none.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\ncheck: not produced by the Rust side/);
+});
+
+test('an --allowed entry naming either check stage is an error', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  for (const stage of ['check', 'check_alone']) {
+    const r = compareWith(d, allowedFile([{ fault: 'organism-stems', stage, paths: ['.passed'] }]));
+    assert.equal(r.status, 2, stage + r.stdout + r.stderr);
+    assert.match(r.stderr, /check stages cannot be allowed/);
+  }
+});
+
+test('a run with no check stage on either side compares the five stages only, as before', () => {
+  const r = compare(folder({ now: NOW, options: OPTIONS, failed: 0 }));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /stage check/);
+});
+
+test('a twin run prints the prefixed count from run.json, and a run without it prints none', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0, prefixed: 7 }) + '\n');
+  const r = compare(d);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /lab numbers that already start with the prefix: 7 \(outside the sample\)/);
+  const plain = compare(folder({ now: NOW, options: OPTIONS, failed: 0 }));
+  assert.doesNotMatch(plain.stdout, /start with the prefix/);
+});
+
+test('layer 3 counts, over the requests the tool failed, each request field not a match and the result findings', () => {
+  const failed = (fields, obs) => ({
+    twin_key: 'TZDISAZZFIX00001',
+    v1: { found: true },
+    request: { fields: fields.map(([field, status]) => ({ field, status, disa: 'ZZ made up', openldr_v1: 'ZZ other' })), summary: {} },
+    results: { observations: obs.map((status) => ({ panel_code: 'FXP01', param_code: 'FXN01', status })), summary: {} },
+    passed: false,
+  });
+  const a = failed([['facility_code', 'match'], ['ward', 'only_v1'], ['sex', 'mismatch']], ['match', 'mismatch', 'mismatch']);
+  const b = failed([['ward', 'only_v1'], ['sex', 'match']], ['only_v1']);
+  const c = failed([['ward', 'match']], ['only_disa']);
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: a, rs: a, alone: a },
+    { key: 'ZZFIX00002', ts: b, rs: b, alone: b },
+    { key: 'ZZFIX00003', ts: c, rs: verdict(true), alone: c },
+    { key: 'ZZFIX00004', ts: verdict(true), rs: verdict(true), alone: verdict(true) },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /requests the tool failed: 3\n  by request field that is not a match:\n    ward only_v1: 2\n    sex mismatch: 1\n  with a result mismatch: 1\n  with a result only in v1: 1\n/);
+  assert.doesNotMatch(r.stdout, /ZZ made up|ZZ other|FXN01|ZZFIX/);
+  const none = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]));
+  assert.match(none.stdout, /requests the tool failed: 0\n  by request field that is not a match:\n    none\n  with a result mismatch: 0\n  with a result only in v1: 0/);
+});
+
+test('layer 3 counts, under the requests the tool failed and the plugin passed, each field that became a match', () => {
+  const failed = (fields) => ({ ...verdict(false), request: { fields: fields.map(([field, status]) => ({ field, status })), summary: {} } });
+  const passed = (fields) => ({ ...verdict(true), request: { fields: fields.map((field) => ({ field, status: 'match' })), summary: {} } });
+  const all = ['collected_at', 'taken_at', 'ward'];
+  const a = failed([['collected_at', 'only_v1'], ['taken_at', 'only_v1'], ['ward', 'match']]);
+  const b = failed([['collected_at', 'mismatch'], ['taken_at', 'match'], ['ward', 'match']]);
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: a, rs: passed(all), alone: a },
+    { key: 'ZZFIX00002', ts: b, rs: passed(all), alone: b },
+    { key: 'ZZFIX00003', ts: a, rs: a, alone: a },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /verdict failed in the tool, passed in the plugin: 2\n  by request field that went from not a match to a match:\n    collected_at: 2\n    taken_at: 1\nverdict missing on a side: 0/);
+  assert.doesNotMatch(r.stdout, /ZZFIX/);
+});
+
+// ---- the two date fixes ----
+
+/** A made-up 670-byte registration record with each piece placed at its offset. */
+function regRecord(parts) {
+  const b = Buffer.alloc(670);
+  for (const [at, bytes] of parts) bytes.forEach((v, i) => (b[at + i] = v));
+  return b;
+}
+/** 4 and 5 March 2019 as the record stores a date: day, month, year low byte, year high byte. */
+const MARCH_4 = [4, 3, 0xe3, 0x07];
+const MARCH_5 = [5, 3, 0xe3, 0x07];
+/** A time of day, minute then hour. */
+const TIMED = [5, 7];
+/** The three long dates: the request field, the date's offset, the time's offset. */
+const LONG_DATES = [['CollectedDateTime', 159, 163], ['ReceivedInLabDateTime', 666, 154], ['RegisteredDateTime', 126, 132]];
+
+const one = (ts, rs, reg, stage, births) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, births }], stage ? { stage } : undefined), ownAllowed);
+
+test('date-with-no-time: a request date is the field\'s own zero-time date at 00:00', () => {
+  for (const [field, dateAt] of LONG_DATES) {
+    const ok = one({ [field]: null }, { [field]: '03/04/2019 00:00' }, regRecord([[dateAt, MARCH_4]]), 'request');
+    assert.equal(ok.status, 0, field + ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 1/);
+  }
+  const reg = regRecord([[159, MARCH_4]]);
+  const run = (ts, rs, r = reg) => one({ CollectedDateTime: ts }, { CollectedDateTime: rs }, r, 'request').status;
+  // The review's case: a different date at 00:00, with the tool at another date or at none.
+  assert.equal(run('03/04/2019 07:05', '09/12/2031 00:00'), 1);
+  assert.equal(run(null, '09/12/2031 00:00'), 1);
+  // The right date, but the tool had a date in a field that has no fallback.
+  assert.equal(run('03/04/2019 07:05', '03/04/2019 00:00'), 1);
+  // Not at 00:00.
+  assert.equal(run(null, '03/04/2019 07:05'), 1);
+  // A record with no zero-time date: its collected date has a time.
+  assert.equal(run(null, '03/04/2019 00:00', regRecord([[159, MARCH_4], [163, TIMED]])), 1);
+  // Another field has the zero time; the collected date's own bytes have a time.
+  assert.equal(run(null, '03/04/2019 00:00', regRecord([[159, MARCH_4], [163, TIMED], [666, MARCH_4]])), 1);
+  // A date of NUL and space only, and no registration row.
+  assert.equal(run(null, '03/04/2019 00:00', regRecord([[159, [0, 0x20, 0, 0]]])), 1);
+  assert.equal(run(null, '03/04/2019 00:00', null), 1);
+});
+
+test('date-with-no-time: a field with a fallback takes a zero-time date from a field that can reach it', () => {
+  const received = (v) => ({ lab_requests: [{ received_at: v }] });
+  const run = (ts, rs, reg) => one(received(ts), received(rs), reg);
+  // Received in lab at 00:00 replaces the registered time the tool fell back to.
+  const ok = run('2019-03-05T08:15:00', '2019-03-05T00:00:00', regRecord([[159, MARCH_4], [163, TIMED], [666, MARCH_5]]));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 1/);
+  // No received date; the registered date at 00:00 is the fallback the tool did not read.
+  assert.equal(run(null, '2019-03-05T00:00:00', regRecord([[126, MARCH_5]])).status, 0);
+  // Another date at 00:00.
+  assert.equal(run('2019-03-05T08:15:00', '2019-03-06T00:00:00', regRecord([[666, MARCH_5]])).status, 1);
+  // Only the collected date has the zero time, and it cannot reach received_at.
+  assert.equal(run(null, '2019-03-04T00:00:00', regRecord([[159, MARCH_4]])).status, 1);
+  // An Observation's time takes the collected date, not the received one.
+  const effective = (v) => ({ resources: [{ resourceType: 'Observation', effectiveDateTime: v }] });
+  const fhir = (rs, reg) => one(effective('2019-03-04T07:00:00+03:00'), effective(rs), reg, 'fhir').status;
+  assert.equal(fhir('2019-03-04T00:00:00+03:00', regRecord([[159, MARCH_4]])), 0);
+  assert.equal(fhir('2019-03-05T00:00:00+03:00', regRecord([[159, MARCH_4], [163, TIMED], [666, MARCH_5]])), 1);
+});
+
+test('date-with-no-time: a date of birth is gained only as the collected date minus the stored age', () => {
+  const reg = (age) => regRecord([[159, MARCH_4], ...age]);
+  const run = (rs, r, births) => one({ DobAge: null }, { DobAge: rs }, r, 'request', births).status;
+  const ok = one({ DobAge: null }, { DobAge: '03/04/1989' }, reg([[414, [30]]]), 'request');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 1/);
+  // 4 March 2019 00:00, less 30 years, less 10 days, less 12 hours, is 21 February 1989 12:00.
+  assert.equal(run('02/21/1989', reg([[414, [30]], [416, [10]], [418, [12]]])), 0);
+  // The review's case: a date of birth that is not the age's.
+  assert.equal(run('01/01/1900', reg([[414, [30]]])), 1);
+  // A birth row that holds a date wins over the age.
+  assert.equal(run('03/04/1989', reg([[414, [30]]]), [{ DOBDATE: '1990-01-01T00:00:00.000' }]), 1);
+  // No stored age, and a collected date with a time.
+  assert.equal(run('03/04/2019', reg([])), 1);
+  assert.equal(run('03/04/1989', regRecord([[159, MARCH_4], [163, TIMED], [414, [30]]])), 1);
+});
+
+test('date-with-no-time: an age follows a gained date of birth or a date that moved, never alone', () => {
+  const r = regRecord([[159, MARCH_4], [666, MARCH_5], [414, [30]]]);
+  const ts = { patient: { date_of_birth: null, patient_data: {} }, lab_requests: [{ received_at: null }], isolates: [{ patient_age_days: null }] };
+  const rs = { patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: 30 } }, lab_requests: [{ received_at: '2019-03-05T00:00:00' }], isolates: [{ patient_age_days: 10958 }] };
+  const ok = one(ts, rs, r);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 5/);
+  // An age that changes with no date of birth gained and no date moved.
+  const age = (n) => ({ patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: n } } });
+  assert.equal(one(age(30), age(31), r).status, 1);
+  // An age in days that changes because the received date moved off the registered date, a day
+  // before it. The age is the plugin's own date of birth to its own received date.
+  const days = (n, at) => ({ patient: { date_of_birth: '1989-03-04', patient_data: {} }, lab_requests: [{ received_at: at }], isolates: [{ patient_age_days: n }] });
+  const moved = regRecord([[159, MARCH_4], [163, TIMED], [666, MARCH_5], [126, MARCH_4], [132, TIMED]]);
+  assert.equal(one(days(10957, '2019-03-04T07:05:00'), days(10958, '2019-03-05T00:00:00'), moved).status, 0);
+  assert.equal(one(days(10957, '2019-03-04T07:05:00'), days(2, '2019-03-05T00:00:00'), moved).status, 1);
+  assert.equal(one(days(1, '2019-03-05T08:15:00'), days(2, '2019-03-05T08:15:00'), regRecord([[666, MARCH_5]])).status, 1);
+});
+
+/** A finding as the audit writes it. */
+const finding = (cls, severity = 'error') => ({ class: cls, severity, message: `made up ${cls}`, details: { dob_raw: '03/04/2019' } });
+const OTHER = finding('orphan_ordered_panel', 'warn');
+
+test('date-with-no-time: a finding that reads the date of birth may appear, with the worst severity', () => {
+  const audit = (list, worst) => ({ anomalies: list, max_severity: worst });
+  // A stored age, so only this fault's gate holds. The date of birth is a birth row's, and the
+  // received date at 00:00 is now an event it comes after.
+  const r = regRecord([[666, MARCH_5], [414, [30]]]);
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  const appeared = {
+    class: 'dob_after_specimen_date',
+    severity: 'error',
+    message: 'Patient DOB "03/10/2019" is after the earliest specimen-event date.',
+    details: { dob_raw: '03/10/2019', taken_at_raw: null, collected_at_raw: null, received_at_raw: '03/05/2019 00:00' },
+  };
+  const ok = one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), r, 'audit', born);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 9\n  findings that appear or go: 1 requests/);
+  // A finding of another class appears.
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, finding('sex_code_invalid')], 'error'), r, 'audit').status, 1);
+  // The worst severity is not the worst of the plugin's list.
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'info'), r, 'audit', born).status, 1);
+  // A record with no zero-time date (and a stored age, so the other gate does not hold either).
+  assert.equal(one(audit([OTHER], 'warn'), audit([OTHER, appeared], 'error'), regRecord([[666, MARCH_5], [154, TIMED], [414, [30]]]), 'audit', born).status, 1);
+});
+
+/** A record with a timed collected date and no stored age: 414, 416 and 418 are 0. */
+const NO_AGE = regRecord([[159, MARCH_4], [163, TIMED]]);
+
+test('no-age-no-birth-date: the date of birth the tool took from its own collected date is gone', () => {
+  const ts = { CollectedDateTime: '03/04/2019 07:05', DobAge: '03/04/2019' };
+  const run = (tool, reg, births) => one(tool, { ...tool, DobAge: null }, reg, 'request', births);
+  const ok = run(ts, NO_AGE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed no-age-no-birth-date: requests 1, fields 1/);
+  // A date of birth that is not the collected date.
+  assert.equal(run({ ...ts, DobAge: '03/04/1989' }, NO_AGE).status, 1);
+  // A birth row that holds a date; a birth row whose date is null does not count.
+  assert.equal(run(ts, NO_AGE, [{ DOBDATE: '1990-01-01T00:00:00.000' }]).status, 1);
+  assert.equal(run(ts, NO_AGE, [{ DOBDATE: null }]).status, 0);
+  // A stored age in any of the three bytes; byte 417 is not one of them.
+  for (const at of [414, 416, 418]) assert.equal(run(ts, regRecord([[159, MARCH_4], [163, TIMED], [at, [2]]])).status, 1, String(at));
+  assert.equal(run(ts, regRecord([[159, MARCH_4], [163, TIMED], [417, [2]]])).status, 0);
+  // No registration row.
+  assert.equal(run(ts, null).status, 1);
+});
+
+test('no-age-no-birth-date: the payload values from that date are gone, and so are the findings that read it', () => {
+  const ts = {
+    patient: { date_of_birth: '2019-03-04', patient_data: { age_years_at_received: 0 } },
+    lab_requests: [{ collected_datetime: '2019-03-04T07:05:00' }],
+    isolates: [{ patient_age_days: 1 }],
+    data_quality: { max_severity: 'error', anomalies: [OTHER, finding('dob_future_dated'), finding('dob_after_specimen_date')] },
+  };
+  const rs = { ...ts, patient: { date_of_birth: null, patient_data: {} }, isolates: [{ patient_age_days: null }], data_quality: { max_severity: 'warn', anomalies: [OTHER] } };
+  const ok = one(ts, rs, NO_AGE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed no-age-no-birth-date: requests 1, fields 14\n  findings that appear or go: 1 requests/);
+  // A finding that does not read the date of birth goes too.
+  const lost = { ...rs, data_quality: { max_severity: null, anomalies: [] } };
+  assert.equal(one(ts, lost, NO_AGE).status, 1);
+  // The plugin has a date of birth.
+  assert.equal(one(ts, { ...rs, patient: { date_of_birth: '2019-03-05', patient_data: {} } }, NO_AGE).status, 1);
+  // An age that goes while the date of birth stays.
+  const kept = { ...ts, patient: { date_of_birth: '2019-03-04', patient_data: {} } };
+  assert.equal(one(ts, kept, NO_AGE).status, 1);
+});
+
+// ---- I3: each value the two date rules allow is checked ----
+//
+// One test per row of the final review's table. Each runs a wrong plugin value, which must fail,
+// and the right value beside it, which must pass. Every date, age and code is made up.
+
+const RECEIVED_TIMED = [[666, MARCH_5], [154, TIMED]];
+const COLLECTED_TIMED = [[159, MARCH_4], [163, TIMED]];
+const AGE_30 = [[414, [30]]];
+const audit = (list, worst) => ({ anomalies: list, ...(worst === undefined ? {} : { max_severity: worst }) });
+/** A dob_after_specimen_date finding as the audit writes it. */
+const afterSpecimen = (dob, collected, message = `Patient DOB "${dob}" is after the earliest specimen-event date.`) => ({
+  class: 'dob_after_specimen_date',
+  severity: 'error',
+  message,
+  details: { dob_raw: dob, taken_at_raw: null, collected_at_raw: collected, received_at_raw: null },
+});
+const future = (dob, message = `Patient DOB "${dob}" is in the future.`) => ({ class: 'dob_future_dated', severity: 'error', message, details: { dob_raw: dob } });
+/** A birth row whose date reaches the date of birth. */
+const BORN_2027 = [{ DOBDATE: '2027-01-01T00:00:00.000' }];
+
+test('I3 A1: a finding may appear only as the zero-time date and the date of birth give it', () => {
+  const right = afterSpecimen('03/10/2019', '03/04/2019 00:00');
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  // The collected date has a zero time: the finding appears at that date, with its own message.
+  const ok = one(audit([], null), audit([right], 'error'), regRecord([[159, MARCH_4], ...AGE_30]), 'audit', born);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // Only the registered date has a zero time: no finding can appear.
+  const regOnly = regRecord([...COLLECTED_TIMED, [126, MARCH_5], ...AGE_30]);
+  assert.equal(one(audit([], null), audit([right], 'error'), regOnly, 'audit', born).status, 1);
+  // Any message, and a date of birth that is not a date.
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/04/2019 00:00', 'ANY WRONG TEXT')], 'error'), zero, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('not a date', '03/04/2019 00:00')], 'error'), zero, 'audit', born).status, 1);
+  // A date of birth less than two days after the zero-time date, or an event that is not it.
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/05/2019', '03/04/2019 00:00')], 'error'), zero, 'audit', born).status, 1);
+  assert.equal(one(audit([], null), audit([afterSpecimen('03/10/2019', '03/03/2019 00:00')], 'error'), zero, 'audit', born).status, 1);
+  // A gained date of birth may give a finding: here, one in the future.
+  const gained = regRecord([[159, MARCH_4], [414, [30]]]);
+  assert.equal(one(audit([], null), audit([future('03/04/1989')], 'error'), gained, 'audit').status, 0);
+  assert.equal(one(audit([], null), audit([future('03/04/1988')], 'error'), gained, 'audit').status, 1);
+});
+
+test('I3 A2: under no stored age a date-of-birth finding may only go', () => {
+  const wrong = one(audit([], null), audit([afterSpecimen('03/04/2019', '03/04/2019 07:05')], 'error'), NO_AGE, 'audit');
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+  const ok = one(audit([afterSpecimen('03/04/2019', '03/04/2019 07:05')], 'error'), audit([], null), NO_AGE, 'audit');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // The finding that goes must hold the collected date as its date of birth.
+  assert.equal(one(audit([afterSpecimen('03/05/2019', '03/04/2019 07:05')], 'error'), audit([], null), NO_AGE, 'audit').status, 1);
+});
+
+test('I3 A3: a finding on both sides stays the same when another appears', () => {
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  const tool = audit([future('01/01/2027')], 'error');
+  const ok = one(tool, audit([future('01/01/2027'), afterSpecimen('01/01/2027', '03/04/2019 00:00')], 'error'), zero, 'audit', BORN_2027);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const wrong = one(tool, audit([future('01/01/2027', 'CHANGED'), afterSpecimen('01/01/2027', '03/04/2019 00:00')], 'error'), zero, 'audit', BORN_2027);
+  assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+});
+
+test('I3 B1: received_at stops at the first date of its chain, and a timed one leaves it as it was', () => {
+  const received = (v) => ({ lab_requests: [{ received_at: v }] });
+  // Received in lab has a time and registered has a zero time: the received time stays.
+  const reg = regRecord([...RECEIVED_TIMED, [126, MARCH_4]]);
+  assert.equal(one(received('2019-03-05T07:05:00'), received('2019-03-04T00:00:00'), reg).status, 1);
+  // Received in lab has a zero time and registered a time: the received date at 00:00.
+  const ok = one(received('2019-03-04T07:05:00'), received('2019-03-05T00:00:00'), regRecord([[666, MARCH_5], [126, MARCH_4], [132, TIMED]]));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test('I3 B2: authored stops at the first date of its chain', () => {
+  const authored = (v) => ({ resources: [{ resourceType: 'DocumentReference', authored: v }] });
+  // Received in lab has a time and collected has a zero time.
+  const reg = regRecord([...RECEIVED_TIMED, [159, MARCH_4]]);
+  assert.equal(one(authored('2019-03-05T07:05:00+03:00'), authored('2019-03-04T00:00:00+03:00'), reg, 'fhir').status, 1);
+  // No received or registered date: the collected date at 00:00.
+  const ok = one(authored(null), authored('2019-03-04T00:00:00+03:00'), regRecord([[159, MARCH_4]]), 'fhir');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test('I3 C: an age is the plugin\'s own date of birth to its own reference date', () => {
+  // Received in lab has a zero time, registered and collected a time, a stored age of 30.
+  const reg = regRecord([[666, MARCH_5], [126, MARCH_4], [132, TIMED], ...COLLECTED_TIMED, ...AGE_30]);
+  const side = (receivedAt, years, days) => ({
+    patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: years } },
+    lab_requests: [{ received_at: receivedAt, collected_datetime: '2019-03-04T07:05:00' }],
+    isolates: [{ patient_age_days: days }],
+  });
+  const tool = side('2019-03-04T07:05:00', 30, 10957);
+  const ok = one(tool, side('2019-03-05T00:00:00', 30, 10958), reg);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(one(tool, side('2019-03-05T00:00:00', 999, -5), reg).status, 1);
+  assert.equal(one(tool, side('2019-03-05T00:00:00', 30, 10957 + 2), reg).status, 1);
+  assert.equal(one(tool, side('2019-03-05T00:00:00', 31, 10958), reg).status, 1);
+  // A birth after the reference date gives no age.
+  const late = (years, days) => ({ ...side('2019-03-05T00:00:00', years, days), patient: { date_of_birth: '2019-03-06', patient_data: { age_years_at_received: years } } });
+  const lateTool = { ...late(null, null), lab_requests: [{ received_at: '2019-03-04T07:05:00', collected_datetime: '2019-03-04T07:05:00' }] };
+  assert.equal(one(lateTool, late(null, null), reg).status, 0);
+  assert.equal(one(lateTool, late(0, 0), reg).status, 1);
+});
+
+test('I3 D: a gained date of birth is a whole date and nothing else', () => {
+  const reg = regRecord([[159, MARCH_4], ...AGE_30]);
+  assert.equal(one({ DobAge: null }, { DobAge: '03/04/1989 and anything after' }, reg, 'request').status, 1);
+  assert.equal(one({ DobAge: null }, { DobAge: '03/04/1989' }, reg, 'request').status, 0);
+  const payload = (v) => ({ patient: { date_of_birth: v, patient_data: {} } });
+  assert.equal(one(payload(null), payload('1989-03-04T00:00:00'), reg).status, 1);
+  assert.equal(one(payload(null), payload('1989-03-04'), reg).status, 0);
+});
+
+test('I3 E: a date at 00:00 carries the site\'s offset in FHIR and none elsewhere', () => {
+  const reg = regRecord([[159, MARCH_4]]);
+  const fhir = (v) => ({ resources: [{ resourceType: 'Specimen', collection: { collectedDateTime: v } }] });
+  assert.equal(one({ resources: [{ resourceType: 'Specimen' }] }, fhir('2019-03-04T00:00:00-11:00'), reg, 'fhir').status, 1);
+  assert.equal(one({ resources: [{ resourceType: 'Specimen' }] }, fhir('2019-03-04T00:00:00'), reg, 'fhir').status, 1);
+  const ok = one({ resources: [{ resourceType: 'Specimen' }] }, fhir('2019-03-04T00:00:00+03:00'), reg, 'fhir');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const payload = (v) => ({ lab_requests: [{ collected_datetime: v }] });
+  assert.equal(one(payload(null), payload('2019-03-04T00:00:00+03:00'), reg).status, 1);
+  assert.equal(one(payload(null), payload('2019-03-04T00:00:00'), reg).status, 0);
+  assert.equal(one({ CollectedDateTime: null }, { CollectedDateTime: '03/04/2019 00:00+03:00' }, reg, 'request').status, 1);
+});
+
+test('I3 F: the data_quality block may go with its only finding, or come with its first', () => {
+  const block = (list, worst, at = NOW) => ({ p: 'x', data_quality: { max_severity: worst, audited_at: at, anomalies: list } });
+  const none = { p: 'x' };
+  const gone = afterSpecimen('03/04/2019', '03/04/2019 07:05');
+  const ok = one(block([gone], 'error'), none, NO_AGE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed no-age-no-birth-date: requests 1, fields 10\n  findings that appear or go: 1 requests/);
+  // Another clock, or a worst severity that is not the worst of its list.
+  assert.equal(one(block([gone], 'error', '2025-01-01T00:00:00.000Z'), none, NO_AGE).status, 1);
+  assert.equal(one(block([gone], 'warn'), none, NO_AGE).status, 1);
+  // A finding that does not read the date of birth cannot take the block with it.
+  assert.equal(one(block([OTHER], 'warn'), none, NO_AGE).status, 1);
+  // The block comes with the first finding, under date-with-no-time.
+  const zero = regRecord([[159, MARCH_4], ...AGE_30]);
+  const born = [{ DOBDATE: '2019-03-10T00:00:00.000' }];
+  const came = one(none, block([afterSpecimen('03/10/2019', '03/04/2019 00:00')], 'error'), zero, 'payload', born);
+  assert.equal(came.status, 0, came.stdout + came.stderr);
+  assert.equal(one(none, block([afterSpecimen('03/10/2019', '03/04/2019 00:00', 'ANY WRONG TEXT')], 'error'), zero, 'payload', born).status, 1);
 });

@@ -1,0 +1,399 @@
+# Fault catalogue
+
+Every fault found while this plugin was built, and what was done about it. One entry per fault,
+always with the same fields, so the list can be read by a person or turned into rows for a
+program that learns from it.
+
+- **Wrong:** what goes wrong.
+- **Signal:** how it shows in the data. Field names and byte offsets, never a value.
+- **Found by:** which kind of check found it.
+- **Check:** a rule a program could run to catch it again.
+- **Fix:** what was changed, with the commit, or why nothing was.
+- **Count:** how often, measured. "Sample" means 20,000 real requests of one site, spread evenly.
+- **State:** fixed, open, deferred, or not a fault here.
+
+Kinds of check that found things, in the order they came:
+
+| Kind | What it compares | What it needs |
+|---|---|---|
+| port | The plugin's output against the old tool's, field by field, on made-up fixtures and on real requests | The old tool |
+| twin | A decoded request against the same request in OpenLDR v1 | A second database that holds the same requests |
+| review | A reader going through the code beside the old tool's code, trying inputs no test holds | The code |
+| count | A count on the source or v1 database itself | The database |
+| run | Something that only showed when the real thing was run | A running system |
+| record | One incoming record against itself: its dates in order, its values within reason | Nothing but the record |
+
+The last kind matters most for a system that has no second database to compare with. Section F
+lists the checks of that kind. Each entry's **Check** line says what it needs when it is not
+plain from the rule.
+
+The byte offsets are those of the one site measured so far.
+
+---
+
+## A. Faults in the old tool's decoder
+
+These were in the old tool. The plugin first copied each one, so the two could be compared, and
+then fixed it as its own change.
+
+### A1. A date with no time of day reads as no date
+- **Wrong:** a date stored with a zero time is dropped whole. The request then has no collected date, no received date, and no date of birth worked out from its age.
+- **Signal:** the registration record holds a date in four bytes (collected 159 to 162, received in lab 666 to 669, registered 126 to 129) and zero in that field's two time bytes (163 to 164, 154 to 155, 132 to 133), and the decoded field is empty. In v1 the same field holds that date at midnight.
+- **Found by:** twin. 6,004 of the sample failed the v1 check with "collected date only in v1". Then count: the date's bytes sat at offset 159 in all 6,004.
+- **Check:** for each of the three fields: date bytes not all zero AND time bytes both zero AND decoded value empty.
+- **Fix:** such a date is kept, at 00:00 (5ab0109).
+- **Count:** collected date 6,667 of the sample, received in lab 3,550, registered 8. Whole source table: 848,351 of 2,326,075 collected dates (36.5%). After the fix 5,961 more of the sample pass the v1 check.
+- **State:** fixed. Open point: the value is written as midnight, which reads as a recorded time. See F1: it puts a received date before a collection time on the same day in 176 order rows of the sample.
+
+### A2. A zero stored age gives the collection date as the date of birth
+- **Wrong:** the date of birth is worked out as collected date minus the stored age. With a zero age nothing is subtracted, so the patient is "born" on the collection day.
+- **Signal:** date of birth equals the collected date; record bytes 414, 416 and 418 are zero; the request has no birth row that holds a date.
+- **Found by:** review, then count. It was hidden wherever A1 dropped the collected date.
+- **Check:** date_of_birth == date part of collected date AND age bytes all zero AND no dated birth row.
+- **Fix:** a zero age gives no date of birth (e6bcbc2).
+- **Count:** 474 of the sample lose a wrong date of birth. 321 more would have gained one once A1 was fixed.
+- **State:** fixed.
+
+### A3. A date of birth from the birth index is lost
+- **Wrong:** a date of birth read from the birth index was carried as a date object, printed later as a long text nothing could read. The patient got no date of birth and no FHIR birthDate.
+- **Signal:** the request has a birth row with a date, the payload's date_of_birth is null, and a field dob_or_age_raw holds a text starting with a weekday name.
+- **Found by:** port, while porting; then count.
+- **Check:** birth row with a date present AND payload date_of_birth null.
+- **Fix:** the date is carried as MM/DD/YYYY, the form a registration date has (69b372a).
+- **Count:** 10,403 of the sample (52%). 1,209,145 requests of the whole table have a birth row.
+- **State:** fixed.
+
+### A4. Coded results at some contexts keep their raw code
+- **Wrong:** a result parameter whose context byte is 9 to 13 or 160 is read as having no context, because those byte values are what a text trim strips. The dictionary lookup is skipped and the coded answer comes out as its raw code. Where the code is a digit, it is saved as a number.
+- **Signal:** the parameter record's byte 121 is in 9..13 or 160; the result's value equals its raw code; the comment dictionary holds a description for that context and code.
+- **Found by:** port (329 real results in an early trial), then twin and count for the full size.
+- **Check:** parameter context byte in {9,10,11,12,13,160} AND result value == raw code AND a dictionary row exists for (context, code).
+- **Fix:** the byte is read as it is; only 0 and 32 mean no context (31a8afc).
+- **Count:** 70 of 1,547 parameters. 1,170 of the sample (5.9%), 3,591 results; in 33 a digit code had been stored as a number.
+- **State:** fixed.
+
+### A5. Organism names typed as bacteria
+- **Wrong:** the word stems for fungi and parasites needed a word end right after the stem, so "plasmodi" never matched "Plasmodium".
+- **Signal:** an organism description that starts a word with a fungus or parasite stem, typed bacteria.
+- **Found by:** port, by running the old tool's own classifier on a name.
+- **Check:** organism_type == bacteria AND description matches a stem at the start of a word.
+- **Fix:** a stem matches at the start of a word (d5cccc1).
+- **Count:** 16 of the 659 descriptions in the old tool's list. 0 isolates of the sample.
+- **State:** fixed. Known side effects: a name holding both a parasite and "yeast" becomes fungus; "Candidatus" becomes fungus.
+
+### A6. A number loses the zeros of its exponent
+- **Wrong:** trailing zeros were stripped from the whole printed number, exponent included. 1e30 printed as a text ending "e+3".
+- **Signal:** a result text that ends in e+N or e-N where the number's real exponent has more digits.
+- **Found by:** port, reading the code.
+- **Check:** the text parsed back as a number differs from numeric_value by a power of ten.
+- **Fix:** zeros are stripped from the part before the exponent only (5c79d48).
+- **Count:** 0 of the sample.
+- **State:** fixed.
+
+### A7. Finding messages name the source system
+- **Wrong:** four audit messages named the source system or its internal tables. A user would see them.
+- **Signal:** a finding message holding one of those names.
+- **Found by:** review.
+- **Check:** scan every message for the names, any letter case. A test now does this over every fixture.
+- **Fix:** four neutral texts (b6a738a).
+- **Count:** 384 messages in 348 of the sample.
+- **State:** fixed. Open: the "specimen missing" message still talks about storage internals, and the audit report's own JSON has a source field naming the system (it does not leave the plugin).
+
+### A8. The middle name is dropped
+- **Wrong:** the name's middle part is read and never used.
+- **Signal:** the registration name has three comma-separated parts and the patient has no middle name.
+- **Found by:** review.
+- **Check:** name has a non-empty second part AND payload middlename null.
+- **Fix:** kept, by the rule first and last name follow (41bfef7).
+- **Count:** 1 of the sample.
+- **State:** fixed. Open: a two-part name gives a given-name list holding only the middle part; a corrected name with no middle part keeps the old one; a correction row holds 30 bytes against 44.
+
+### A9. Two age decoders read different bytes
+- **Wrong:** the date-of-birth decoder reads years at byte 414, days at 416 and hours at 418. The request-facts decoder reads days at 417 to 418. Byte 418 cannot be both.
+- **Signal:** bytes 417 and 418 both set while 416 is zero.
+- **Found by:** review, then count.
+- **Check:** byte 418 != 0 AND byte 417 != 0 (418 is then almost surely the high byte of the days).
+- **Fix:** none yet. Only v1's stored age can say which reading is right.
+- **Count:** of 1,605 sampled records with a zero-time collected date and no dated birth row, 1,249 have byte 418 set, and 1,248 of those have 417 set too.
+- **State:** open. A date of birth worked out from an age rests on this.
+
+### A10. Two birth rows, and the old tool takes whichever comes first
+- **Wrong:** the old tool reads the birth rows in no fixed order, so its answer changes from run to run.
+- **Signal:** a request with two or more birth rows holding different dates.
+- **Found by:** port: two runs of the old tool disagreed on 2 of 20,053 requests.
+- **Check:** count(birth rows with distinct dates) >= 2.
+- **Fix:** the plugin always takes the earliest. Which date is right is open.
+- **Count:** 378 requests of the whole table.
+- **State:** open.
+
+### A11. Two taken-date rows, the same unordered read
+- **Signal:** the registration's own taken date is empty and the taken index holds two rows with different dates.
+- **Found by:** review. Never seen to differ.
+- **Check:** registration taken date empty AND count(taken rows with distinct dates) >= 2.
+- **Count:** at most 84 requests of the whole table.
+- **State:** open.
+
+### A12. One run per test code hides an order
+- **Wrong:** only the latest run of a test code is kept, across all orders of that code. An earlier order then looks unresulted, and a run with no order slot loses its result.
+- **Signal:** one request, one test code, runs whose order numbers differ.
+- **Found by:** review; two fixtures show it.
+- **Check:** a (request, test code) with more than one distinct order base.
+- **Count:** 26,062 requests of the whole table.
+- **State:** open. v1 dropped earlier runs too, so v1 decides.
+
+### A13. An unknown specimen code counts as a missing specimen
+- **Wrong:** a specimen code that is recorded but not in the dictionary is treated as no specimen, and the record is held.
+- **Signal:** finding "specimen missing" with a non-empty specimen code in its details.
+- **Found by:** review, then count.
+- **Check:** class == specimen_missing AND details.specimen_code not empty.
+- **Count:** 14 of the sample are held by this alone.
+- **State:** open. It needs the operator's rule.
+
+### A14. A run number above 200 loses its status
+- **Wrong:** 100 is taken off the run number twice in the status step.
+- **Signal:** a test row with a run number above 200.
+- **Found by:** review.
+- **Check:** run number > 200.
+- **Count:** 0 test rows of the whole table.
+- **State:** deferred. Count it before a new site.
+
+### A15. Result bytes are trimmed before they are cut into slots
+- **Wrong:** leading whitespace shifts every result slot; trailing whitespace can drop the last one.
+- **Signal:** a test record whose result bytes start at byte 80 with a whitespace byte, or end with one.
+- **Found by:** review.
+- **Check:** byte 80 or the last byte in {9,10,11,12,13,32,160}.
+- **Count:** 0 start with one and 1 ends with one, of 3,778,852.
+- **State:** deferred.
+
+### A16. A tab in a test code makes the old tool crash
+- **Signal:** a test code holding a tab, with a superseded run.
+- **Found by:** review, checked by running the old tool's function.
+- **State:** not a fault here. The plugin already gives the right answer.
+
+### A17. A damaged date is read as a far-future date
+- **Wrong:** a date field of garbage bytes decodes to a year such as 65556. The old tool reads that as a real date and holds the request. This is right as an outcome and odd as a message.
+- **Signal:** a decoded date whose year is not four digits.
+- **Found by:** review.
+- **Check:** year < 1900 or > the current year + 1.
+- **State:** not a fault here. See B2 for the port fault it exposed.
+
+---
+
+## B. Faults in this plugin's own port
+
+Places where the Rust did not do what the old tool does. Each was a defect of the port.
+
+### B1. A number printed one digit off
+- **Wrong:** a number that sits exactly between two shortest texts printed with the upper digit; the old tool's language takes the even one.
+- **Signal:** two texts for one number that differ only in the last digit.
+- **Found by:** port on real data. No made-up fixture held such a number.
+- **Check:** text differs AND both texts parse to the same number.
+- **Fix:** the tie goes to the even digit (70647fc).
+- **Count:** 379 of 117,302 numeric results.
+- **State:** fixed.
+
+### B2. A date whose year is not four digits read as no date
+- **Wrong:** the port's date reader refused a year of other than four digits, so a request the old tool held was saved.
+- **Found by:** review, with three made-up records.
+- **Check:** a held request on one side and not on the other.
+- **Fix:** one date reader that takes a year of 1 to 6 digits (26defcf).
+- **Count:** 0 of the sample.
+- **State:** fixed.
+
+### B3. One long text could stall a whole page
+- **Wrong:** a text pattern did work that grows with the square of a run of spaces.
+- **Signal:** a result text with thousands of spaces.
+- **Found by:** review, by timing.
+- **Check:** time per page; or text length above a few thousand.
+- **Fix:** the scan no longer repeats (11edea1).
+- **State:** fixed.
+
+### B4. A missing dictionary read as an empty one
+- **Wrong:** a call that left out a dictionary gave plausible output with a looser audit.
+- **Found by:** review.
+- **Check:** the call's input lacks one of the six sets.
+- **Fix:** the call fails (fcaf4d6).
+- **State:** fixed.
+
+### B5. An infinite number printed as "NaN"
+- **Found by:** review.
+- **Fix:** printed as the old tool prints it (9ab0f79).
+- **State:** fixed.
+
+### B6. A v1 result had no test code
+- **Wrong:** the first check fixtures put a test code on v1 result rows. The real table has none: it comes from the order row. The port read a column that would not be there.
+- **Signal:** a v1 result row with no column for the test code.
+- **Found by:** review, then count of the real table's columns.
+- **Check:** compare a fixture's column names with the real table's.
+- **Fix:** the plugin joins each result row to its order row (3041849); the fixtures were redone in the real shape (7c81ed9).
+- **State:** fixed.
+
+### B7. An unreadable twin row made a request "not checked"
+- **Wrong:** a v1 row the plugin could not read was dropped, so a request with a twin was saved as unchecked. An order number handed over as text gave "passed" with no result compared.
+- **Found by:** review.
+- **Check:** a twin row that is not an object, has no text key, or has a non-number order column.
+- **Fix:** the call fails, with a fixed message and no value in it (9d9a7fd).
+- **State:** fixed.
+
+### B8. Finding the twins slowed with the square of the page
+- **Signal:** 500 requests 0.57 s; 2,000 requests 32 s.
+- **Found by:** review, by timing.
+- **Fix:** the rows are grouped once per call (534fd59). 500 requests now take 0.11 s on made-up rows, and 0.47 s at worst on a real page.
+- **State:** fixed.
+
+---
+
+## C. Loose rules in the old tool's v1 check
+
+The check was ported as it is. These let a real difference through. Each is to be tightened as
+its own change, with the count of real twins whose verdict it moves.
+
+| # | Rule | What it lets through | State |
+|---|---|---|---|
+| C1 | A text match runs after the number match fails | "1" against "10" | open |
+| C2 | The parameter's description is offered as a result | a v1 result that is the description text | open |
+| C3 | Extra v1 rows for a result always match | five v1 rows where the source has one | open |
+| C4 | A received date with no source value never fails | any v1 date | open |
+| C5 | Midnight on either side forgives the time | a wrong time on a date-only value | open |
+| C6 | One side containing the other is a match | a one-letter ward against any text holding it | open |
+| C7 | When two v1 candidates match, the later is kept | the printed value, not the verdict | noted |
+| C8 | A result only in the source passes; at request level it fails | an unresulted v1 | noted |
+| C9 | The sort of v1 rows is not a consistent order when a sort column is null | row order only; cannot occur on a twin of this v1 | noted |
+
+What still fails the check on real twins after the fixes, 496 of the sample: clinical notes only
+in v1 (255), a result that differs (172 requests), a result only in v1 (66), a taken date that
+differs (16), a test code that differs (10).
+
+---
+
+## D. Faults in the checks themselves
+
+A check that passes when it should not is worse than none. These were found in the tools and
+tests that were meant to catch the faults above.
+
+### D1. A listed path could differ with any value
+- **Wrong:** once a fix listed a path as "allowed to differ", any value passed there on any request.
+- **Found by:** review: a made-up result of 4.5 against 999 passed.
+- **Check:** for every allowed path, try a wrong value and expect a failure.
+- **Fix:** each fix has a value rule, gated on the request's own raw rows.
+- **State:** fixed, and tightened three times since. The last review still found eight wrong values the two date rules let through (a finding of the right class with any content, the wrong date in a fallback chain, any age number, a wrong zone); those are closed in f7d3bc3. One hole is left: a date-of-birth finding that appears is accepted with any date two days or more after the zero-time date, because the rule does not read the birth row's own date.
+
+### D2. A fixture could not show a case the real data held
+- **Examples:** a number between two texts (B1); a digit code at a fixed context (A4); a date with no time (A1); a damaged date (B2).
+- **Check:** after every fix, run the real requests, and for each new kind of difference add a made-up case.
+- **State:** standing practice.
+
+### D3. The compare passed on nothing
+- **Wrong:** a run with zero requests, a partial dump, or a missing side counted as a pass.
+- **Fix:** every block needs requests on both sides; a dump is written under a partial name and renamed.
+- **State:** fixed.
+
+### D4. A test that could not fail
+- **Examples:** an assertion that counts the loop it sits in; a test that skipped a fixture it could not read; an ordering test that compared a table with a copy of itself.
+- **Check:** for each test, name the change that would make it fail.
+- **State:** fixed as found.
+
+### D5. An override that only repeats the code's own output
+- **Rule made:** every expected value written by hand must be justified without the code: re-spelt from the bytes, worked out by hand, or taken from a second fixture.
+- **State:** standing practice.
+
+### D6. An expected value that was reasoned and not run
+- **Wrong:** test values written from reading the code were wrong three times.
+- **Rule made:** run the old tool's own function for every expected value.
+- **State:** standing practice.
+
+### D7. A count that doubled
+- **Wrong:** a row count joined to a system table that has two rows per table, and gave twice the truth.
+- **Check:** compare with a plain count on one table.
+- **State:** corrected.
+
+### D8. A generator that could drop a real database
+- **Wrong:** the fixture generator dropped databases by name, and the names equal the real ones.
+- **Fix:** it refuses any port outside a scratch range and any database without its own marker table.
+- **State:** fixed.
+
+### D9. The old check has no tests
+- **Wrong:** no test calls the old tool's check. Its notes describe it wrongly in places (pairing by position; where a reason is put).
+- **Fix:** 119 made-up cases run through the old tool's own functions, kept as fixtures.
+- **State:** fixed for the port.
+
+---
+
+## E. Found in CE and in the data, not in the plugin
+
+| # | Finding | Found by | State |
+|---|---|---|---|
+| E1 | A plugin reinstalled at the same version is not used by a running server until it restarts | run | open, CE |
+| E2 | Deleting a copy removes about 1,550 rows a second | run | open, CE |
+| E3 | CE's v1 import reads a patient table and a susceptibility table that this v1 (schema 1.1.1) lacks | count | open, CE |
+| E4 | CE's attribute reader accepts a code that is not in its list | review | noted |
+| E5 | A quarter of source requests have no v1 twin, almost all from the last two years | count | decided: saved, marked unchecked |
+| E6 | 8% of v1 requests were written by three other systems; the vendor column does not tell them apart, the id's prefix does | count | open |
+| E7 | 250 birth rows hold no date | count | handled |
+| E8 | 27,386 v1 result rows have a null sort column, all from another system | count | cannot reach a twin |
+| E9 | The wasm build read long numbers one step off, because a parsing option was on for tests only | review | fixed (d397d50) |
+| E10 | One backup file fails to restore at 10% | run | worked around |
+
+What holds requests back, from the old tool's own rules on the sample: 1,438 of 20,000. 1,055
+have no result at all, 329 have no specimen recorded, 31 have a specimen that does not fit the
+test.
+
+---
+
+## F. Checks that need only the incoming record
+
+For a system with no second database, these are the checks that remain. Each runs on one
+record as it arrives. Counts are from the plugin's own output on the sample: 40,114 order rows
+of 20,000 requests.
+
+### F1. Two dates of one request in an impossible order
+- **Wrong:** a later step is dated before an earlier one. Any turnaround time worked out from the pair is negative.
+- **Signal:** for the chain collected, received, registered, analysed, authorised: a later date that is before an earlier one.
+- **Check:** for each pair (a before b in the chain) with both set: b < a. Report the pair and whether the two fall on the same day.
+- **Count:**
+
+| Earlier step | Later step | Both set | Out of order | Of which the same day |
+|---|---|---|---|---|
+| collected | received | 38,917 | 176 | 176, every one with the received date at midnight |
+| registered | analysed | 33,817 | 250 | 248 |
+| analysed | authorised | 30,904 | 8 | 3 |
+| received | analysed | 33,822 | 4 | 2 |
+| collected | analysed | 32,864 | 2 | 0 |
+| collected | authorised | 30,054 | 1 | 0 |
+| received | authorised | 30,903 | 1 | 0 |
+| registered | authorised | 30,898 | 1 | 0 |
+| collected | registered | 38,911 | 0 | |
+| received | registered | 40,105 | 0 | |
+
+- **Cause of the 176:** not the source. A received date stored with no time is written as 00:00 (A1's open point), and a collection at 10:00 the same day then looks later. A date with no time should be compared, and should leave, as a date only.
+- **Cause of the 250:** not yet looked at.
+- **State:** open. No audit rule of this kind exists yet.
+
+### F2. A date in the future, or before the system existed
+- **Check:** any date after the time of the check, or with a year outside a sane range.
+- **State:** the audit has this for the date of birth only (dob_future_dated). A17 is the same signal on a damaged date.
+
+### F3. A date of birth after the specimen's date
+- **Check:** date of birth more than a day after the taken, collected or received date.
+- **State:** in the audit (dob_after_specimen_date).
+
+### F4. A date of birth equal to the collection date with no stored age
+- **Check:** see A2. It needs only the record.
+- **State:** fixed at the source of the fault; the check is still worth running on incoming data.
+
+### F5. A request with no result at all, or no specimen
+- **Check:** zero observations; or an empty specimen code.
+- **Count:** 1,055 and 329 of 20,000 requests.
+- **State:** in the audit.
+
+### F6. A number outside any plausible range
+- **Check:** magnitude above 1e12 or below 1e-6 and not zero.
+- **State:** in the audit (result_unrealistic_numeric).
+
+### F7. A coded result that still shows its raw code
+- **Check:** see A4. With the dictionary at hand it needs only the record.
+- **State:** fixed at the source of the fault.
+
+### F8. A date field whose bytes hold a date while the decoded value is empty
+- **Check:** see A1. It needs the raw record, which a migration has and a live feed may not.
+- **State:** fixed at the source of the fault.

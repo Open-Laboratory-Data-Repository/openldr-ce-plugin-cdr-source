@@ -1,0 +1,28 @@
+[
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "03/04/2019",
+    "now": null
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": "2019-03-04",
+    "now": null
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.age_years_at_received",
+    "was": 0
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "was": "2019-03-04"
+  }
+]

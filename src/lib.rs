@@ -2,6 +2,10 @@
 
 pub mod audit;
 pub mod audit_vocab;
+pub mod check;
+pub mod check_cmp;
+pub mod check_request;
+pub mod check_results;
 pub mod codebook;
 pub mod collate;
 pub mod dates;
@@ -20,6 +24,7 @@ pub mod site;
 pub mod request;
 pub mod sqlcmp;
 pub mod text;
+pub mod twin;
 
 use serde_json::Value;
 
@@ -31,6 +36,9 @@ pub fn import_copy(input: &Value) -> Result<Value, String> {
 
 /// Decodes a page of requests. See `decode::source_decode`.
 pub use decode::source_decode;
+
+/// Names the v1 request id of each source key. See `check::source_twin_keys`.
+pub use check::source_twin_keys;
 
 // The Extism glue links wasm host imports that do not exist natively, so it is compiled only
 // for the wasm target. Native `cargo test` covers the pure functions above.
@@ -56,5 +64,10 @@ mod plugin {
     #[plugin_fn]
     pub fn source_decode(input: Vec<u8>) -> FnResult<String> {
         run(input, crate::source_decode)
+    }
+
+    #[plugin_fn]
+    pub fn source_twin_keys(input: Vec<u8>) -> FnResult<String> {
+        run(input, crate::source_twin_keys)
     }
 }

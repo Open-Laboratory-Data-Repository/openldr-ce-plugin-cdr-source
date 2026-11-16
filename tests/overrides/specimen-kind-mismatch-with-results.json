@@ -12,5 +12,31 @@
     "path": ".data_quality.anomalies[0].message",
     "was": "Panel \"Made up blood culture\" implies blood but the recorded specimen \"Made up urine sample\" is urine; the panel has 1 resulted observation(s), so the test was performed — likely DISA's single-specimen-per-request limitation. Migrating with the recorded specimen.",
     "now": "Panel \"Made up blood culture\" implies blood but the recorded specimen \"Made up urine sample\" is urine; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen."
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "request",
+    "path": ".DobAge",
+    "was": "03/04/2019",
+    "now": null
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".patient.date_of_birth",
+    "was": "2019-03-04",
+    "now": null
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "payload",
+    "path": ".patient.patient_data.age_years_at_received",
+    "was": 0
+  },
+  {
+    "fault": "no-age-no-birth-date",
+    "stage": "fhir",
+    "path": ".resources[0].birthDate",
+    "was": "2019-03-04"
   }
 ]

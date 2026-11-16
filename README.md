@@ -36,7 +36,7 @@ Two dictionary rows with one key stop the copy.
 
 `source_decode` turns copied rows into findings and FHIR resources.
 Nothing in OpenLDR CE calls it yet.
-It is listed in the manifest's `payload.entrypoints` and nowhere else.
+It and `source_twin_keys` are listed in the manifest's `payload.entrypoints` and nowhere else.
 
 ### Options
 
@@ -46,7 +46,8 @@ It is listed in the manifest's `payload.entrypoints` and nowhere else.
 | `labCode` | yes | The laboratory's code, 1 to 64 characters. |
 | `labName` | no | The laboratory's name. |
 | `tz` | yes | `Z` or an offset such as `+03:00`. Source dates carry no zone. |
-| `requestIdPrefix` | no | Up to 32 printable ASCII characters put before each request id. |
+| `requestIdPrefix` | no | Up to 32 printable ASCII characters put before each request id. Left out, it is empty. Then `source_twin_keys` returns the bare lab numbers, the host finds no v1 row for them, and every request is saved as unchecked. |
+| `poc_format` | no | How v1's point-of-care text splits into facility and ward: `facility_ward` (the default) or `district_facility_ward`. Any other value is refused. |
 
 ### Input
 
@@ -56,7 +57,8 @@ It is listed in the manifest's `payload.entrypoints` and nowhere else.
   "now": "2026-01-01T00:00:00.000Z",
   "dictionaries": { "parameters": [], "panels": [], "locations": [], "users": [], "comments": [], "wards": [] },
   "keys": ["..."],
-  "rows": { "registration": [], "tests": [], "texts": [], "audit": [], "births": [], "taken": [] }
+  "rows": { "registration": [], "tests": [], "texts": [], "audit": [], "births": [], "taken": [] },
+  "twins": { "requests": [], "results": [] }
 }
 ```
 
@@ -65,20 +67,69 @@ It is listed in the manifest's `payload.entrypoints` and nowhere else.
 - `dictionaries` and `rows` are the sets and details CE copied. `dictionaries` must hold all six
   sets and `rows` all six details, each a list, even when it is empty. A missing one fails the call.
 - `keys` lists the requests to decode. It must be a list of texts.
+- `twins` holds the rows of the v1 copy for the page: `requests` and `results`, both lists. Each row
+  has the `RequestID` it belongs to. A call without both lists fails with
+  `twins must hold requests and results`. With two empty lists every request is unchecked.
+- Each twin row must be an object with a text `RequestID`, or with no `RequestID` and a text
+  `__key`. Otherwise the call fails with `twins rows must each be an object with a text RequestID`.
+- `OBRSetID` in either list, and `OBXSetID` and `OBXSubID` in `results`, must each be a number or
+  null. A missing column reads as null. Otherwise the call fails with
+  `twins rows must hold numbers in their order columns`. A host that turns a `bigint` into text
+  must turn these three back into numbers.
 
 ### Output
 
 ```json
-{ "groups": [{ "key": "...", "held": false, "findings": [], "resources": [] }] }
+{ "groups": [{ "key": "...", "held": false, "findings": [], "check": { "status": "unchecked" }, "resources": [] }] }
 ```
 
 There is one group per key, in the order of `keys`.
 
 - `findings` are the audit's anomalies. They can hold values from the request.
-- `held` is true when the worst finding is an error.
+- `held` is true when the worst finding is an error or the check failed.
 - A held request carries its findings and no `resources`. No FHIR is built for it.
 - A request that is not held carries `resources`.
 - A request that cannot be decoded, or that gives no FHIR, carries `error` and no `resources`.
+  A request that cannot be decoded has no `check`. A request that gives no FHIR still carries its
+  `check`, because the check runs before the FHIR step.
+
+### The check
+
+Each request is compared with its twin, the v1 request with the same id. The twin is found by the
+v1 key: the `requestIdPrefix` and the lab number, unless the lab number already starts with the
+prefix in any letter case. A request with no twin row in `twins` is unchecked.
+
+`check.status` is `unchecked`, `passed` or `failed`. A request with no twin has only the status.
+With a twin, both levels always run and `check` also holds:
+
+- `fields`: the 13 request fields. Each is `{ field, status, source, v1 }`, and `reason` when
+  there is one.
+- `results`: `{ total, match, mismatch, only_source, only_v1, rows }`. `rows` lists only the
+  observations that are not a match. Each is `{ panel_code, param_code, status, fields }`.
+
+A row's `status` is `match`, `mismatch`, `only_source` or `only_v1`. At the request level any row
+that is not a match fails the check. At the result level a mismatch or a row only in v1 fails it.
+A row only in the source does not.
+
+A failed check holds the request, so it has no `resources`. The audit still runs, and `findings`
+still holds every finding.
+
+### The mark
+
+A request that is saved has one request attribute on its ServiceRequest. It is the extension
+`urn:openldr:ext:request-attribute` with the code `v1-check`, in the code system
+`urn:openldr:cs:request-attribute`, and a text value: `passed` or `unchecked`.
+
+### Twin keys
+
+`source_twin_keys` tells the host which v1 requests to fetch, so the host never learns the prefix
+rule. The input is `{ options, keys }`, with the same options as `source_decode`. The output is
+`{ "keys": [...] }`: one v1 key for each input key, in order, and null where the input key is empty.
+
+The host must fetch every v1 `Requests` row whose `RequestID` equals one of these keys with letter
+case and trailing spaces ignored, as SQL Server compares them, and every `LabResults` row of those
+requests. The plugin matches that way too. A host whose own lookup is exact never sends a row that
+differs in case or trailing spaces, and that request is saved as unchecked.
 
 ### Errors
 

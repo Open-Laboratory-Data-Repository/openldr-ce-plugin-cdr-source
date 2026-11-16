@@ -120,6 +120,107 @@ differ only by case.
 
 Test it with `node --test tools/real-data-check/*.test.mjs`. The `compare.py` tests need `python3`.
 
+## The twin run
+
+The plugin also checks each request against its twin in OpenLDR v1. The twin run proves that
+check on real requests that have a twin, in two layers.
+
+- Layer 2, the check alone. The Rust check runs on the exact inputs the tool's check was given:
+  the tool's decoded request, its kept observations and the twin's rows. This proves the port of
+  the check, whatever the decode does.
+- Layer 3, the whole plugin. `decode_file` decodes the same rows with the plugin's own decode and
+  checks them. Where the plugin decodes differently on purpose, a verdict can differ.
+
+The commands, in order. The connection is the same four variables as above. The source database
+is the one `dump.mjs` reads, and `--v1-db` names the v1 database on the same server. A login that
+can only read both is enough.
+
+```sh
+CHECK=<cdr-source>/tools/real-data-check
+mkdir -p $CHECK/data/twins
+
+cd <cdr-toolchain>/apps/cli
+TZ=UTC node --import tsx $CHECK/dump-twins.mjs $CHECK/data/twins 20000 --v1-db <v1 database> --prefix <prefix> [--poc-format facility_ward] [--concurrency 6]
+
+cd <cdr-source>
+cargo run --release --example decode_file $CHECK/data/twins
+cargo run --release --example check_file $CHECK/data/twins
+python3 $CHECK/compare.py $CHECK/data/twins --allowed $CHECK/allowed-differences.json
+```
+
+`dump-twins.mjs` takes only source requests that have a twin. The database decides that: v1
+`Requests` must hold a row whose `RequestID` is the prefix followed by the trimmed lab number,
+compared with the key columns' own collation. It prints that count first. Then it takes the sample
+size of them, spread evenly across the table in key order, or all of them when there are no more.
+`--poc-format` is how v1's point-of-care text splits, `facility_ward` (the default) or
+`district_facility_ward`. It follows the folder rule below and prints counts only, as `dump.mjs`
+does.
+
+One kind of request is outside the sample. The tool keeps a lab number that already starts with
+the prefix, in any letter case, as its twin key, without adding the prefix again. The twin test
+above never finds those twins, so those requests are never sampled. Before sampling, the tool
+counts the lab numbers that already start with the prefix, compared the way the database compares
+the key column. It prints `lab numbers that already start with the prefix: N` and writes N into
+`run.json` as `prefixed`. When N is above 0 it prints one more line saying those requests are
+outside the sample. The run does not fail on it, but those requests were not checked. It counts a failure by the error's code or class name, never by its message.
+
+What each file holds:
+
+- `dict.json`: the dictionaries, as `dump.mjs` writes them.
+- `raw.ndjson`: per request, `{ key, rows, twins }`. `twins` is `{ requests, results }`, the twin's
+  v1 rows as CE hands them to the plugin. A datetime is text.
+- `ts.ndjson`: per request, `{ key, stages, check_input }`. `stages` holds the five stages and
+  `check`, the tool's check, in the form of a check fixture's `expected`. The tool's check was
+  given the driver's rows, where a datetime is a date. `check_input` is what the tool's check was
+  given from the source side: `fields`, the decoded request, and `kept`, the kept observations.
+- `run.json`: `{ now, options, failed, prefixed }`. `options` holds the prefix and the point-of-care
+  format, so `decode_file` and `check_file` use the same. `prefixed` is the count above. `failed` counts the requests the tool threw on,
+  in its stages or in its check. Those requests are in no other file.
+- `rs.ndjson`: from `decode_file`, every stage of the plugin, `check` included.
+- `rs-check.ndjson`: from `check_file`, per request, `{ key, stages: { check_alone } }`: the Rust
+  check run on `check_input` and `twins`, in the same form as `check`. It is written under a
+  `.partial` name and renamed when whole, so a run that stops leaves no half file.
+
+A new dump, by `dump.mjs` or `dump-twins.mjs`, removes any `rs.ndjson` and `rs-check.ndjson` in its
+folder, and their `.partial` files, before it writes. They were made from the older rows.
+
+`compare.py` sees a twin run when a `ts.ndjson` line has `check` or `rs-check.ndjson` exists. It
+then prints two more blocks after the five stages:
+
+- `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here and no case
+  is known. `--allowed` cannot name this stage or `check`: an entry that does stops the run with
+  exit code 2.
+- `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
+  requests passed on both sides, failed on both, passed in the tool and failed in the plugin, and the
+  reverse. Under the reverse, the requests the tool failed and the plugin passed, it counts the
+  requests by each request field that is not a match in the tool and a match in the plugin. For the
+  requests whose verdict differs, it counts the differing fields by name: a request
+  field such as `request.ward`, a result field such as `results.coded_value`, or a path. It prints
+  `none` when no verdict differs. Then, for the requests the tool failed, it counts the requests by
+  each request field that is not a match (`ward only_v1`, `sex mismatch`), and the requests with a
+  result mismatch and with a result only in v1.
+
+The header of `compare.py` also prints the `prefixed` count when `run.json` has it.
+
+A twin run passes when the five stages pass as above, `check_alone` is identical for every request,
+no request is missing from either side of `check`, every request has a verdict on both sides, and
+no request passed in the tool and failed in the plugin. Each of the last two counts, when above 0,
+gets its own line that starts `layer 3 fails:`. In a twin run every request has a twin, so a
+verdict on one side only is a request that side did not check. A request the tool passed and the
+plugin failed goes to the operator. Any other difference in `check` does not fail the run. A request
+the tool failed and the plugin passed is reported and does not fail it. It is the evidence of
+layer 3: each request whose verdict differs must be put down to one of the fixes, by its field
+names. One that cannot be is a defect. On real data the run should cover at
+least 20,000 requests.
+
+The tools were proven on made-up data. `tests/generate-fixtures.mts` with `CDR_FIXTURE_V1_DB` set
+also makes a made-up v1 database on the scratch server, with one twin for each source request that
+a check case uses. The four commands above, run against it through a login that can only read, gave
+every stage identical, `check_alone` identical and the verdict table. They also failed where they
+should: a request with no twin was never sampled, a twin made to differ gave the same failed
+verdict on all three sides, and a request on which the tool's check threw was counted in `run.json`
+and made `compare.py` fail.
+
 ## Where the data may go
 
 `<dir>` must be an absolute path. `dump.mjs` refuses a relative one. It also refuses any folder
@@ -192,12 +293,77 @@ all its differing fields are listed under `fields different`.
 | `middle-name` | `a` null or absent, `b` a text that is not blank. A `given[#len]`: `b` is `a` plus 1, with no list counted as 0 |
 | `organism-stems` | `a` is `bacteria` and `b` is `fungus` or `parasite` |
 | `context-9-to-13` | The result's parameter has a record in `<dir>/dict.json` whose byte 121 is 9 to 13 or 160 |
+| `date-with-no-time` | The record holds a long date with a zero time. A date field: the first record field of the path's chain (table below, in order) that holds a date has a zero time, `b` is that date at 00:00 in the stage's own text, and `a` is null or absent, or another text where the field replaces a fallback. A chain whose first date has a time allows nothing. A date of birth: `a` is null or absent, the collected date has a zero time, no birth row holds a date, the age is not all 0, and `b` is the whole text of the collected date minus the age, as that path writes a date. An age: `b` is the age the plugin's own date of birth and reference date give (below), and on the same request a date of birth gained as above or a date field that moved as above. `patient_data{#len}`: `a` 0, `b` absent, and a date of birth gained. A finding: see below |
+| `no-age-no-birth-date` | No birth row holds a date and the record holds 0 at bytes 414, 416 and 418. A date of birth (`.DobAge`, `date_of_birth`, `dob_or_age_raw`, `birthDate`): `a` is the same calendar date as the tool's own collected date in that stage, and `b` is null or absent. An age: `b` null or absent, and the date of birth on the same request passed. `patient_data{#len}`: `a` absent, `b` 0, and the date of birth passed. A finding: see below |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
 the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, which the dump
 writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
 exit code 2.
+
+The `date-with-no-time` and `no-age-no-birth-date` rules read the request's own rows in
+`<dir>/raw.ndjson`, which the dump writes: the first registration row and the birth rows. A long
+date is day, month, year low byte, year high byte, read with JavaScript's date rollover. It has a
+zero time when its four date bytes are not all NUL or space and its two time bytes are both NUL.
+The age is the years, days and hours at bytes 414, 416 and 418; a byte past the record's end
+counts as 0. A birth row holds a date when the first one's `DOBDATE` starts with `YYYY-MM-DD`,
+month 1 to 12 and day 1 to 31, as the decoder reads it. The date of birth from the age is the
+collected date at 00:00, less the years off the year, then the days off the day, then the hours
+off the hour, as `dob_or_age` in `src/records.rs` does. A request with no readable record never
+passes either rule. A long date holds a time when its two time bytes are not both NUL or space.
+
+The text of a date at 00:00 is the one each stage writes: `MM/DD/YYYY 00:00` in the request stage
+and in a finding's details, `YYYY-MM-DDT00:00:00` in the payload, and the same with the site's
+`tz` from `run.json` after it in FHIR. A year that is not four digits keeps the request's text in
+the payload and has no FHIR value, as the decoder writes it.
+
+An age is worked out again from the plugin's own payload. The date of birth is
+`.patient.date_of_birth`. The reference date is the first text among the first lab request's
+`received_at`, `collected_datetime` and `taken_datetime`; for `age_years_at_received` with no lab
+request, the record's received in lab date, then its registered date. `age_years_at_received` is
+the calendar years between them and `patient_age_days` the whole days, as `src/payload.rs`
+counts them. With either date missing, or a birth after the reference, the age must be null or
+absent. A date that does not read fails the rule.
+
+The record field each date path can come from, in the stage code:
+
+| Stage | Path | From | `a` may be another text |
+|---|---|---|---|
+| request | `.CollectedDateTime` | collected | no |
+| request | `.ReceivedInLabDateTime` | received in lab | no |
+| request | `.RegisteredDateTime` | registered | no |
+| audit, payload `data_quality` | `anomalies[].details.collected_at_raw` | collected | no |
+| audit, payload `data_quality` | `anomalies[].details.received_at_raw` | received in lab | no |
+| payload | `.lab_requests[].collected_datetime` | collected | no |
+| payload | `.lab_requests[].received_at` | received in lab, else registered | yes |
+| payload | `.lab_requests[].registered_at` | registered | no |
+| fhir | `.resources[].collection.collectedDateTime` | collected | no |
+| fhir | `.resources[].receivedTime` | the payload's `received_at` | yes |
+| fhir | `.resources[].authoredOn` | registered | no |
+| fhir | `.resources[].effectiveDateTime` | collected, else the taken time, which is not a long date | yes |
+| fhir | `.resources[].authored` | the payload's `received_at`, else collected | yes |
+
+A finding that appears or goes. In the audit stage and the payload's `data_quality`, a path of the
+finding list, or the worst severity, is allowed under either fault when that fault's gate holds,
+the two lists are the same once the `dob_future_dated` and `dob_after_specimen_date` findings are
+taken out, and the two sides hold a different list of those. Then, per class of those two:
+
+- On both sides, the two findings are equal, apart from a detail date that passes the date field
+  rule above.
+- Only in the plugin, under `date-with-no-time` only: its severity is `error`, its `dob_raw` is a
+  whole `MM/DD/YYYY` date, and its message holds that text in quotes. Either `dob_raw` is the date
+  of birth worked out from the age, or, for `dob_after_specimen_date`, its `collected_at_raw` or
+  `received_at_raw` is that field's zero-time date at 00:00 and `dob_raw` is two days or more after
+  it.
+- Only in the tool, under `no-age-no-birth-date` only: the date of its `dob_raw` is the record's
+  collected date, which holds a time.
+
+The worst severity on each side must be the worst of that side's own list. An absent one counts
+as none. In the payload, when one side has no `data_quality` block at all, its `audited_at` is
+allowed too, when the side that has it holds the `now` of `run.json`. Each such request is counted on the line
+`findings that appear or go: N requests` under the fault's `allowed` line. Any other change in the
+findings fails.
 
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an
