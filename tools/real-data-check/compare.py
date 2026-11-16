@@ -2039,18 +2039,21 @@ def context_value_holds(f):
         want = decoded(f, code, raw) if isinstance(raw, str) and not numeric else None
         return rest in ('.value', '.valueStr') and want is not None and f.a == js_trim(raw) and f.b == want
     if f.stage == 'payload':
-        raw = at('.result_value')
-        if at('.raw_result.raw_value') is not MISSING or not isinstance(raw, str) or at('.raw_result.disa_type_code') in NUMERIC_TYPES:
+        # The tool keeps the raw text only where it is not the value text (`lab_results` in
+        # `src/payload_results.rs:315-317`), so a code padded in its slot keeps its raw text there.
+        text, kept = at('.result_value'), at('.raw_result.raw_value')
+        raw = text if kept is MISSING else kept
+        if not isinstance(text, str) or not isinstance(raw, str) or at('.raw_result.disa_type_code') in NUMERIC_TYPES:
             return False
         want = decoded(f, code, raw)
-        if want is None or want == raw:
+        if want is None or want == text or text != js_trim(raw.replace('\0', '')):
             return False
         if rest == '.result_value':
             return f.b == want
         if rest == '.raw_result.raw_value':
-            return f.a is MISSING and isinstance(f.b, str) and js_trim(f.b) == raw
+            return f.a is MISSING and f.b == raw
         if rest == '.numeric_value':
-            return same(f.a, parse_number(raw)) and same(f.b, parse_number(want))
+            return same(f.a, parse_number(text)) and same(f.b, parse_number(want))
         return False
     if f.stage == 'fhir':
         raw = at('.valueCodeableConcept.coding[0].code')

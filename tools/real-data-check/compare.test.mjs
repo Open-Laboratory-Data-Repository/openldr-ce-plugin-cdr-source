@@ -3115,14 +3115,14 @@ test('explain: a text against a text at a value path gives its classes, never th
 // The runs rule works the kept list and the results out again from the tool's own values, and the
 // context rule decides the decoded value on those, as it does outside the gate. `code` is the
 // result's parameter: FXC10 is at context 10 in the test dictionary, FXN01 at context 0.
-const decodedAs = (side, value, code = 'FXC10') => {
+const decodedAs = (side, value, code = 'FXC10', raw = 'POS') => {
   const s = structuredClone(side);
-  const coded = (o) => ({ ...o, paramCode: code, type: '\u0003', value, valueStr: value, rawValue: 'POS' });
+  const coded = (o) => ({ ...o, paramCode: code, type: '\u0003', value, valueStr: value, rawValue: raw });
   s.observations.all = s.observations.all.map(coded);
   s.observations.kept = s.observations.kept.map(coded);
   s.payload.lab_results = s.payload.lab_results.map((x) => ({
     ...x, observation_code: { concept_code: code }, result_value: value, numeric_value: null, coded_value: 'POS',
-    raw_result: { disa_type_code: 3, ...(value === 'POS' ? {} : { raw_value: 'POS' }) },
+    raw_result: { disa_type_code: 3, ...(value === raw ? {} : { raw_value: raw }) },
   }));
   for (const x of s.fhir.resources.filter((r) => r.resourceType === 'Observation')) {
     delete x.valueQuantity;
@@ -3186,6 +3186,29 @@ test('runs-per-order: a context fix on a request in the runs gate is decided by 
   }), 'payload');
   // With no comment for the code in the dictionary, the decoder keeps the code: a description fails.
   for (const stage of ['observations', 'payload', 'fhir']) failsAt(runsRun({ ...STILL_DECODED, dict: { ...RUNS_DICT, comments: [] } }), stage);
+});
+
+test('runs-per-order: a coded result padded in its slot is decoded as the trimmed code', () => {
+  // The slot holds POS and two spaces, so both sides keep the raw text beside the value text,
+  // and the tool's value text is the trimmed code. Nothing moves, or run 1 moves.
+  const padded = (c) => ({
+    tool: decodedAs(c.tool, 'POS', 'FXC10', 'POS  '), plugin: decodedAs(c.plugin, 'Made up ten positive', 'FXC10', 'POS  '), dict: RUNS_DICT,
+  });
+  for (const c of [padded(STILL), padded(TWICE)]) {
+    const ok = runsRun(c);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+    // A text that is not the description, the raw text without its padding, or a number.
+    failsAt(runsRun(c, (p) => {
+      p.payload.lab_results.find((x) => x.observation_code.concept_code === 'FXC10').result_value = 'Made up wrong';
+    }), 'payload');
+    failsAt(runsRun(c, (p) => {
+      p.payload.lab_results.find((x) => x.observation_code.concept_code === 'FXC10').raw_result.raw_value = 'POS';
+    }), 'payload');
+  }
+  failsAt(runsRun(padded(STILL), (p) => {
+    p.payload.lab_results[0].numeric_value = 5;
+  }), 'payload');
 });
 
 test('explain: a request that fails at a difference no rule lists is counted, with its paths and no rule', () => {

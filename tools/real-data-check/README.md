@@ -367,13 +367,15 @@ rules are so decided on the rebuilt value, never let through. Anything else that
 Two older rules are looser than this gate allows, so here the value is worked out again on top
 of them. A difference `context-9-to-13` allows (that rule checks only that the parameter is at
 context 9 to 13) must be the decoder's own (`result_item` in `src/request.rs:414-437`): the tool's
-rebuilt value is the result's raw code, and the plugin's is the description of the comment of the
-parameter's context and that code in `<dir>/dict.json` (the parameter found by its `CODE`, the
+rebuilt value is the result's raw code, trimmed, and the plugin's is the description of the
+comment of the parameter's context and that trimmed code in `<dir>/dict.json` (the parameter found by its `CODE`, the
 comment by its context and `CODE`, each as SQL Server compares keys, the first row winning),
 trimmed. Where `dict.json` holds no such comment, or a blank one, the decoder keeps the code, so
 the plugin's value must be the code and no difference is allowed. Only a coded result's value
 text passes: `value` and `valueStr` in the observations, `result_value`, the kept raw code at
-`raw_result.raw_value` and the `numeric_value` each text reads as in the payload, and the coded
+`raw_result.raw_value` and the `numeric_value` each text reads as in the payload (a code padded in
+its slot, such as `POS` and two spaces, has its raw text kept on both sides, and only its value
+text differs), and the coded
 value's `display` and `text` in FHIR. A result of a numeric type, a FHIR code or quantity, and
 any other path that rule lists are refused here. An isolate's `organism_type` must be the
 plugin's own class of the organism's description (`classify` in `src/codebook.rs`, a fungus or
