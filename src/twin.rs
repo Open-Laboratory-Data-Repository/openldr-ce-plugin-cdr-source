@@ -96,7 +96,7 @@ pub struct Twin<'a> {
 
 /// The key a row answers to: its `RequestID`, or `__key` when the row has no `RequestID` at all.
 /// A `RequestID` that is null or not text matches nothing.
-fn row_key(row: &Value) -> Option<&str> {
+pub(crate) fn row_key(row: &Value) -> Option<&str> {
     match row.get("RequestID") {
         None => row.get("__key").and_then(Value::as_str),
         Some(v) => v.as_str(),

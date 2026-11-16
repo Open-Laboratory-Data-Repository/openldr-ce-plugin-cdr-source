@@ -14,7 +14,7 @@ use crate::payload::PayloadCtx;
 use crate::observations::{flatten, supersede};
 use crate::payload_results::to_payload;
 use crate::request::{decode_request, PageRows};
-use crate::twin::{find_twin, twin_key};
+use crate::twin::{find_twin, row_key, twin_key};
 use serde_json::{json, Value};
 
 const NOW_MESSAGE: &str = "now must be a time like 2026-01-01T00:00:00.000Z";
@@ -99,10 +99,30 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
     let (Some(twin_requests), Some(twin_results)) = (twin_list("requests"), twin_list("results")) else {
         return Err("twins must hold requests and results".into());
     };
+    check_twin_rows(twin_requests, twin_results)?;
     let twins = Twins { requests: twin_requests, results: twin_results };
 
     let groups: Vec<Value> = keys.iter().map(|key| decode_one(key, &page, &dict, &cb, &twins, &options, now, now_ms)).collect();
     Ok(json!({ "groups": groups }))
+}
+
+/// Fails the call on a twin row the check cannot read. A row that is not an object, or that
+/// answers to no text key, would match no request, and its request would be saved as unchecked.
+/// An order column that is not a number or null would join nothing, and every result of its
+/// request would pass as only in the source. Missing columns read as null. Either message is
+/// fixed and holds no row value.
+fn check_twin_rows(requests: &[Value], results: &[Value]) -> Result<(), String> {
+    let keyed = |row: &Value| row.is_object() && row_key(row).is_some();
+    if !requests.iter().chain(results).all(keyed) {
+        return Err("twins rows must each be an object with a text RequestID".into());
+    }
+    let numbers = |row: &Value, cols: &[&str]| cols.iter().all(|c| row.get(*c).is_none_or(|v| v.is_number() || v.is_null()));
+    let orders_read = requests.iter().all(|r| numbers(r, &["OBRSetID"]))
+        && results.iter().all(|r| numbers(r, &["OBRSetID", "OBXSetID", "OBXSubID"]));
+    if !orders_read {
+        return Err("twins rows must hold numbers in their order columns".into());
+    }
+    Ok(())
 }
 
 /// The v1 rows of a page: its `Requests` rows and its `LabResults` rows.
@@ -535,6 +555,68 @@ mod tests {
             input["twins"] = bad.clone();
             assert_eq!(source_decode(&input), want, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_twin_row_the_plugin_cannot_read_fails_the_call() {
+        let want = Err("twins rows must each be an object with a text RequestID".to_string());
+        let good = page(&["plain-numeric"]);
+        let bad_rows = [
+            json!(5),
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({ "RequestID": 16, "OBRSetID": 1 }),
+            json!({ "RequestID": null, "__key": "TZDISA0000000001" }),
+            json!({ "__key": 7 }),
+        ];
+        for list in ["requests", "results"] {
+            for bad in &bad_rows {
+                let mut input = good.clone();
+                input["twins"][list] = json!([{ "RequestID": "TZDISA0000000001", "OBRSetID": 1 }, bad]);
+                assert_eq!(source_decode(&input), want, "{list}: {bad}");
+            }
+        }
+        // A row with no `RequestID` answers to its `__key`, so it is read.
+        let mut input = good.clone();
+        input["twins"]["requests"] = json!([{ "__key": "TZDISA0000000001", "OBRSetID": 1 }]);
+        assert!(source_decode(&input).is_ok());
+    }
+
+    #[test]
+    fn a_twin_row_with_an_order_column_that_is_not_a_number_fails_the_call() {
+        let want = Err("twins rows must hold numbers in their order columns".to_string());
+        let good = page(&["plain-numeric"]);
+        let row = |col: &str, v: Value| {
+            let mut r = json!({ "RequestID": "TZDISA0000000001", "OBRSetID": 1, "OBXSetID": 1, "OBXSubID": 1 });
+            r[col] = v;
+            r
+        };
+        let bad_values = [json!("1"), json!(true), json!([1]), json!({})];
+        for bad in &bad_values {
+            let mut input = good.clone();
+            input["twins"]["requests"] = json!([row("OBRSetID", bad.clone())]);
+            assert_eq!(source_decode(&input), want, "requests OBRSetID {bad}");
+            for col in ["OBRSetID", "OBXSetID", "OBXSubID"] {
+                let mut input = good.clone();
+                input["twins"]["results"] = json!([row(col, bad.clone())]);
+                assert_eq!(source_decode(&input), want, "results {col} {bad}");
+            }
+        }
+        // A number or a null reads. A missing column reads as null. The order columns of a
+        // result row are not looked at on a request row.
+        for ok in [json!(1), json!(2.5), json!(null)] {
+            for col in ["OBRSetID", "OBXSetID", "OBXSubID"] {
+                let mut input = good.clone();
+                input["twins"]["requests"] = json!([row(col, ok.clone())]);
+                input["twins"]["results"] = json!([row(col, ok.clone())]);
+                assert!(source_decode(&input).is_ok(), "{col} {ok}");
+            }
+        }
+        let mut input = good.clone();
+        input["twins"]["requests"] = json!([{ "RequestID": "TZDISA0000000001", "OBXSetID": "x" }]);
+        input["twins"]["results"] = json!([{ "RequestID": "TZDISA0000000001" }]);
+        assert!(source_decode(&input).is_ok());
     }
 
     #[test]

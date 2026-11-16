@@ -46,7 +46,7 @@ It and `source_twin_keys` are listed in the manifest's `payload.entrypoints` and
 | `labCode` | yes | The laboratory's code, 1 to 64 characters. |
 | `labName` | no | The laboratory's name. |
 | `tz` | yes | `Z` or an offset such as `+03:00`. Source dates carry no zone. |
-| `requestIdPrefix` | no | Up to 32 printable ASCII characters put before each request id. |
+| `requestIdPrefix` | no | Up to 32 printable ASCII characters put before each request id. Left out, it is empty. Then `source_twin_keys` returns the bare lab numbers, the host finds no v1 row for them, and every request is saved as unchecked. |
 | `poc_format` | no | How v1's point-of-care text splits into facility and ward: `facility_ward` (the default) or `district_facility_ward`. Any other value is refused. |
 
 ### Input
@@ -70,6 +70,12 @@ It and `source_twin_keys` are listed in the manifest's `payload.entrypoints` and
 - `twins` holds the rows of the v1 copy for the page: `requests` and `results`, both lists. Each row
   has the `RequestID` it belongs to. A call without both lists fails with
   `twins must hold requests and results`. With two empty lists every request is unchecked.
+- Each twin row must be an object with a text `RequestID`, or with no `RequestID` and a text
+  `__key`. Otherwise the call fails with `twins rows must each be an object with a text RequestID`.
+- `OBRSetID` in either list, and `OBXSetID` and `OBXSubID` in `results`, must each be a number or
+  null. A missing column reads as null. Otherwise the call fails with
+  `twins rows must hold numbers in their order columns`. A host that turns a `bigint` into text
+  must turn these three back into numbers.
 
 ### Output
 
@@ -119,6 +125,11 @@ A request that is saved has one request attribute on its ServiceRequest. It is t
 `source_twin_keys` tells the host which v1 requests to fetch, so the host never learns the prefix
 rule. The input is `{ options, keys }`, with the same options as `source_decode`. The output is
 `{ "keys": [...] }`: one v1 key for each input key, in order, and null where the input key is empty.
+
+The host must fetch every v1 `Requests` row whose `RequestID` equals one of these keys with letter
+case and trailing spaces ignored, as SQL Server compares them, and every `LabResults` row of those
+requests. The plugin matches that way too. A host whose own lookup is exact never sends a row that
+differs in case or trailing spaces, and that request is saved as unchecked.
 
 ### Errors
 
