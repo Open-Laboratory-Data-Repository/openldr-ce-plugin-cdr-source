@@ -200,8 +200,8 @@ pub fn datetime(source: &Cell, v1: &Cell) -> Outcome {
         return Outcome::bare(Status::Match);
     }
     let same_date = d.0 == v.0 && d.1 == v.1 && d.2 == v.2;
-    let v1_midnight = v.3 == 0 && v.4 == 0;
-    let source_midnight = d.3 == 0 && d.4 == 0;
+    let v1_midnight = is_midnight(v);
+    let source_midnight = is_midnight(d);
     if same_date && (v1_midnight || source_midnight) {
         return Outcome::with(
             Status::Match,
@@ -211,7 +211,12 @@ pub fn datetime(source: &Cell, v1: &Cell) -> Outcome {
     Outcome::with(Status::Mismatch, &format!("wall clock differs: DISA={} v1={}", fmt_wall_clock(d), fmt_wall_clock(v)))
 }
 
-type WallClock = (i64, u32, u32, u32, u32);
+pub type WallClock = (i64, u32, u32, u32, u32);
+
+/// A wall clock at midnight, to the minute: v1 stores a date with no time this way.
+pub fn is_midnight(w: WallClock) -> bool {
+    w.3 == 0 && w.4 == 0
+}
 
 /// `fmtWc` at `comparators.ts:244-246`. The year is not padded. The month is printed as it is
 /// held, 1 to 12 for a real date.

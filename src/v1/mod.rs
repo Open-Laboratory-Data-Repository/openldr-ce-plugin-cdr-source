@@ -14,7 +14,8 @@ pub mod text;
 use serde_json::{json, Map, Value};
 
 use self::text::{is_tz_offset, js_trim, Row};
-use crate::audit::{out_of_order, text_step, DateStep};
+use crate::audit::{out_of_order, wall_clock_step, DateStep};
+use crate::check_cmp::{is_empty, is_midnight, to_wall_clock, Cell};
 
 const STEPS: [(&str, &str); 5] = [
     ("specimen", "SpecimenDateTime"),
@@ -46,28 +47,72 @@ fn laboratory(row: &Row) -> Value {
     json!({ "code": fits.then_some(code) })
 }
 
+/// SQL Server stores an empty text written to a `DATETIME` as 1900-01-01 at midnight. A year
+/// before 1901 is that placeholder, not a date.
+const FIRST_REAL_YEAR: i64 = 1901;
+
+/// One v1 date, read as the check against v1 reads it (`check_cmp::to_wall_clock`). A value the
+/// check reads as empty, a value that is not a date, and the placeholder are no step. A midnight
+/// is a date with no time, as the check forgives it (`check_cmp::datetime`), so it is compared by
+/// day.
+fn v1_step(name: &'static str, raw: Option<&str>) -> Option<DateStep> {
+    let cell = Cell::Text(raw?.to_string());
+    if is_empty(&cell) {
+        return None;
+    }
+    let w = to_wall_clock(&cell)?;
+    if w.0 < FIRST_REAL_YEAR {
+        return None;
+    }
+    wall_clock_step(name, raw?, w, !is_midnight(w))
+}
+
 /// The pairs of dates out of order in the order rows of one request. Each row's steps are
 /// compared in the order of `STEPS`, every pair that is set, with the lab-system rule's
-/// comparison. A value that does not read as a date is no step. No panel is skipped.
+/// comparison. No panel is skipped. Equal pairs from several order rows are listed once, with
+/// the order rows they came from, in the order first seen.
 fn date_pairs(order_rows: &[&Row]) -> Vec<Value> {
-    let mut pairs = Vec::new();
+    let mut pairs: Vec<Map<String, Value>> = Vec::new();
     for row in order_rows {
-        let steps: Vec<DateStep> = STEPS.iter().filter_map(|(name, col)| text_step(name, row.get(*col).and_then(Value::as_str))).collect();
+        let steps: Vec<DateStep> = STEPS.iter().filter_map(|(name, col)| v1_step(name, row.get(*col).and_then(Value::as_str))).collect();
+        let set = row.get("OBRSetID").cloned().unwrap_or(Value::Null);
         for (i, earlier) in steps.iter().enumerate() {
             for later in &steps[i + 1..] {
-                if out_of_order(earlier, later) {
-                    let mut p = Map::new();
-                    p.insert("earlier".into(), Value::from(earlier.name));
-                    p.insert("later".into(), Value::from(later.name));
-                    p.insert("earlier_value".into(), Value::from(earlier.value.as_str()));
-                    p.insert("later_value".into(), Value::from(later.value.as_str()));
-                    p.insert("obr_set_id".into(), row.get("OBRSetID").cloned().unwrap_or(Value::Null));
-                    pairs.push(Value::Object(p));
+                if !out_of_order(earlier, later) {
+                    continue;
                 }
+                let same = |p: &&mut Map<String, Value>| {
+                    p["earlier"] == earlier.name && p["later"] == later.name && p["earlier_value"] == earlier.value.as_str() && p["later_value"] == later.value.as_str()
+                };
+                if let Some(p) = pairs.iter_mut().find(|p| same(p)) {
+                    if let Some(Value::Array(sets)) = p.get_mut("obr_set_ids") {
+                        if !sets.contains(&set) {
+                            sets.push(set.clone());
+                        }
+                    }
+                    continue;
+                }
+                let mut p = Map::new();
+                p.insert("earlier".into(), Value::from(earlier.name));
+                p.insert("later".into(), Value::from(later.name));
+                p.insert("earlier_value".into(), Value::from(earlier.value.as_str()));
+                p.insert("later_value".into(), Value::from(later.value.as_str()));
+                p.insert("obr_set_ids".into(), Value::Array(vec![set.clone()]));
+                pairs.push(p);
             }
         }
     }
-    pairs
+    for p in &mut pairs {
+        if let Some(Value::Array(sets)) = p.get_mut("obr_set_ids") {
+            sets.sort_by(|a, b| match (a.as_f64(), b.as_f64()) {
+                (Some(x), Some(y)) => x.total_cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+        }
+    }
+    pairs.into_iter().map(Value::Object).collect()
 }
 
 fn dates_finding(pairs: Vec<Value>) -> Value {
@@ -282,7 +327,7 @@ mod tests {
                         "class": "dates_out_of_order",
                         "severity": "error",
                         "message": "1 pair(s) of dates are out of order.",
-                        "details": { "pairs": [{ "earlier": en, "later": ln, "earlier_value": "2024-03-05T10:00:00.000", "later_value": "2024-03-04T10:00:00.000", "obr_set_id": 1 }] }
+                        "details": { "pairs": [{ "earlier": en, "later": ln, "earlier_value": "2024-03-05T10:00:00.000", "later_value": "2024-03-04T10:00:00.000", "obr_set_ids": [1] }] }
                     }]),
                     "{en} {ln}"
                 );
@@ -328,6 +373,98 @@ mod tests {
         assert!(!held("2024-03-05T23:00:00.000", "2024-03-05"));
         assert!(!held("2024-03-05", "2024-03-05T00:01:00.000"));
         assert!(held("2024-03-05T00:01:00.000", "2024-03-04"));
+    }
+
+    // ---- the forms CE stores: ISO with `Z`, a midnight, a date only, the placeholder ----
+
+    fn held_pair(specimen: &str, received: &str) -> bool {
+        first(&dates(&[("SpecimenDateTime", json!(specimen)), ("ReceivedDateTime", json!(received))]))["held"] == json!(true)
+    }
+
+    #[test]
+    fn a_timed_value_with_z_is_read_with_and_without_a_fraction() {
+        // Ten minutes early is allowed, eleven is not, as for a value with no `Z`.
+        assert!(!held_pair("2024-03-05T10:00:00.000Z", "2024-03-05T09:50:00.000Z"));
+        assert!(held_pair("2024-03-05T10:00:00.000Z", "2024-03-05T09:49:00.000Z"));
+        assert!(!held_pair("2024-03-05T10:00:00Z", "2024-03-05T09:50:00Z"));
+        assert!(held_pair("2024-03-05T10:00:00Z", "2024-03-05T09:49:00Z"));
+        assert!(held_pair("2024-03-06T10:00:00.000Z", "2024-03-05T10:00:00Z"));
+    }
+
+    #[test]
+    fn a_midnight_is_a_date_with_no_time_and_is_compared_by_day() {
+        // The pair the real run showed: a timed specimen, a received value at midnight.
+        assert!(!held_pair("2024-03-05T09:15:00.000Z", "2024-03-05T00:00:00.000Z"));
+        assert!(held_pair("2024-03-06T09:15:00.000Z", "2024-03-05T00:00:00.000Z"));
+        assert!(!held_pair("2024-03-05T09:15:00Z", "2024-03-05T00:00:00Z"));
+        assert!(!held_pair("2024-03-05T09:15:00.000", "2024-03-05T00:00:00.000"));
+        // A midnight on the earlier side is compared by day too.
+        assert!(!held_pair("2024-03-05T00:00:00.000Z", "2024-03-05T00:00:00.000Z"));
+        assert!(held_pair("2024-03-06T00:00:00.000Z", "2024-03-05T23:59:00.000Z"));
+        // A date only, as before.
+        assert!(!held_pair("2024-03-05T09:15:00.000Z", "2024-03-05"));
+        assert!(held_pair("2024-03-06T09:15:00.000Z", "2024-03-05"));
+    }
+
+    #[test]
+    fn the_placeholder_date_is_no_step() {
+        for placeholder in ["1900-01-01T00:00:00.000Z", "1900-01-01T00:00:00Z", "1900-01-01T00:00:00.000", "1900-01-01"] {
+            assert!(!held_pair("2024-03-05T09:15:00.000Z", placeholder), "{placeholder}");
+            let g = first(&dates(&[
+                ("SpecimenDateTime", json!("2024-03-05T10:00:00.000Z")),
+                ("ReceivedDateTime", json!(placeholder)),
+                ("AuthorisedDateTime", json!("2024-03-01T10:00:00.000Z")),
+            ]));
+            let p = pairs(&g);
+            assert_eq!(p.len(), 1, "{placeholder}");
+            assert_eq!((&p[0]["earlier"], &p[0]["later"]), (&json!("specimen"), &json!("authorised")), "{placeholder}");
+        }
+    }
+
+    #[test]
+    fn a_value_the_check_reads_as_empty_is_no_step() {
+        for empty in ["", "   ", "\u{a0}"] {
+            assert!(!held_pair("2024-03-05T09:15:00.000Z", empty), "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn an_equal_pair_on_several_order_rows_is_listed_once_with_its_rows() {
+        let mut input = plain();
+        let row = input["rows"]["requests"][0].as_object_mut().unwrap();
+        for k in ["SpecimenDateTime", "ReceivedDateTime", "RegisteredDateTime", "AnalysisDateTime", "AuthorisedDateTime"] {
+            row.insert(k.into(), Value::Null);
+        }
+        row.insert("SpecimenDateTime".into(), json!("2024-03-06T09:15:00.000Z"));
+        row.insert("ReceivedDateTime".into(), json!("2024-03-05T00:00:00.000Z"));
+        let base = input["rows"]["requests"][0].clone();
+        let result = input["rows"]["results"][0].clone();
+        for set in [3, 2] {
+            let mut r = base.clone();
+            r["OBRSetID"] = json!(set);
+            input["rows"]["requests"].as_array_mut().unwrap().push(r);
+            let mut res = result.clone();
+            res["OBRSetID"] = json!(set);
+            input["rows"]["results"].as_array_mut().unwrap().push(res);
+        }
+        // A fourth row whose pair differs in a value stays its own pair.
+        let mut other = base.clone();
+        other["OBRSetID"] = json!(4);
+        other["SpecimenDateTime"] = json!("2024-03-07T09:15:00.000Z");
+        input["rows"]["requests"].as_array_mut().unwrap().push(other);
+        let mut res = result.clone();
+        res["OBRSetID"] = json!(4);
+        input["rows"]["results"].as_array_mut().unwrap().push(res);
+        let g = first(&v1_input(&input["keys"], &input["rows"], "+02:00"));
+        assert_eq!(g["held"], json!(true), "{g}");
+        assert_eq!(g["findings"][0]["message"], "2 pair(s) of dates are out of order.");
+        assert_eq!(
+            g["findings"][0]["details"]["pairs"],
+            json!([
+                { "earlier": "specimen", "later": "received", "earlier_value": "2024-03-06T09:15:00.000Z", "later_value": "2024-03-05T00:00:00.000Z", "obr_set_ids": [1, 2, 3] },
+                { "earlier": "specimen", "later": "received", "earlier_value": "2024-03-07T09:15:00.000Z", "later_value": "2024-03-05T00:00:00.000Z", "obr_set_ids": [4] }
+            ])
+        );
     }
 
     #[test]
@@ -378,7 +515,7 @@ mod tests {
         assert_eq!(g["held"], json!(true), "{g}");
         let p = pairs(&g);
         assert_eq!(p.len(), 1);
-        assert_eq!((&p[0]["obr_set_id"], &p[0]["earlier"], &p[0]["later"]), (&json!(2), &json!("analysed"), &json!("authorised")));
+        assert_eq!((&p[0]["obr_set_ids"], &p[0]["earlier"], &p[0]["later"]), (&json!([2]), &json!("analysed"), &json!("authorised")));
     }
 
     #[test]

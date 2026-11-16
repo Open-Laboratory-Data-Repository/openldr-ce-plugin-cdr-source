@@ -532,6 +532,13 @@ pub(crate) fn text_step(name: &'static str, raw: Option<&str>) -> Option<DateSte
     Some(DateStep { name, value: value.to_string(), ms, timed: value.contains(':') })
 }
 
+/// A step from a wall clock as the check reads it (`check_cmp::to_wall_clock`): year, month 1 to
+/// 12, day, hour, minute. `timed` is false for a date with no time of day.
+pub(crate) fn wall_clock_step(name: &'static str, value: &str, w: (i64, u32, u32, u32, u32), timed: bool) -> Option<DateStep> {
+    let ms = time_value(w.0 as i128, w.1 as i128 - 1, w.2 as i128, w.3 as i128, w.4 as i128, 0, 0)?;
+    Some(DateStep { name, value: value.to_string(), ms, timed })
+}
+
 /// An order row's time, printed as the payload prints it. It always has a time of day.
 fn time_step(name: &'static str, at: Option<&crate::dates::Civil>) -> Option<DateStep> {
     let c = at?;
