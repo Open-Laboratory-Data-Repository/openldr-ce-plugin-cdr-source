@@ -189,7 +189,9 @@ then prints two more blocks after the five stages:
   exit code 2.
 - `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
   requests passed on both sides, failed on both, passed in the tool and failed in the plugin, and the
-  reverse. For the requests whose verdict differs, it counts the differing fields by name: a request
+  reverse. Under the reverse, the requests the tool failed and the plugin passed, it counts the
+  requests by each request field that is not a match in the tool and a match in the plugin. For the
+  requests whose verdict differs, it counts the differing fields by name: a request
   field such as `request.ward`, a result field such as `results.coded_value`, or a path. It prints
   `none` when no verdict differs. Then, for the requests the tool failed, it counts the requests by
   each request field that is not a match (`ward only_v1`, `sex mismatch`), and the requests with a
@@ -283,12 +285,19 @@ all its differing fields are listed under `fields different`.
 | `middle-name` | `a` null or absent, `b` a text that is not blank. A `given[#len]`: `b` is `a` plus 1, with no list counted as 0 |
 | `organism-stems` | `a` is `bacteria` and `b` is `fungus` or `parasite` |
 | `context-9-to-13` | The result's parameter has a record in `<dir>/dict.json` whose byte 121 is 9 to 13 or 160 |
+| `date-with-no-time` | The request's registration record holds a long date with two zero time bytes. A date field: `b` is a date at 00:00, and `a` is null, absent or a text of the same shape. `.DobAge`, a date of birth or an age: `a` is null or absent. `patient_data{#len}`: `a` is 0 and `b` absent |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
 the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, which the dump
 writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
 exit code 2.
+
+The `date-with-no-time` rule reads the request's first registration row in `<dir>/raw.ndjson`,
+which the dump writes. A long date is the collected date (bytes 159 to 162, time 163 to 164), the
+received-in-lab date (666 to 669, time 154 to 155) or the registered date (126 to 129, time 132
+to 133). It holds a date with a zero time when its four date bytes are not all NUL or space and
+its two time bytes are both NUL. A request with no readable record never passes the rule.
 
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an

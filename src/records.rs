@@ -442,6 +442,27 @@ mod tests {
         assert_eq!(registration(&b).collected.as_deref(), Some("03/01/2020 10:00"));
     }
 
+    #[test]
+    fn a_registration_date_with_a_zero_time_is_kept_in_all_three_fields() {
+        // Collected at 159..163 with its time at 163..165, received in lab at 666..670 with its
+        // time at 154..156, registered at 126..130 with its time at 132..134. Every time is 0, 0.
+        let b = rec(670, &[(159, &[20, 11, 0xE2, 0x07]), (666, &[1, 2, 0xE2, 0x07]), (126, &D_2018_09_13)]);
+        let r = registration(&b);
+        assert_eq!(r.collected.as_deref(), Some("11/20/2018 00:00"));
+        assert_eq!(r.received_in_lab.as_deref(), Some("02/01/2018 00:00"));
+        assert_eq!(r.registered.as_deref(), Some("09/13/2018 00:00"));
+        // Each field on its own, so one field cannot borrow another's bytes.
+        let r = registration(&rec(670, &[(159, &[20, 11, 0xE2, 0x07])]));
+        assert_eq!(r.collected.as_deref(), Some("11/20/2018 00:00"));
+        assert!(r.received_in_lab.is_none() && r.registered.is_none());
+        let r = registration(&rec(670, &[(666, &[1, 2, 0xE2, 0x07])]));
+        assert_eq!(r.received_in_lab.as_deref(), Some("02/01/2018 00:00"));
+        assert!(r.collected.is_none() && r.registered.is_none());
+        let r = registration(&rec(670, &[(126, &D_2018_09_13)]));
+        assert_eq!(r.registered.as_deref(), Some("09/13/2018 00:00"));
+        assert!(r.collected.is_none() && r.received_in_lab.is_none());
+    }
+
     /// 80 header bytes, then the given payload.
     fn test_rec(payload: &[u8]) -> Vec<u8> {
         let mut b = vec![0u8; 80];

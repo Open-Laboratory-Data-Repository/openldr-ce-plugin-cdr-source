@@ -74,8 +74,9 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
 });
 
 /**
- * A made-up run. `requests` is a list of { key, ts, rs, births } where `ts` and `rs` are the
- * payload stage and request stage values for that request, and `births` the number of birth rows.
+ * A made-up run. `requests` is a list of { key, ts, rs, births, reg } where `ts` and `rs` are the
+ * payload stage and request stage values for that request, `births` the number of birth rows and
+ * `reg` the registration record, a Buffer, or undefined for no registration row.
  */
 function runOf(requests, { stage = 'payload' } = {}) {
   const d = temp();
@@ -85,7 +86,8 @@ function runOf(requests, { stage = 'payload' } = {}) {
   writeFileSync(join(d, 'ts.ndjson'), lines('ts'));
   writeFileSync(join(d, 'rs.ndjson'), lines('rs'));
   writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
-  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: Array(r.births ?? 0).fill({}) } }) + '\n').join('');
+  const registration = (r) => (r.reg ? { registration: [{ REGDAT4_STATUS: r.reg.toString('base64') }] } : {});
+  const raw = requests.map((r) => JSON.stringify({ key: r.key, rows: { births: Array(r.births ?? 0).fill({}), ...registration(r) } }) + '\n').join('');
   writeFileSync(join(d, 'raw.ndjson'), raw);
   return d;
 }
@@ -360,6 +362,51 @@ test('a field is counted under the first entry in file order whose rule holds', 
   assert.match(r.stdout, /allowed organism-stems: requests 1, fields 1/);
 });
 
+/** A made-up 670-byte registration record with each piece placed at its offset. */
+function regRecord(parts) {
+  const b = Buffer.alloc(670);
+  for (const [at, bytes] of parts) bytes.forEach((v, i) => (b[at + i] = v));
+  return b;
+}
+/** 04/03/2019 as the record stores it: day, month, year low byte, year high byte. */
+const MARCH_4 = [4, 3, 0xe3, 0x07];
+/** The three long dates: the date's offset, the time's offset. */
+const LONG_DATES = [[159, 163], [666, 154], [126, 132]];
+
+test('date-with-no-time: a request date the tool had not is the date at 00:00, on a record with a zero time', () => {
+  const run = (rs, reg) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts: { CollectedDateTime: null }, rs: { CollectedDateTime: rs }, reg }], { stage: 'request' }), ownAllowed);
+  for (const [dateAt] of LONG_DATES) {
+    const ok = run('03/04/2019 00:00', regRecord([[dateAt, MARCH_4]]));
+    assert.equal(ok.status, 0, dateAt + ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 1/);
+  }
+  // A time of day on the record: the rule does not hold.
+  assert.equal(run('03/04/2019 00:00', regRecord([[159, MARCH_4], [163, [5, 7]]])).status, 1);
+  // A date of NUL and space only is no date.
+  assert.equal(run('03/04/2019 00:00', regRecord([[159, [0, 0x20, 0, 0]]])).status, 1);
+  // No registration row: the rule does not hold.
+  assert.equal(run('03/04/2019 00:00', undefined).status, 1);
+  // The plugin's value is not at 00:00.
+  assert.equal(run('03/04/2019 07:05', regRecord([[159, MARCH_4]])).status, 1);
+});
+
+test('date-with-no-time: a fallback date moves to 00:00 and the values from the age appear', () => {
+  const reg = regRecord([[159, MARCH_4], [163, [5, 7]], [666, [5, 3, 0xe3, 0x07]], [414, [30]]]);
+  const ts = { lab_requests: [{ received_at: '2019-03-05T08:15:00' }], patient: { date_of_birth: null, patient_data: {} } };
+  const rs = { lab_requests: [{ received_at: '2019-03-05T00:00:00' }], patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: 30 } } };
+  const ok = compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg }]), ownAllowed);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 4/);
+  const late = { ...rs, lab_requests: [{ received_at: '2019-03-05T08:16:00' }] };
+  const bad = compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs: late, reg }]), ownAllowed);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stdout, /differs 1 of 1  \.lab_requests\[\]\.received_at /);
+  const had = { ...ts, patient: { date_of_birth: '1990-01-01', patient_data: {} } };
+  const known = compareWith(runWithDict([{ key: 'ZZFIX00001', ts: had, rs, reg }]), ownAllowed);
+  assert.equal(known.status, 1, known.stdout + known.stderr);
+  assert.match(known.stdout, /differs 1 of 1  \.patient\.date_of_birth /);
+});
+
 // ---- the two check blocks of a twin run ----
 
 /** A check answer in the tool's form, with one request field. */
@@ -399,7 +446,7 @@ test('a twin run where the check alone and the whole plugin agree with the tool 
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /== stage check_alone ==\nthe check alone, on the tool's own inputs \(rs-check\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
   assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 2\nrequests identical: 2/);
-  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 0\nverdict missing on a side: 0/);
+  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 1\nverdict passed in the tool, failed in the plugin: 0\nverdict failed in the tool, passed in the plugin: 0\n  by request field that went from not a match to a match:\n    none\nverdict missing on a side: 0/);
   assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  none\n/);
   assert.match(r.stdout, /result: pass/);
 });
@@ -458,7 +505,7 @@ test('a verdict the whole plugin changes is reported by field and does not fail 
   ]));
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /== stage check ==\nthe whole plugin \(rs\.ndjson\)\nrequests compared: 3\nrequests identical: 1/);
-  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 1\nverdict failed in the tool, passed in the plugin: 1/);
+  assert.match(r.stdout, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 1\nverdict failed in the tool, passed in the plugin: 1\n  by request field that went from not a match to a match:\n    ward: 1\nverdict missing on a side: 0/);
   assert.match(r.stdout, /requests whose verdict differs, by differing field:\n  passed: 2\n  request\.summary\.match: 2\n  request\.ward: 2\n/);
   assert.doesNotMatch(r.stdout, /ZZFIX/);
   assert.match(r.stdout, /result: pass/);
@@ -524,4 +571,20 @@ test('layer 3 counts, over the requests the tool failed, each request field not 
   assert.doesNotMatch(r.stdout, /ZZ made up|ZZ other|FXN01|ZZFIX/);
   const none = compare(twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]));
   assert.match(none.stdout, /requests the tool failed: 0\n  by request field that is not a match:\n    none\n  with a result mismatch: 0\n  with a result only in v1: 0/);
+});
+
+test('layer 3 counts, under the requests the tool failed and the plugin passed, each field that became a match', () => {
+  const failed = (fields) => ({ ...verdict(false), request: { fields: fields.map(([field, status]) => ({ field, status })), summary: {} } });
+  const passed = (fields) => ({ ...verdict(true), request: { fields: fields.map((field) => ({ field, status: 'match' })), summary: {} } });
+  const all = ['collected_at', 'taken_at', 'ward'];
+  const a = failed([['collected_at', 'only_v1'], ['taken_at', 'only_v1'], ['ward', 'match']]);
+  const b = failed([['collected_at', 'mismatch'], ['taken_at', 'match'], ['ward', 'match']]);
+  const r = compare(twinRun([
+    { key: 'ZZFIX00001', ts: a, rs: passed(all), alone: a },
+    { key: 'ZZFIX00002', ts: b, rs: passed(all), alone: b },
+    { key: 'ZZFIX00003', ts: a, rs: a, alone: a },
+  ]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /verdict failed in the tool, passed in the plugin: 2\n  by request field that went from not a match to a match:\n    collected_at: 2\n    taken_at: 1\nverdict missing on a side: 0/);
+  assert.doesNotMatch(r.stdout, /ZZFIX/);
 });

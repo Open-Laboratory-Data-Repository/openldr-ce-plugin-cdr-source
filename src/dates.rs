@@ -92,13 +92,15 @@ pub fn long_time(s: &[char]) -> Option<(i64, i64)> {
     Some(((s[1] as i64) % 24, (s[0] as i64) % 60))
 }
 
-/// Six bytes: `long_date` then `long_time`. Seconds are always 0.
+/// Six bytes: `long_date` then `long_time`. Seconds are always 0. Two zero time bytes are 00:00.
 pub fn long_datetime(s: &[char]) -> Option<Civil> {
     if s.len() != 6 || all_nul(s) {
         return None;
     }
     let date = long_date(&s[0..4])?;
-    let (hour, minute) = long_time(&s[4..6])?;
+    // The toolchain's `FromDisaDatetime` (packages/disalab/src/lib/core.ts:101) drops the date
+    // when both time bytes are zero; this keeps it at 00:00 on purpose.
+    let (hour, minute) = if s[4] == '\0' && s[5] == '\0' { (0, 0) } else { long_time(&s[4..6])? };
     Some(js_date(date.year, date.month0, date.day, hour, minute, 0))
 }
 
@@ -365,7 +367,7 @@ mod tests {
     #[test] fn long_date_reads_day_month_year() { let c = long_date(&l(&[13, 9, 0xE2, 0x07])).unwrap(); assert_eq!((c.year, c.month0, c.day), (2018, 8, 13)); }
     #[test] fn a_day_that_is_a_whitespace_byte_is_still_a_day() { assert!(long_date(&l(&[10, 12, 0xE2, 0x07])).is_some()); }
     #[test] fn an_empty_slot_is_none() { assert!(long_date(&l(&[0, 0x20, 0, 0])).is_none()); assert!(long_datetime(&l(&[0; 6])).is_none()); }
-    #[test] fn midnight_reads_as_no_time() { assert!(long_datetime(&l(&[1, 2, 0xE2, 0x07, 0, 0])).is_none()); }
+    #[test] fn a_time_of_two_spaces_still_reads_as_no_time() { assert!(long_datetime(&l(&[1, 2, 0xE2, 0x07, 0x20, 0x20])).is_none()); }
     #[test] fn month_thirteen_rolls_into_next_year() { let c = long_date(&l(&[1, 13, 0xE2, 0x07])).unwrap(); assert_eq!((c.year, c.month0, c.day), (2019, 0, 1)); }
     #[test] fn day_zero_is_the_last_day_of_the_month_before() { let c = long_date(&l(&[0, 3, 0xE4, 0x07])).unwrap(); assert_eq!((c.year, c.month0, c.day), (2020, 1, 29)); }
     #[test] fn a_two_digit_year_is_in_the_1900s() { let c = long_date(&l(&[5, 6, 50, 0])).unwrap(); assert_eq!(c.year, 1950); }
@@ -404,6 +406,13 @@ mod tests {
             let _ = js_date(v, v, v, v, v, v);
             let _ = js_set(v, v, v, v, v, v);
         }
+    }
+    #[test]
+    fn a_date_with_no_time_of_day_is_that_date_at_midnight() {
+        let c = long_datetime(&l(&[4, 3, 0xE3, 0x07, 0, 0])).unwrap();
+        assert_eq!(mmddyyyy_hhmm(&c), "03/04/2019 00:00");
+        assert!(long_datetime(&l(&[0, 0, 0, 0, 0, 0])).is_none());
+        assert!(long_datetime(&l(&[0, 0, 0, 0, 30, 14])).is_none());
     }
     #[test] fn long_datetime_takes_time_from_long_time() {
         let c = long_datetime(&l(&[1, 2, 0xE2, 0x07, 30, 14])).unwrap();

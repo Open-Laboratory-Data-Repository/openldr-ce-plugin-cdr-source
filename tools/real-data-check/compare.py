@@ -16,7 +16,8 @@ with every [n] written []. A differing field is allowed when its path is listed 
 the rule of that entry's fault, in RULES below, holds for the field's two values. A request whose
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
-rule reads <dir>/dict.json, and exits with 2 when that file cannot be read.
+rule reads <dir>/dict.json, and exits with 2 when that file cannot be read. The date-with-no-time
+rule reads each request's registration record in <dir>/raw.ndjson.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -24,7 +25,8 @@ A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 (layer 2). It must be identical for every request, with no exception of any kind. `check`
 compares the tool's `check` with the `check` of rs.ndjson, the whole plugin (layer 3). Its
 differences are reported, with a table of verdicts and, for the requests whose verdict differs,
-the differing fields by name. They do not fail the run, but a request missing on either side
+the differing fields by name. Under the requests the tool failed and the plugin passed, it counts
+each request field that went from not a match to a match. They do not fail the run, but a request missing on either side
 does. An --allowed entry naming either check stage exits with 2.
 """
 import base64
@@ -112,6 +114,45 @@ def birth_counts(path):
     return out
 
 
+# The registration record's three long date and time fields: the date's offset, then the time's.
+LONG_DATES = [(159, 163), (666, 154), (126, 132)]
+
+
+def has_zero_time_date(record):
+    """True when one of the three long dates has a date (four bytes, not all NUL or space) and a
+    time of two NUL bytes: the dates the toolchain drops and the plugin reads at 00:00."""
+    for date_at, time_at in LONG_DATES:
+        date, time = record[date_at:date_at + 4], record[time_at:time_at + 2]
+        if len(date) == 4 and any(b not in (0, 0x20) for b in date) and time == b'\0\0':
+            return True
+    return False
+
+
+def has_no_stored_age(record):
+    """True when the years, days and hours of the age (bytes 414, 416 and 418) are all 0. A byte
+    the record is too short to hold counts as 0, as it does in the decoder."""
+    return all(i >= len(record) or record[i] == 0 for i in (414, 416, 418))
+
+
+def registration_facts(path):
+    """key -> (has_zero_time_date, has_no_stored_age) of the request's first registration row in
+    <dir>/raw.ndjson. A request with no readable record is left out. Empty when there is no raw file."""
+    out = {}
+    try:
+        f = open(path, encoding='utf-8')
+    except OSError:
+        return out
+    with f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+                record = base64.b64decode(obj['rows']['registration'][0]['REGDAT4_STATUS'])
+                out[obj['key']] = (has_zero_time_date(record), has_no_stored_age(record))
+            except (ValueError, KeyError, TypeError, IndexError):
+                continue
+    return out
+
+
 # Known case, in the request stage only. The toolchain reads the two birth rows of a request in
 # no fixed order, so its own answer for `.DobAge` changes between runs. A request whose only
 # difference is this field, and which has two or more rows in `births`, is counted apart. Any
@@ -166,6 +207,8 @@ def generic(path):
 # makes. `f.a` is the tool's value and `f.b` the plugin's, MISSING when that side has no such
 # field. `f.path` is the field's path, `f.generic` the same with every [n] written [], `f.births`
 # the request's count of `births` rows, `f.tool` and `f.plugin` the two sides' flat fields.
+# `f.zero_time` and `f.no_age` say what the request's own registration record holds
+# (`registration_facts`), both False when it cannot be read.
 
 MISSING = object()
 
@@ -214,6 +257,37 @@ def birth_index_date(f):
         return f.a is None or f.a is MISSING
     if name == 'dob_or_age_raw':
         return f.b is MISSING
+    return False
+
+
+# The date fields that read a long date, in every stage. The plugin's value is the date at 00:00.
+LONG_DATE_FIELDS = {
+    'CollectedDateTime', 'ReceivedInLabDateTime', 'RegisteredDateTime', 'collected_at_raw', 'received_at_raw',
+    'collected_datetime', 'received_at', 'registered_at', 'authored', 'authoredOn', 'collectedDateTime',
+    'effectiveDateTime', 'receivedTime',
+}
+MIDNIGHT = re.compile(r'\d{2}/\d{2}/\d{4,} 00:00|\d{4,}-\d{2}-\d{2}T00:00:00(?:[+-]\d{2}:\d{2})?')
+
+
+def digits_as_zero(text):
+    return re.sub(r'\d', '0', text)
+
+
+def date_with_no_time(f):
+    """On a request whose record holds a date with a zero time: a date field the plugin now gives
+    at 00:00, where the tool had none or, for a field that falls back to another date, a text of the
+    same shape. A value worked out from the date of birth, where the tool had none."""
+    if not f.zero_time:
+        return False
+    name = name_of(f.generic)
+    if name in LONG_DATE_FIELDS:
+        if not (isinstance(f.b, str) and MIDNIGHT.fullmatch(f.b)):
+            return False
+        return f.a is None or f.a is MISSING or (isinstance(f.a, str) and digits_as_zero(f.a) == digits_as_zero(f.b))
+    if name == 'DobAge' or name in BIRTH_DERIVED:
+        return f.a is None or f.a is MISSING
+    if f.generic == '.patient.patient_data{#len}':
+        return f.a == 0 and f.b is MISSING
     return False
 
 
@@ -299,6 +373,7 @@ RULES = {
     'middle-name': middle_name,
     'organism-stems': organism_stems,
     'context-9-to-13': context_9_to_13,
+    'date-with-no-time': date_with_no_time,
 }
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
@@ -325,10 +400,11 @@ def context_codes(path):
 class Field:
     """One differing field, as a rule sees it."""
 
-    def __init__(self, stage, path, tool, plugin, births, codes):
+    def __init__(self, stage, path, tool, plugin, births, codes, facts=(False, False)):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
+        self.zero_time, self.no_age = facts
 
 
 def load_allowed(path):
@@ -421,25 +497,44 @@ class ToolFailures:
         print(f'  with a result only in v1: {self.result_only_v1}')
 
 
-def print_verdicts(pairs, differing_names, failures):
+def request_statuses(check):
+    """field -> status of the request level of one check answer."""
+    request = check.get('request') if isinstance(check, dict) and isinstance(check.get('request'), dict) else {}
+    rows = request.get('fields') if isinstance(request.get('fields'), list) else []
+    return {r.get('field'): r.get('status') for r in rows if isinstance(r, dict)}
+
+
+def now_matching(tool_check, plugin_check):
+    """The request fields that are not a match in the tool's check and a match in the plugin's."""
+    tool, plugin = request_statuses(tool_check), request_statuses(plugin_check)
+    return {str(k) for k, v in tool.items() if v != 'match' and plugin.get(k) == 'match'}
+
+
+def print_verdicts(pairs, differing_names, failures, fixed):
     """The verdict table of layer 3, then the differing fields of the requests whose verdict
-    differs, then what the tool's check found on the requests it failed. Counts and names only."""
+    differs, then what the tool's check found on the requests it failed. Under the requests the
+    tool failed and the plugin passed, each request field that went from not a match to a match.
+    Counts and names only."""
     counted = collections.Counter(pairs)
     for pair, label in VERDICTS:
         print(f'verdict {label}: {counted[pair]}')
+        if pair == (False, True):
+            print('  by request field that went from not a match to a match:')
+            print_counts(fixed, '    ')
     print(f'verdict missing on a side: {sum(n for p, n in counted.items() if p not in dict(VERDICTS))}')
     print('requests whose verdict differs, by differing field:')
     print_counts(differing_names, '  ')
     failures.print()
 
 
-def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False):
+def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=None, verdicts=False, regs=None):
     """Prints one stage's block. Returns True when the stage is clean.
 
     `rs_stage` is the stage's name on the Rust side, when it is not `stage`. `note` is a line
     printed under the heading. With `verdicts`, the block is layer 3: it also prints the verdict
-    table, and its differences do not make it unclean."""
+    table, and its differences do not make it unclean. `regs` is `registration_facts`."""
     rs_stage = rs_stage or stage
+    regs = regs or {}
     print(f'== stage {rs_stage} ==')
     if note:
         print(note)
@@ -458,6 +553,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
     pairs = []
     differing_names = collections.Counter()
+    fixed = collections.Counter()
     failures = ToolFailures()
 
     for key, line in ts.items():
@@ -485,11 +581,13 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 differing_names.update({field_name(p, a, b) for p in differing})
             if pair[0] is False:
                 failures.add(stages_of(line)[stage])
+            if pair == (False, True):
+                fixed.update(now_matching(stages_of(line)[stage], stages_of(other)[rs_stage]))
         # Each differing field goes to the first entry, in file order, that lists its path and
         # whose fault's rule holds for it.
         fault_of = {}
         for p in differing:
-            field = Field(stage, p, a, b, births.get(key, 0), codes)
+            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, (False, False)))
             for e in here:
                 if field.generic in e['paths'] and RULES[e['fault']](field):
                     fault_of[p] = e['fault']
@@ -540,7 +638,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
     if verdicts:
-        print_verdicts(pairs, differing_names, failures)
+        print_verdicts(pairs, differing_names, failures, fixed)
     return (
         compared > 0
         and (verdicts or identical + known + allowed_requests == compared)
@@ -572,6 +670,7 @@ def main():
     ts, ts_unreadable, _ = load(d + '/ts.ndjson')
     rs, rs_unreadable, rs_errors = load(d + '/rs.ndjson')
     births = birth_counts(d + '/raw.ndjson')
+    regs = registration_facts(d + '/raw.ndjson')
 
     print(f'requests in the toolchain output: {len(ts)}')
     print(f'requests in the Rust output: {len(rs)}')
@@ -594,7 +693,7 @@ def main():
         print(f'lines that could not be read: rs-check.ndjson {alone_unreadable}')
     clean = not ts_unreadable and not rs_unreadable and not rs_errors and failed == 0
     for stage in STAGES:
-        clean = compare_stage(stage, ts, rs, births, allowed, codes) and clean
+        clean = compare_stage(stage, ts, rs, births, allowed, codes, regs=regs) and clean
     if twin_run:
         clean = not alone_unreadable and not alone_errors and clean
         # Layer 2: nothing is allowed and no case is known.
