@@ -2690,6 +2690,8 @@ test('explain: a request where the runs rule fails is explained by shape, with n
   plugin.observations.kept = disguised({ ...ONCE.plugin, observations: { ...ONCE.plugin.observations, kept: [1, 2].map(runObs) } }).observations.kept;
   plugin.observations.superseded = [];
   plugin.observations.all[0].value = 'zqxv-value-1';
+  // A difference no rule lists, holding a name: it gets a line with no rule.
+  plugin.payload.patient.surname = 'Zqxvnamf';
   const c = { tool: disguised(ONCE.tool), plugin, reg: ordersReg(1) };
   const d = runsFolder([{ key: SECRET_KEY, c, request: { ts: secretRequest('Zqxvmiddle'), rs: secretRequest('Zqxvother') } }]);
   const out = explained(d);
@@ -2710,6 +2712,11 @@ test('explain: a request where the runs rule fails is explained by shape, with n
   assert.deepEqual(out.rows.filter((l) => l.rule === 'runs-per-order').map((l) => l.stage), ['observations']);
   assert.deepEqual(out.rows.filter((l) => l.stage === 'request').map((l) => l.rule), ['middle-name']);
   assert.deepEqual(out.rows.filter((l) => l.stage === 'observations').map((l) => l.rule), ['context-9-to-13', 'exponent-zeros', 'runs-per-order']);
+  // The payload's runs hold, and its one difference no rule allows is listed by no rule: one line
+  // with no rule. Its other paths are the results the runs rule allows.
+  const pay = out.rows.filter((l) => l.stage === 'payload');
+  assert.deepEqual(pay.map((l) => [l.n, l.rule]), [[1, null]]);
+  assert.deepEqual(pay[0].paths.filter((p) => p.allowed_by !== 'runs-per-order'), [{ path: '.patient.surname', types: 'string vs string', count: 1, allowed_by: null }]);
   const at = (stage, rule) => out.rows.find((l) => l.stage === stage && l.rule === rule);
   assert.deepEqual(at('request', 'middle-name').paths, [{ path: '.MiddleName', types: 'string vs string', count: 1, allowed_by: null }]);
   const obs = at('observations', 'runs-per-order');
@@ -2742,10 +2749,10 @@ test('explain: a request where the runs rule fails is explained by shape, with n
   assert.deepEqual(runs.checks.moved_orders, [1]);
   // Other rules carry no runs shape.
   assert.equal(at('request', 'middle-name').runs, undefined);
-  // The summary counts the lines per stage and rule.
+  // The summary counts the lines per stage and rule, and apart the requests no rule explains.
   const lines = {};
-  for (const l of out.rows) (lines[l.stage] ??= {})[l.rule] = (lines[l.stage][l.rule] ?? 0) + 1;
-  assert.deepEqual(out.last, { summary: { requests: 1, lines } });
+  for (const l of out.rows.filter((x) => x.rule !== null)) (lines[l.stage] ??= {})[l.rule] = (lines[l.stage][l.rule] ?? 0) + 1;
+  assert.deepEqual(out.last, { summary: { requests: 1, lines, unlisted: { payload: 1 } } });
 });
 
 test('explain: a request where every rule holds writes no line', () => {
@@ -2753,7 +2760,7 @@ test('explain: a request where every rule holds writes no line', () => {
   sameAsPlain(out);
   assert.equal(out.r.status, 0, out.r.stdout);
   assert.deepEqual(out.rows, []);
-  assert.deepEqual(out.last, { summary: { requests: 0, lines: {} } });
+  assert.deepEqual(out.last, { summary: { requests: 0, lines: {}, unlisted: {} } });
 });
 
 test('explain: each request keeps one number across its stages, and two requests get two', () => {
@@ -2833,4 +2840,57 @@ test('known cause, not fixed: a context fix on a request in the runs gate fails 
   assert.equal(pay.runs.checks.findings_hold, true);
   assert.equal(pay.runs.checks.results_hold, false);
   assert.deepEqual(pay.runs.checks.moved_orders, []);
+});
+
+test('explain: a request that fails at a difference no rule lists is counted, with its paths and no rule', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { q: 1, t: 'bacteria' }, rs: { q: 2, t: 'fungus' } }, { key: 'ZZFIX00002', ts: { q: 1 }, rs: { q: 1 } }]);
+  const out = explained(d, allowedFile([{ fault: 'organism-stems', stage: 'payload', paths: ['.t'] }]));
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  assert.deepEqual(out.rows, [{
+    n: 1, stage: 'payload', rule: null,
+    paths: [{ path: '.t', types: 'string vs string', count: 1, allowed_by: 'organism-stems' }, { path: '.q', types: 'number vs number', count: 1, allowed_by: null }],
+  }]);
+  assert.deepEqual(out.last, { summary: { requests: 1, lines: {}, unlisted: { payload: 1 } } });
+});
+
+test('explain: a test code of an unusual shape is written as its shape, and two stay two', () => {
+  // The code is ordered twice, in the registration's 5 bytes, and is each run's TESTCODE. A second
+  // code, never ordered, is long free text. Neither may reach the file.
+  const ODD = 'Q#Z!V';
+  const LONG = 'ZQXV-FREE-TEXT-CODE-LONG';
+  const odd = (side) => JSON.parse(JSON.stringify(side).replaceAll('FXP01', ODD));
+  const reg = regRecord([0, 1].map((i) => [187 + i * 7, [...Buffer.from(ODD, 'latin1')]]));
+  const tests = [...testRows([1, 2]).map((row) => ({ ...row, TESTCODE: ODD })), { ...testRows([1])[0], TESTCODE: LONG }];
+  // The plugin equals the tool, so the runs rule fails in every stage.
+  const out = explained(runsFolder([{ key: 'ZZFIX00001', c: { tool: odd(TWICE.tool), plugin: odd(TWICE.tool) }, reg, tests }]));
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  assert.ok(!out.text.includes(ODD), out.text);
+  holdsNoSecret(out.text);
+  const runsLines = out.rows.filter((l) => l.rule === 'runs-per-order');
+  assert.deepEqual(runsLines.map((l) => l.stage), RUNS_STAGES);
+  const first = 'unusual_code#1:mixed:1-8';
+  const second = 'unusual_code#2:mixed:9+';
+  for (const l of runsLines) {
+    assert.deepEqual(l.runs.orders, [first, first], l.stage);
+    assert.deepEqual(Object.keys(l.runs.codes), [first, second], l.stage);
+    assert.deepEqual(l.runs.codes[second].map((r) => r.index), [1]);
+    assert.deepEqual(l.runs.expected.kept, [{ code: first, index: 1 }, { code: first, index: 2 }]);
+    assert.deepEqual(l.runs.tool.kept, [{ code: first, index: 2 }]);
+    assert.deepEqual(l.runs.tool.dropped, [{ code: first, index: 1, superseded_by: 2, count: 1 }]);
+  }
+});
+
+test('explain: a number that is not finite is written as its kind, and the file is strict JSON', () => {
+  // Python reads NaN in a JSON line. A type code of NaN must not reach the file as NaN.
+  const d = runWithDict([{ key: 'ZZFIX00001', ts: { all: [] }, rs: { all: [] } }], { stage: 'observations' });
+  const item = (value) => `{"panelCode": "FXP01", "panelIndex": 1, "paramCode": "FXN01", "type": NaN, "value": "${value}", "valueStr": "x"}`;
+  const line = (value) => `{"key": "ZZFIX00001", "stages": {"request": {"a": 1}, "observations": {"all": [${item(value)}], "kept": []}, "audit": {"anomalies": []}, "payload": {"p": "x"}, "fhir": {"resources": []}}}\n`;
+  writeFileSync(join(d, 'ts.ndjson'), line('ABC'));
+  writeFileSync(join(d, 'rs.ndjson'), line('DEF'));
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.doesNotMatch(out.text, /NaN|Infinity/);
+  assert.equal(out.rows[0].paths.find((p) => p.path === '.all[].value').type_code, 'number');
 });

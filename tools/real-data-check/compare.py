@@ -3301,6 +3301,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         rest = [p for p in differing if p not in fault_of]
         if explain is not None and (failed_rules or refused):
             explain.add(key, stage, [x for x in faults if x in failed_rules | refused], a, b, differing, fault_of, runs_probe)
+        elif explain is not None and rest:
+            # It fails at a difference no rule lists, and no rule failed: a line with no rule.
+            explain.add(key, stage, [None], a, b, differing, fault_of, runs_probe)
         if differing and not rest and not missing:
             allowed_requests += 1
             allowed_fields += len(fault_of)
@@ -3450,25 +3453,39 @@ def js_index(n):
     return int(n) if float(n).is_integer() else n
 
 
-def code_text(v):
-    """A panel code as it is; anything that is not text, as its kind."""
-    return v if isinstance(v, str) else kind(v)
+# A test code the file may hold as it is: 1 to 8 ASCII letters, digits or `-`.
+CODE_SHAPE = re.compile(r'[A-Za-z0-9-]{1,8}', re.ASCII)
 
 
-def run_list(items):
-    """The distinct runs of a kept list, in order, as { code, index }."""
+def code_namer(seen):
+    """A function that writes a test code for the file. A code of `CODE_SHAPE` is written as it is.
+    Any other text is `unusual_code#<n>:<class>:<length>`: `n` numbers the distinct unusual codes
+    of one request in the order first written (`seen` keeps them, per request), the class is
+    `text_class`, and the length is `0`, `1-8` or `9+`. Anything that is not text is its kind."""
+    def name(v):
+        if not isinstance(v, str):
+            return kind(v)
+        if CODE_SHAPE.fullmatch(v):
+            return v
+        n = seen.setdefault(v, len(seen) + 1)
+        return f'unusual_code#{n}:{text_class(v)}:{"0" if not v else "1-8" if len(v) <= 8 else "9+"}'
+    return name
+
+
+def run_list(items, code):
+    """The distinct runs of a kept list, in order, as { code, index }. `code` is a `code_namer`."""
     out = []
     for o in items:
         if isinstance(o, dict):
-            run = {'code': code_text(o.get('panelCode')), 'index': js_index(o.get('panelIndex'))}
+            run = {'code': code(o.get('panelCode')), 'index': js_index(o.get('panelIndex'))}
             if run not in out:
                 out.append(run)
     return out
 
 
-def dropped_list(items):
-    """A dropped list as { code, index, superseded_by, count }."""
-    return [{'code': code_text(s.get('panelCode')), 'index': js_index(s.get('panelIndex')),
+def dropped_list(items, code):
+    """A dropped list as { code, index, superseded_by, count }. `code` is a `code_namer`."""
+    return [{'code': code(s.get('panelCode')), 'index': js_index(s.get('panelIndex')),
              'superseded_by': js_index(s.get('supersededBy')), 'count': s.get('observationCount') if kind(s.get('observationCount')) == 'number' else None}
             for s in items if isinstance(s, dict)]
 
@@ -3509,15 +3526,17 @@ def kept_item_match(want, got):
     return sorted(keys), unmatched, len(left)
 
 
-def runs_shape(f):
+def runs_shape(f, code):
     """The shape of the runs rule on one request's stage: the registration's orders, each test
     code's runs, the kept and dropped runs of the recompute, of the plugin and of the tool, and the
-    rule's checks as booleans or codes."""
+    rule's checks as booleans or codes. Every test code is written by `code`, a `code_namer`."""
     facts = f.facts
     t_all, t_kept, t_dropped = obs_lists(f.tool_stages)
     p_all, p_kept, p_dropped = obs_lists(f.own_stages)
     new, old = OrderLinks(facts.orders, facts.runs, True), OrderLinks(facts.orders, facts.runs, False)
     slots = HEADER_SLOTS.get(f.run.get('site'))
+    name_of_code = code
+    orders = [name_of_code(c) for c in facts.orders]
     codes = {}
     for code, index in dict.fromkeys(facts.runs):
         mine = [o for o in t_all if is_run(o, code, index)]
@@ -3531,7 +3550,7 @@ def runs_shape(f):
             resulted = any(flatten_keeps(o) for o in mine)
         except (TypeError, KeyError, AttributeError):
             resulted = None
-        codes.setdefault(code, []).append({
+        codes.setdefault(name_of_code(code), []).append({
             'index': js_index(index), 'rows': len(rows), 'has_result': resulted,
             'tool_all': len(mine), 'plugin_all': sum(1 for o in p_all if is_run(o, code, index)),
             'rejected': any(o.get('paramCode') == 'RJREA' for o in mine),
@@ -3543,11 +3562,11 @@ def runs_shape(f):
     r, why = recompute_runs_why(f)
     checks = {'gate': facts.runs_gate, 'site_known': slots is not None, 'dictionary_read': f.run.get('dictionary') is not None,
               'tool_lists': why, 'stage_holds': runs_stage_holds(f) if f.stage in RUNS_PARTS else None}
-    shape = {'orders': list(facts.orders), 'codes': codes, 'expected': None,
-             'plugin': {'kept': run_list(p_kept), 'dropped': dropped_list(p_dropped)},
-             'tool': {'kept': run_list(t_kept), 'dropped': dropped_list(t_dropped)}, 'checks': checks}
+    shape = {'orders': orders, 'codes': codes, 'expected': None,
+             'plugin': {'kept': run_list(p_kept, name_of_code), 'dropped': dropped_list(p_dropped, name_of_code)},
+             'tool': {'kept': run_list(t_kept, name_of_code), 'dropped': dropped_list(t_dropped, name_of_code)}, 'checks': checks}
     if r is not None:
-        shape['expected'] = {'kept': run_list(r.kept), 'dropped': dropped_list(r.dropped)}
+        shape['expected'] = {'kept': run_list(r.kept, name_of_code), 'dropped': dropped_list(r.dropped, name_of_code)}
         checks['kept_runs_match'] = shape['expected']['kept'] == shape['plugin']['kept']
         checks['dropped_match'] = same_json(r.dropped, p_dropped)
         differs, unmatched, extra = kept_item_match(r.kept, p_kept)
@@ -3575,26 +3594,46 @@ class Explainer:
         self.numbers = {}
         self.lines = []
         self.counts = {}
+        # Per stage, the requests that fail at a difference no rule lists, with no rule that failed.
+        self.unlisted = {}
+        # Per request, its unusual test codes, so each keeps one number on all its lines.
+        self.unusual = {}
 
     def add(self, key, stage, rules, a, b, differing, fault_of, runs_probe):
+        """One line per rule in `rules`. A rule of None is a request that fails at a difference no
+        rule lists: its line has its paths only, and it is counted under `unlisted`."""
         n = self.numbers.setdefault(key, len(self.numbers) + 1)
         paths = path_shapes(stage, a, b, differing, fault_of)
         for rule in rules:
             line = {'n': n, 'stage': stage, 'rule': rule, 'paths': paths}
             if rule == RUNS_FAULT and runs_probe is not None:
                 try:
-                    line['runs'] = runs_shape(runs_probe)
+                    line['runs'] = runs_shape(runs_probe, code_namer(self.unusual.setdefault(key, {})))
                 except (TypeError, KeyError, AttributeError, ValueError, IndexError):
                     line['runs'] = {'error': 'shape_unreadable'}
             self.lines.append(line)
-            per = self.counts.setdefault(stage, {})
-            per[rule] = per.get(rule, 0) + 1
+            per = self.unlisted if rule is None else self.counts.setdefault(stage, {})
+            name = stage if rule is None else rule
+            per[name] = per.get(name, 0) + 1
 
     def write(self):
+        """Every line, then the summary line last. A number that is not finite is written as its
+        kind, and the JSON is strict."""
+        summary = {'summary': {'requests': len(self.numbers), 'lines': self.counts, 'unlisted': self.unlisted}}
         with open(self.path, 'w', encoding='utf-8') as f:
-            for line in self.lines:
-                f.write(json.dumps(line) + '\n')
-            f.write(json.dumps({'summary': {'requests': len(self.numbers), 'lines': self.counts}}) + '\n')
+            for line in self.lines + [summary]:
+                f.write(json.dumps(finite(line), allow_nan=False) + '\n')
+
+
+def finite(v):
+    """`v` with every number that is not finite written as its kind, `number`."""
+    if isinstance(v, float) and (v != v or v in (float('inf'), float('-inf'))):
+        return 'number'
+    if isinstance(v, dict):
+        return {k: finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [finite(x) for x in v]
+    return v
 
 
 def options_of(args):

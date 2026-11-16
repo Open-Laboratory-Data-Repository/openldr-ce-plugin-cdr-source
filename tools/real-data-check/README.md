@@ -573,13 +573,21 @@ the run with exit code 2.
 What the file never holds: a value of a request, a key, a lab number, a name or a date. It holds
 panel codes, run indexes, field paths, counts, positions, ranks, yes or no answers and short reason
 codes. That is all. It is the same promise as the printed output, and the file may go where the
-printed output may.
+printed output may. A test code is written only when it is 1 to 8 ASCII letters, digits or `-`.
+Any other code, from the registration, a `tests` row or a stage, is written as
+`unusual_code#<n>:<class>:<length>`. `n` numbers the request's distinct unusual codes, so two stay
+two. The class is one of the text classes below, and the length is `0`, `1-8` or `9+`. A number
+that is not finite is written as `number`, and every line is strict JSON.
 
 The file holds one JSON line per request, stage and rule where the rule did not hold: its own check
 failed (a `not held` count above), or the allowed file listed it for a differing path and it
-refused that path. A difference that no rule lists gives no line of its own; it shows in the paths
-of the request's other lines. A request where every rule holds writes no line. The last line is
-`{"summary": ...}`: how many requests the file names, and the count of lines per stage and rule.
+refused that path. A request that fails only at differences no rule lists, with no rule failing,
+gets one line with `rule` null and its paths. A request where every rule holds writes no line. The
+last line is `{"summary": ...}`: how many requests the file names, the count of lines per stage and
+rule (`lines`), and per stage the count of the requests with a line of no rule (`unlisted`).
+
+The file is written when the run ends, with the summary line last. A file without a summary line is
+incomplete: the run stopped before the end. Do not read it as a count.
 
 Each line holds:
 
