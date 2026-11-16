@@ -40,8 +40,8 @@ describe('GuidePanel', () => {
     render(<GuidePanel />);
     const copy = screen.getByTestId('guide-copy-source');
     const bold = [...copy.querySelectorAll('strong')].map((b) => b.textContent);
-    expect(bold).toContain('New copy');
-    expect(bold).toContain('Start copy');
+    expect(bold).toContain('Add source or reference');
+    expect(bold).toContain('Start reading');
   });
 
   it('jumps to a task from the task list and gives its heading focus', () => {
@@ -73,7 +73,7 @@ describe('GuidePanel', () => {
       setupFake({ locale });
       const view = render(<GuidePanel />);
       expect(screen.getByTestId('guide-summary').textContent).toBe(guides[locale].summary);
-      expect(screen.getByTestId('guide-copy-source').querySelectorAll('strong')[1]?.textContent).toBe(locale === 'fr' ? 'Nouvelle copie' : 'Nova cópia');
+      expect(screen.getByTestId('guide-copy-source').querySelectorAll('strong')[1]?.textContent).toBe(locale === 'fr' ? 'Ajouter une source ou une référence' : 'Adicionar origem ou referência');
       view.unmount();
     }
   });

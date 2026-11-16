@@ -62,6 +62,15 @@ describe('the marketplace readme', () => {
   });
 });
 
+describe('the marketplace readme, sources and one reference (P6)', () => {
+  it('never says copy, and names the new controls as the page does', () => {
+    expect(guide).not.toMatch(/\bcop(y|ies|ied|ying)\b/i);
+    for (const k of ['copy.new', 'options.role', 'options.kind', 'options.kind.labSystem', 'options.kind.openldrV1', 'check.source', 'check.reference']) {
+      expect(guide, k).toContain(`**${bundles.en[k]}**`);
+    }
+  });
+});
+
 describe('the marketplace readme, fix round 1', () => {
   // The built manifest, when a build has run here. dist/ is not in git, so a fresh clone skips it.
   const built = (import.meta as unknown as {

@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { cn } from '@/lib/cn';
 import { api, type AllowedConnector, type DiagnoseResult } from './api';
-import { problems, ROLE_FIELDS, type CopyRole, type OptionsField, type OptionsForm } from './options';
+import { KIND_NAMES, KINDS, problems, ROLE_FIELDS, withRole, type AddRules, type CopyRole, type OptionsField, type OptionsForm } from './options';
 import { has, t } from './i18n';
 import { Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
 
@@ -112,10 +112,12 @@ const HELP: Record<OptionsField, string> = {
 };
 const ROLE_NAMES: Record<CopyRole, string> = { source: 'options.role.source', reference: 'options.role.reference' };
 
-/** What this copy is, then its fields: three database names for a source copy, the reference
- *  database and the request id prefix for a reference copy. Each is plain text. There is no free
- *  SQL. It is read-only while a copy is under way. `lead` is drawn as the first rows of the grid. */
-export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt', lead, fields = true, className }: {
+/** The role, then the kind, then that role's fields: three database names for a source, the
+ *  reference database and the request id prefix for the reference. Each is plain text. There is
+ *  no free SQL. It is read-only while a reading is under way. `lead` is drawn as the first rows
+ *  of the grid. `rules`, given for a new one, turn off the choices this site forbids, and a line
+ *  under each says why. */
+export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt', lead, fields = true, className, rules }: {
   className?: string;
   form: OptionsForm;
   /** False until a connector is picked: only `lead` is drawn. */
@@ -124,8 +126,12 @@ export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt'
   readOnly?: boolean;
   idPrefix?: string;
   lead?: ReactNode;
+  rules?: AddRules;
 }) {
   const wrong = readOnly ? {} : problems(form);
+  const roleOff = (r: CopyRole) => r === 'reference' && rules?.reference != null;
+  const kindOff = (k: string) => form.role === 'source' && k === 'openldr-v1' && rules?.v1Source != null;
+  const kindWhy = form.role === 'source' && rules ? rules.v1Source : null;
   return (
     <FormGrid testId="copy-form" className={className}>
       {lead}
@@ -136,15 +142,32 @@ export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt'
         <Select
           value={form.role}
           disabled={readOnly}
-          onValueChange={(v) => { if (!readOnly) onChange({ ...form, role: v === 'reference' ? 'reference' : 'source' }); }}
+          onValueChange={(v) => { if (!readOnly && (v === 'source' || v === 'reference') && !roleOff(v)) onChange(withRole(form, v)); }}
         >
           <SelectTrigger id={`${idPrefix}-role`} data-testid="opt-role" data-value={form.role} className="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {(['source', 'reference'] as const).map((r) => <SelectItem key={r} value={r} data-value={r}>{t(ROLE_NAMES[r])}</SelectItem>)}
+            {(['source', 'reference'] as const).map((r) => <SelectItem key={r} value={r} data-value={r} disabled={roleOff(r)}>{t(ROLE_NAMES[r])}</SelectItem>)}
           </SelectContent>
         </Select>
+        {rules?.reference ? <Help><span data-testid="opt-role-why">{t(rules.reference)}</span></Help> : null}
+      </FieldCell>
+      <FieldLabel htmlFor={`${idPrefix}-kind`}>{t('options.kind')}</FieldLabel>
+      <FieldCell>
+        <Select
+          value={form.kind}
+          disabled={readOnly}
+          onValueChange={(v) => { if (!readOnly && KINDS[form.role].includes(v as never) && !kindOff(v)) onChange({ ...form, kind: v as OptionsForm['kind'] }); }}
+        >
+          <SelectTrigger id={`${idPrefix}-kind`} data-testid="opt-kind" data-value={form.kind} className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {KINDS[form.role].map((k) => <SelectItem key={k} value={k} data-value={k} disabled={kindOff(k)}>{t(KIND_NAMES[k])}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {kindWhy ? <Help><span data-testid="opt-kind-why">{t(kindWhy)}</span></Help> : null}
       </FieldCell>
       {ROLE_FIELDS[form.role].map((key) => {
         const problem = wrong[key];

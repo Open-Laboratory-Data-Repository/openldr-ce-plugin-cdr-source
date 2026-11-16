@@ -13,10 +13,10 @@ import { LoadingState } from '@/components/ui/spinner';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, canStopCopy, copyApi, isCopyLive, isReferenceCopy, type AllowedConnector, type CopyRun, type CopyStatus } from './api';
-import { fromOptions, problems, toOptions, type OptionsForm } from './options';
+import { addRules, fromOptions, KIND_NAMES, kindOf, problems, toOptions, type OptionsForm } from './options';
 import { formatBytes, formatNumber, formatTime, t } from './i18n';
 import { ConnectorRow, DiagnoseView, NoConnector, OptionsStep, useDiagnose } from './steps';
-import { DotsMenu, FormGrid, FieldCell, FieldLabel, MenuItem, Note, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
+import { DotsMenu, FieldCell, FieldLabel, MenuItem, Note, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -83,12 +83,13 @@ export function focusBack(opener: HTMLElement | null, fallback: HTMLElement | nu
 /** The `inert` attribute: React 18 knows no such prop, so it goes on as a plain attribute. */
 export const inert = (on: boolean) => (on ? ({ inert: '' } as Record<string, string>) : {});
 
-/** The sheet: a new copy's form, or one copy read-only. */
-type SheetState = { mode: 'new' } | { mode: 'choose' } | { mode: 'open'; copyId: string } | null;
+/** The sheet: the form for a new source or reference, or one of them read-only. */
+type SheetState = { mode: 'new' } | { mode: 'open'; copyId: string } | null;
 
 /**
- * The copies, one row per connector's copy, as a studio table. New copy (the page menu) opens a
- * sheet with the form. Each row's own menu opens it read-only, reads it again, stops or deletes it.
+ * The sources and the reference, one row per connector, as a studio table. Add source or
+ * reference (the page menu) opens a sheet with the form. Each row's own menu opens it read-only,
+ * reads it again, stops or removes it. Internal names still say copy: CE's operation is a copy.
  */
 export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: boolean }) {
   const [loaded, setLoaded] = useState(false);
@@ -253,10 +254,10 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   const pagedSets = usePaged(openSets);
   const pagedCopies = usePaged(copies);
 
-  // Connector selection stays available after every connector has a copy.
+  // The tab's one item. With every connector taken, there is nothing to add.
   const items: PageAction[] = [];
   if (loaded && free.length > 0 && !starting && !stepOpen) items.push({ id: 'copy-new', label: t('copy.new'), onSelect: openNew });
-  if (loaded && !starting && !stepOpen) items.push({ id: 'copy-connectors', label: t('copy.connectors'), onSelect: () => { returnRow.current = null; setSheet({ mode: 'choose' }); } });
+  const rules = addRules(copies);
   const menuButton = usePageActions('copy', items, () => intro.current);
 
   const rowButton = (id: string) => document.querySelector<HTMLElement>(`[data-testid="copy-menu-${id}"]`);
@@ -290,6 +291,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
               <TableHeader className={TABLE_HEAD}>
                 <TableRow>
                   <TableHead scope="col">{t('copy.col.connector')}</TableHead>
+                  <TableHead scope="col">{t('copy.col.role')}</TableHead>
                   <TableHead scope="col">{t('copy.col.kind')}</TableHead>
                   <TableHead scope="col">{t('copy.col.status')}</TableHead>
                   <TableHead scope="col" className="text-right">{t('copy.col.requests')}</TableHead>
@@ -314,10 +316,11 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                         {typeOf(run.connectorId) ? <span className="block text-xs text-muted-foreground">{typeOf(run.connectorId)}</span> : null}
                       </TableCell>
                       <TableCell>
-                        <Badge variant={isReferenceCopy(run) ? 'outline' : 'secondary'} data-testid={`copy-kind-${run.id}`}>
+                        <Badge variant={isReferenceCopy(run) ? 'outline' : 'secondary'} data-testid={`copy-role-${run.id}`}>
                           {t(isReferenceCopy(run) ? 'check.reference' : 'check.source')}
                         </Badge>
                       </TableCell>
+                      <TableCell className="whitespace-nowrap" data-testid={`copy-kind-${run.id}`}>{t(KIND_NAMES[kindOf(run.options)])}</TableCell>
                       <TableCell className="min-w-[12rem]">
                         <span className="block" data-testid={`copy-status-${run.id}`}>{statusText(run)}</span>
                         {run.status === 'waiting' && run.waiting ? (
@@ -378,7 +381,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
           <SheetHeader className="border-b border-border px-6 py-4">
             <div className="flex items-center justify-between gap-2 pr-6">
               <SheetTitle className="min-w-0 [overflow-wrap:anywhere]">
-                {openRun ? t('copy.openTitle', { connector: nameOf(openRun.connectorId) }) : t(sheet?.mode === 'choose' ? 'copy.connectors' : 'copy.new')}
+                {openRun ? t('copy.openTitle', { role: t(isReferenceCopy(openRun) ? 'check.reference' : 'check.source'), connector: nameOf(openRun.connectorId) }) : t('copy.new')}
               </SheetTitle>
               {sheet?.mode === 'new' ? (
                 <DotsMenu
@@ -404,23 +407,9 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                 </DotsMenu>
               ) : null}
             </div>
-            <SheetDescription>{t(sheet?.mode === 'choose' ? 'copy.chooseHelp' : 'copy.help')}</SheetDescription>
+            <SheetDescription>{t('copy.help')}</SheetDescription>
           </SheetHeader>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm">
-            {sheet?.mode === 'choose' ? (
-              <>
-                {connectors.length > 0 ? (
-                  <FormGrid className="lg:grid-cols-[auto_1fr]">
-                    <ConnectorRow connectors={connectors} connectorId={null} onPick={(id) => {
-                      const existing = copies.find((copy) => copy.connectorId === id);
-                      if (existing) { returnRow.current = existing.id; setSheet({ mode: 'open', copyId: existing.id }); }
-                      else { setConnectorId(id); setForm(fromOptions({})); setStartError(null); setSheet({ mode: 'new' }); }
-                    }} />
-                  </FormGrid>
-                ) : null}
-                <Note tone="muted">{t('copy.connectorAccess')}</Note>
-              </>
-            ) : null}
             {sheet?.mode === 'new' ? (
               <>
                 <OptionsStep
@@ -430,12 +419,14 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                   onChange={setForm}
                   fields={connectorId !== null}
                   className="lg:grid-cols-[auto_1fr]"
+                  rules={rules}
                   lead={<ConnectorRow connectors={free} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); setStartError(null); } }} disabled={formLocked} />}
                 />
                 {/* The menu offers no Start while a start call is out, so this line says it is under way. */}
                 <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="copy-starting">{starting ? t('copy.starting') : null}</div>
                 {startError ? <Note tone="error" testId="copy-start-error">{t('copy.startError', { error: startError })}</Note> : null}
                 <DiagnoseView diag={diagnose.diag} running={diagnose.running} error={diagnose.error} />
+                <Note tone="muted">{t('copy.connectorAccess')}</Note>
               </>
             ) : null}
             {openRun ? (

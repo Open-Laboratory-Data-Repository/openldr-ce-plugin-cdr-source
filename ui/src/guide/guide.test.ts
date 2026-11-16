@@ -104,25 +104,20 @@ describe('the guide', () => {
 
 describe('quote', () => {
   it('is the page string, cut before a value the page fills in', () => {
-    expect(quote('en', 'copy.new')).toBe('New copy');
+    expect(quote('en', 'copy.new')).toBe('Add source or reference');
     expect(quote('en', 'check.startError')).toBe('The check could not start');
     expect(quote('fr', 'check.startError')).toBe('La vérification n’a pas pu démarrer');
   });
 
-  // P5: the operator asked for Source and Reference on the whole page. The guide says the same.
-  it('names the two kinds of copy as the page does, in every language', () => {
-    const old = {
-      en: /lab system copy|OpenLDR v1 copy|Source rows|Reference rows/i,
-      fr: /copie du système du laboratoire|copie OpenLDR v1/i,
-      pt: /cópia do sistema do laboratório|cópia OpenLDR v1/i,
-    };
-    const named = { en: [/source copy/, /reference copy/], fr: [/copie source/, /copie de référence/], pt: [/cópia de origem/, /cópia de referência/] };
+  // P5: the operator asked for Source and Reference on the whole page. P6 dropped "copy": the
+  // guide names a source and the reference, as the page does.
+  it('names a source and the reference as the page does, in every language', () => {
+    const named = { en: [/\bsource\b/, /\bthe reference\b/], fr: [/\bsource\b/, /\bla référence\b/], pt: [/\borigem\b/, /\ba referência\b/] };
     for (const l of LOCALES) {
       const text = plain(guides[l]).join('\n');
-      expect(text).not.toMatch(old[l]);
       for (const re of named[l]) expect(text).toMatch(re);
       expect(text).toMatch(/OpenLDR v1/);
-      // The Copy tab's badge is quoted as the page draws it.
+      // The Sources tab's badge is quoted as the page draws it.
       const ref = guides[l].sections.find((s) => s.id === 'copy-reference')!;
       const result = ref.blocks.flatMap((b) => ('result' in b ? [b.result] : [])).flat();
       expect(result.some((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'check.reference')).toBe(true);
@@ -144,6 +139,35 @@ describe('quote', () => {
       expect(text, l).toMatch(ONLY[l]);
       expect(text, l).not.toMatch(CLAIM[l]);
     }
+  });
+});
+
+// P6: the guide speaks of sources and the reference only, and walks the new sheet.
+describe('sources and one reference (P6)', () => {
+  const COPY: Record<Locale, RegExp> = { en: /\bcop(y|ies|ied|ying)\b/i, fr: /\bcopi/i, pt: /\bc[oó]pi/i };
+  const quoted = (g: Guide, id: string) => g.sections.find((s) => s.id === id)!.blocks.flatMap(lines).flat().flatMap((p) => (typeof p !== 'string' && 'ui' in p ? [p.ui] : []));
+
+  it('never says copy, in any language', () => {
+    for (const l of LOCALES) expect(plain(guides[l]).filter((x) => COPY[l].test(x)), l).toEqual([]);
+  });
+
+  it('adds a source and the reference through Add source or reference, naming Role and Kind', () => {
+    for (const id of ['copy-source', 'copy-reference']) {
+      const keys = quoted(guides.en, id);
+      for (const k of ['copy.new', 'source.label', 'options.role', 'options.kind', 'copy.start']) expect(keys, `${id} ${k}`).toContain(k);
+    }
+    expect(quoted(guides.en, 'copy-source')).toContain('options.kind.labSystem');
+    expect(quoted(guides.en, 'copy-reference')).toContain('options.kind.openldrV1');
+    // The reference task's result quotes the Role column and its value as the page draws them.
+    const ref = guides.en.sections.find((s) => s.id === 'copy-reference')!;
+    const result = ref.blocks.flatMap((b) => ('result' in b ? [b.result] : [])).flat().flatMap((p) => (typeof p !== 'string' && 'ui' in p ? [p.ui] : []));
+    expect(result).toEqual(['check.reference', 'copy.col.role']);
+  });
+
+  it('runs a check with the site’s reference, chosen by nobody', () => {
+    const keys = quoted(guides.en, 'run-check');
+    expect(keys).toContain('check.referenceNone');
+    expect(keys).not.toContain('check.noReference');
   });
 });
 

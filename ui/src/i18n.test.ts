@@ -72,11 +72,11 @@ describe('page strings', () => {
 
   it('follows the host language, with a region tag, and falls back to English', () => {
     setLocale('fr-FR');
-    expect(t('copy.start')).toBe('Lancer la copie');
+    expect(t('copy.start')).toBe('Lancer la lecture');
     setLocale('pt');
-    expect(t('copy.start')).toBe('Iniciar cópia');
+    expect(t('copy.start')).toBe('Iniciar a leitura');
     setLocale('zz');
-    expect(t('copy.start')).toBe('Start copy');
+    expect(t('copy.start')).toBe('Start reading');
     expect(t('no.such.key')).toBe('no.such.key');
   });
 
@@ -107,13 +107,14 @@ describe('page strings', () => {
     }
   });
 
-  it('says a copy is being deleted while it is, and names what the delete step removes', () => {
+  it('says a source or reference is being removed while it is, and names what the remove step removes', () => {
     for (const locale of ['en', 'fr', 'pt'] as const) {
       expect(bundles[locale]['copy.deleteBody']).toContain('{rows}');
     }
-    expect(bundles.en['copy.lockedDeleting']).toMatch(/is being deleted/);
+    // P6: the row action is Remove, so the line says removed.
+    expect(bundles.en['copy.lockedDeleting']).toMatch(/is being removed/);
     expect(bundles.fr['copy.lockedDeleting']).toMatch(/en cours de suppression/);
-    expect(bundles.pt['copy.lockedDeleting']).toMatch(/está a ser eliminada/);
+    expect(bundles.pt['copy.lockedDeleting']).toMatch(/[Ee]stá a ser removida/);
     expect(bundles.en['copy.deleteBody']).toMatch(/Reading these rows again/);
     // It is OpenLDR that tries again, not the source.
     expect(bundles.fr['copy.status.waiting']).toMatch(/OpenLDR réessaiera/);
@@ -156,7 +157,8 @@ describe('page strings', () => {
     }
     // A few are the same word in two languages, or a code. Each such key is named here.
     // check.source and held.copy are "Source" in French as in English (P5).
-    const same = new Set(['check.labelCount', 'held.col.message', 'held.col.source', 'tab.copy', 'tab.held', 'check.source', 'held.copy']);
+    // P6: options.role.source is now the word Source too.
+    const same = new Set(['check.labelCount', 'held.col.message', 'held.col.source', 'tab.copy', 'tab.held', 'check.source', 'held.copy', 'options.role.source']);
     for (const locale of ['fr', 'pt'] as const) {
       expect(NEW_KEYS.filter((k) => !same.has(k) && bundles[locale][k] === bundles.en[k])).toEqual([]);
     }
@@ -171,10 +173,10 @@ describe('page strings', () => {
     }
   });
 
-  it('says a reference copy needs its own connector, in every language', () => {
-    expect(bundles.en['copy.intro']).toMatch(/Each connector holds one copy/);
-    expect(bundles.fr['copy.intro']).toMatch(/Chaque connecteur contient une copie/);
-    expect(bundles.pt['copy.intro']).toMatch(/Cada conector contém uma cópia/);
+  it('says a reference needs its own connector, in every language', () => {
+    expect(bundles.en['copy.intro']).toMatch(/Each connector holds one\.$/);
+    expect(bundles.fr['copy.intro']).toMatch(/Chaque connecteur en contient une\.$/);
+    expect(bundles.pt['copy.intro']).toMatch(/Cada conector contém uma\.$/);
   });
 
   it('calls the label counts a breakdown', () => {
@@ -183,14 +185,16 @@ describe('page strings', () => {
 
   // P5: the operator asked for one pair of names, Source and Reference, on the whole page. Which
   // is which is said once: in the line above the table of copies and in the two choices.
-  it('names the two kinds of copy Source and Reference, in every language', () => {
+  // P6: the role's two choices are the plain words, and the line above the table says the
+  // operator's model once.
+  it('names the two roles Source and Reference, in every language', () => {
     const want = {
-      en: ['Source', 'Reference', 'Source: the lab system’s database, to import', 'Reference: OpenLDR v1, to compare',
-        'A source copy holds the lab system’s records, which are imported. A reference copy holds OpenLDR v1’s records, which the check compares them with. Each connector holds one copy.'],
-      fr: ['Source', 'Référence', 'Source : la base de données du système du laboratoire, à importer', 'Référence : OpenLDR v1, à comparer',
-        'Une copie source contient les enregistrements du système du laboratoire, qui sont importés. Une copie de référence contient les enregistrements d’OpenLDR v1, auxquels la vérification les compare. Chaque connecteur contient une copie.'],
-      pt: ['Origem', 'Referência', 'Origem: a base de dados do sistema do laboratório, a importar', 'Referência: OpenLDR v1, a comparar',
-        'Uma cópia de origem contém os registos do sistema do laboratório, que são importados. Uma cópia de referência contém os registos do OpenLDR v1, com os quais a verificação os compara. Cada conector contém uma cópia.'],
+      en: ['Source', 'Reference', 'Source', 'Reference',
+        'A source holds a lab system’s records, which are imported. The reference holds OpenLDR v1’s records, which each source is compared with. A site has any number of sources and at most one reference. Each connector holds one.'],
+      fr: ['Source', 'Référence', 'Source', 'Référence',
+        'Une source contient les enregistrements d’un système de laboratoire, qui sont importés. La référence contient les enregistrements d’OpenLDR v1, auxquels chaque source est comparée. Un site a autant de sources qu’il faut et une référence au plus. Chaque connecteur en contient une.'],
+      pt: ['Origem', 'Referência', 'Origem', 'Referência',
+        'Uma origem contém os registos de um sistema de laboratório, que são importados. A referência contém os registos do OpenLDR v1, com os quais cada origem é comparada. Um local tem as origens que precisar e no máximo uma referência. Cada conector contém uma.'],
     } as const;
     for (const locale of ['en', 'fr', 'pt'] as const) {
       const b = bundles[locale];
@@ -217,5 +221,37 @@ describe('page strings', () => {
       expect(bundles[locale]['check.lab.unavailable']).toBeUndefined();
       expect(Object.values(bundles[locale]).join('\n')).not.toMatch(/Individual laboratory results|résultats par laboratoire ne sont pas|resultados por laboratório não estão/);
     }
+  });
+  // P6: the operator's words. A connector is a source or the reference; "copy" is gone from
+  // everything a person can read, in every language.
+  it('never says copy, in any language (P6)', () => {
+    const COPY: Record<'en' | 'fr' | 'pt', RegExp> = { en: /\bcop(y|ies|ied|ying)\b/i, fr: /\bcopi/i, pt: /\bc[oó]pi/i };
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(Object.entries(bundles[locale]).filter(([, v]) => COPY[locale].test(v)).map(([k]) => k), locale).toEqual([]);
+    }
+  });
+
+  it('names a row’s actions and its states as those of a source or reference (P6)', () => {
+    const want = {
+      en: ['Open', 'Read again', 'Stop', 'Remove', 'Reading', 'Finished', 'Failed', 'Stopped', 'Add source or reference'],
+      fr: ['Ouvrir', 'Relire', 'Arrêter', 'Supprimer', 'Lecture en cours', 'Terminée', 'Échec', 'Arrêtée', 'Ajouter une source ou une référence'],
+      pt: ['Abrir', 'Ler de novo', 'Parar', 'Remover', 'A ler', 'Concluída', 'Falhou', 'Parada', 'Adicionar origem ou referência'],
+    } as const;
+    const waiting = { en: /^Waiting/, fr: /^En attente/, pt: /^À espera/ } as const;
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      const b = bundles[locale];
+      expect(['copy.open', 'copy.readAgain', 'copy.stop', 'copy.delete', 'copy.status.running', 'copy.status.completed', 'copy.status.failed', 'copy.status.stopped', 'copy.new'].map((k) => b[k])).toEqual(want[locale]);
+      expect(b['copy.status.waiting']).toMatch(waiting[locale]);
+    }
+  });
+
+  it('has every string of the role, the kind and the one reference in its own words (P6)', () => {
+    const keys = ['options.role', 'options.kind', 'options.kind.labSystem', 'options.kind.comingNext', 'options.why.hasReference', 'options.why.v1Source',
+      'options.why.referenceExists', 'check.referenceNone', 'check.referencesMany', 'check.referenceWaiting', 'copy.col.role', 'copy.col.kind', 'copy.new', 'copy.menu'];
+    for (const locale of ['fr', 'pt'] as const) {
+      expect(keys.filter((k) => !bundles[locale][k] || bundles[locale][k] === bundles.en[k]), locale).toEqual([]);
+    }
+    // OpenLDR v1 is a name, the same in every language.
+    expect(new Set(['en', 'fr', 'pt'].map((l) => bundles[l as 'en']['options.kind.openldrV1']))).toEqual(new Set(['OpenLDR v1']));
   });
 });

@@ -1,8 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun } from './api';
-import { NO_REFERENCE } from './CheckPanel';
 import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions, valueOf } from './testing/ui';
 import { checkRun, copyRun, setupFake, type FakeCheck } from './testing/fake';
 
@@ -14,8 +13,8 @@ import { checkRun, copyRun, setupFake, type FakeCheck } from './testing/fake';
 const source = copyRun({ id: 'cp1', connectorId: 'ms' });
 const reference = copyRun({ id: 'cp2', connectorId: 'ref', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
 const unfinished = copyRun({ id: 'cp3', connectorId: 'ms2', status: 'running' });
-const unfinishedRef = copyRun({ id: 'cp4', connectorId: 'ms2', status: 'stopped', options: { role: 'reference', requestIdPrefix: 'X' } });
-const allCopies = [source, reference, unfinished, unfinishedRef];
+// P6: a site has one reference, so the shared list holds one.
+const allCopies = [source, reference, unfinished];
 
 const pane = () => screen;
 // Form tests reach the fields through the settings sheet, as an operator does.
@@ -53,12 +52,11 @@ function fillGood() {
 beforeEach(() => resetLocale());
 
 describe('the Check tab', () => {
-  it('offers only finished source copies as the source and only finished reference copies as the reference', async () => {
+  it('offers only finished sources as the source, and names the site’s reference', async () => {
     await openCheck();
     expect(optionValues('check-source')).toEqual(['cp1']);
     expect(optionTexts('check-source')).toEqual(['Main source']);
-    expect(optionValues('check-reference')).toEqual([NO_REFERENCE, 'cp2']);
-    expect(optionTexts('check-reference')).toEqual(['This site has no reference', 'Old warehouse']);
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
   });
 
   it('says what to do when no copy has finished', async () => {
@@ -72,7 +70,6 @@ describe('the Check tab', () => {
   it('Start sends the chosen copies and the decode options', async () => {
     const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
     await openCheck({ start });
-    choose('check-reference', 'cp2');
     fillGood();
     type('check-opt-labName', ' Main lab ');
     click('page-actions');
@@ -89,9 +86,7 @@ describe('the Check tab', () => {
 
   it('sends a null reference when the site has none, and the second point of care form when chosen', async () => {
     const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
-    await openCheck({ start });
-    // The reference starts on the finished reference copy; this site says it has none.
-    choose('check-reference', NO_REFERENCE);
+    await openCheck({ start }, [source]);
     fillGood();
     choose('check-opt-pocFormat', 'district_facility_ward');
     click('page-actions');
@@ -119,8 +114,8 @@ describe('the Check tab', () => {
     await openCheck({ list: async () => [live], status: async () => current, stop });
     expect((byId('check-opt-labCode') as HTMLInputElement).value).toBe('TDS');
     expect((byId('check-opt-labCode') as HTMLInputElement).readOnly).toBe(true);
-    expect(valueOf(byId('check-reference'))).toBe('cp2');
-    expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(true);
+    // P6: Source stays choosable while the check runs.
+    expect((byId('check-source') as HTMLButtonElement).disabled).toBe(false);
     click('page-actions');
     expect(menuItems()).toEqual(['check-stop']);
     click('check-stop');
@@ -257,13 +252,13 @@ describe('the Check tab after review', () => {
     expect(pane().queryByTestId('check-labels')).toBeNull();
   });
 
-  it('fills the request id prefix from the chosen reference copy when it is empty', async () => {
-    await openCheck();
-    choose('check-reference', 'cp2');
+  it('fills the request id prefix from the site’s reference only when it is empty', async () => {
+    const second = copyRun({ id: 'cp5', connectorId: 'ms2' });
+    await openCheck({}, [source, second, reference]);
     expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
     type('check-opt-requestIdPrefix', 'MINE');
-    choose('check-reference', NO_REFERENCE);
-    choose('check-reference', 'cp2');
+    choose('check-source', 'cp5');
+    choose('check-source', 'cp1');
     expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('MINE');
   });
 
@@ -381,15 +376,17 @@ describe('the Check tab: percent read', () => {
 });
 
 describe('the Check tab: fixes of P3', () => {
-  it('starts the reference on the first finished reference copy, with its prefix', async () => {
+  it('opens on the site’s reference, with its prefix', async () => {
     await openCheck();
-    expect(valueOf(byId('check-reference'))).toBe('cp2');
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
     expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
   });
 
-  it('starts on "no reference" when no reference copy has finished', async () => {
-    await openCheck({}, [source, unfinishedRef]);
-    expect(valueOf(byId('check-reference'))).toBe(NO_REFERENCE);
+  it('names a reference that has not finished, and does not start without it (P6)', async () => {
+    const stoppedRef = copyRun({ id: 'cp4', connectorId: 'ms2', status: 'stopped', options: { role: 'reference', requestIdPrefix: 'X' } });
+    await openCheck({}, [source, stoppedRef]);
+    expect(byId('check-reference-line').textContent).toBe('Second source');
+    expect(byId('check-reference-waiting')).toBeTruthy();
   });
 
   it('keeps the lists shown when a read on return to the tab fails', async () => {
@@ -517,57 +514,51 @@ describe('Check results and settings sheet', () => {
   });
 });
 
-// P5: the operator asked for one pair of names, Source and Reference, and for the reference to
-// be a control directly under Source rather than a line of text and a field in the sheet.
-describe('the Check tab: Source and Reference (P5)', () => {
+// P5: the operator asked for one pair of names, Source and Reference. P6 replaced the reference
+// control with a line: the site has one reference, and nobody picks it per check.
+describe('the Check tab: Source and Reference (P5, P6)', () => {
   const form = () => screen.getByTestId('check-source-form');
   const labels = () => [...form().querySelectorAll('label')].map((l) => l.textContent);
 
-  it('labels the two controls Source and Reference, Reference directly under Source, outside the settings sheet', async () => {
+  it('labels Source and Reference, Reference directly under Source, outside the settings sheet', async () => {
     await openCheck();
     expect(labels()).toEqual(['Source', 'Reference']);
-    const controls = [...form().querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid'));
-    expect(controls).toEqual(['check-source', 'check-reference']);
+    const parts = [...form().querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid'));
+    expect(parts.slice(0, 2)).toEqual(['check-source', 'check-reference-line']);
     expect(screen.queryByTestId('check-settings-sheet')).toBeNull();
-    expect(optionTexts('check-reference')).toEqual(['This site has no reference', 'Old warehouse']);
-    expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(false);
     expect((byId('check-source') as HTMLButtonElement).disabled).toBe(false);
-    // The sheet no longer has a reference field of its own.
     pressMenu(byId('page-actions'));
     fireEvent.click(screen.getByTestId('check-settings'));
     const sheet = screen.getByTestId('check-settings-sheet');
-    expect(sheet.querySelector('[data-testid="check-reference"]')).toBeNull();
+    expect(sheet.querySelector('[data-testid^="check-reference"]')).toBeNull();
   });
 
-  it('shows both controls disabled with the run’s values while a check is live', async () => {
+  it('keeps Source on and the reference named while a check is live', async () => {
     const live = checkRun({ status: 'running', referenceCopyId: 'cp2' });
     await openCheck({ list: async () => [live], status: async () => live });
     expect(labels()).toEqual(['Source', 'Reference']);
     expect(valueOf(byId('check-source'))).toBe('cp1');
-    expect(valueOf(byId('check-reference'))).toBe('cp2');
-    expect((byId('check-source') as HTMLButtonElement).disabled).toBe(true);
-    expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId('check-source') as HTMLButtonElement).disabled).toBe(false);
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
     // The reference is not repeated as a line of text under the status.
     expect(byId('check-run-context').textContent).not.toMatch(/Reference|Old warehouse/);
   });
 
-  it('starts again with a reference chosen on the tab, after the settings sheet is opened and closed', async () => {
+  it('starts again with the site’s reference, after the settings sheet is opened and closed', async () => {
     const done = checkRun({ status: 'completed', referenceCopyId: 'cp2' });
     const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
     await openCheck({ list: async () => [done], status: async () => done, start });
-    choose('check-reference', NO_REFERENCE);
     pressMenu(byId('page-actions'));
     fireEvent.click(screen.getByTestId('check-settings'));
     const sheet = screen.getByTestId('check-settings-sheet');
     fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByTestId('check-settings-sheet')).toBeNull());
-    expect(valueOf(byId('check-reference'))).toBe(NO_REFERENCE);
     pressMenu(byId('page-actions'));
     fireEvent.click(screen.getByTestId('check-restart'));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: null, options: done.options }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: 'cp2', options: done.options }));
   });
 
-  it('names the two controls in French and Portuguese', async () => {
+  it('names Source and Reference in French and Portuguese', async () => {
     for (const [locale, want] of [['fr', ['Source', 'Référence']], ['pt', ['Origem', 'Referência']]] as const) {
       resetLocale();
       setupFake({ copies: allCopies, locale });
@@ -578,5 +569,75 @@ describe('the Check tab: Source and Reference (P5)', () => {
       expect(labels()).toEqual(want);
       view.unmount();
     }
+  });
+});
+
+// P6: a site has one reference, or none. The check uses it; nobody picks it per check. Source
+// stays choosable while a check runs, so a person can look at another source's check.
+describe('the Check tab: the site’s one reference (P6)', () => {
+  const second = copyRun({ id: 'cp5', connectorId: 'ms2' });
+  const form = () => screen.getByTestId('check-source-form');
+  const labels = () => [...form().querySelectorAll('label')].map((l) => l.textContent);
+  const startWith = async (copies: ReturnType<typeof copyRun>[]) => {
+    const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+    await openCheck({ start }, copies);
+    fillGood();
+    click('page-actions');
+    click('check-start');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    return start.mock.calls[0]![0];
+  };
+
+  it('has no Reference control; one line under Source names the site’s reference', async () => {
+    await openCheck({}, [source, reference]);
+    expect(screen.queryByTestId('check-reference')).toBeNull();
+    expect(labels()).toEqual(['Source', 'Reference']);
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
+  });
+
+  it('starts with the site’s reference', async () => {
+    expect((await startWith([source, reference])).referenceCopyId).toBe('cp2');
+  });
+
+  it('says when the site has no reference, and starts with none', async () => {
+    await openCheck({}, [source]);
+    expect(byId('check-reference-line').textContent).toBe('This site has no reference. Requests are saved as not compared.');
+    cleanup();
+    expect((await startWith([source])).referenceCopyId).toBeNull();
+  });
+
+  it('fills the request id prefix from the site’s reference', async () => {
+    await openCheck({}, [source, reference]);
+    expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
+  });
+
+  it('does not guess between two references: it says so and offers no start', async () => {
+    const otherRef = copyRun({ id: 'cp6', connectorId: 'ms2', options: { role: 'reference', requestIdPrefix: 'X' } });
+    await openCheck({}, [source, reference, otherRef]);
+    expect(byId('check-references-many').textContent).toBe('This site has more than one reference. Remove all but one on the Sources tab, then start the check.');
+    expect(byId('check-reference-line').textContent).not.toMatch(/Old warehouse|Second source/);
+    fillGood();
+    click('page-actions');
+    expect(menuItems()).not.toContain('check-start');
+  });
+
+  it('offers no start while the reference has not finished, and says why', async () => {
+    const reading = copyRun({ id: 'cp2', connectorId: 'ref', status: 'running', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
+    await openCheck({}, [source, reading]);
+    expect(byId('check-reference-line').textContent).toBe('Old warehouse');
+    expect(byId('check-reference-waiting').textContent).toBe('The reference has not finished reading. A check can start once it has.');
+    fillGood();
+    click('page-actions');
+    expect(menuItems()).not.toContain('check-start');
+  });
+
+  it('keeps Source choosable while a check runs, and shows the other source’s check', async () => {
+    const live = checkRun({ status: 'running' });
+    const done = checkRun({ id: 'ck2', copyId: 'cp5', status: 'completed', counts: { read: 7, saved: 7, held: 0, failed: 0, resources: 7, labels: {} } });
+    await openCheck({ list: async () => [live, done], status: async (id) => (id === 'ck1' ? live : done) }, [source, second, reference]);
+    expect((byId('check-source') as HTMLButtonElement).disabled).toBe(false);
+    choose('check-source', 'cp5');
+    await waitFor(() => expect(byId('check-status').textContent).toBe('Finished'));
+    expect(byId('check-count-read').textContent).toMatch(/7/);
   });
 });

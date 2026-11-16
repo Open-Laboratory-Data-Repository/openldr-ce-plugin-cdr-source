@@ -1,31 +1,31 @@
 # What this plugin does
 
-CDR source copies a laboratory source database to your OpenLDR server, checks each request in the copy, and lists the requests the check held back. A lab administrator uses it to bring a laboratory's past requests into OpenLDR.
+CDR source reads a laboratory's source databases to your OpenLDR server, checks each request, and lists the requests the check held back. A lab administrator uses it to bring a laboratory's past requests into OpenLDR.
 
 This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: Tanzania. A site with no profile cannot be checked until one is added to the plugin. Check with the plugin's publisher that it fits your laboratory before you install it.
 
-The server does the work. You can leave the page while a copy or a check runs.
+The server does the work. You can leave the page while a source is read or a check runs.
 
 ## What you need
 
-- OpenLDR CE that can run plugin copies and checks. If the Processing tab says this OpenLDR cannot run checks yet, upgrade OpenLDR.
-- A SQL Server connector for the lab system's database. If the site has an old OpenLDR v1 repository, a second SQL Server connector for it.
+- OpenLDR CE that can run plugin reads and checks. If the Processing tab says this OpenLDR cannot run checks yet, upgrade OpenLDR.
+- A SQL Server connector for each lab system's database. If the site has an old OpenLDR v1 repository, one more SQL Server connector for it.
 - Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
 - The `lab_admin` role, to open the plugin's page.
 
-A source copy holds the lab system's records, which are imported. A reference copy holds OpenLDR v1's records, which the check compares them with. Each connector holds one copy. On the Sources tab, select **Choose connector** in the page menu to find an existing copy or start one on an unused connector.
+Each connector is a **Source** or the **Reference**. A source holds a lab system's records, which are imported. Its kind is **Lab system**. The reference holds the records of **OpenLDR v1**, the old repository, and each source is compared with it. A site has any number of sources and at most one reference. With no reference, requests are saved as not compared. On the Sources tab, the page menu holds one item, **Add source or reference**. Its sheet asks for the connector, the **Role**, the **Kind**, then that kind's settings.
 
 ## First steps
 
 1. **Before you start.** An admin adds the connectors and allows this plugin to read each one.
-2. **Copy the lab system.** On the Sources tab, open the dots menu on the tab line, select **New copy**, choose the lab system's connector and **Source: the lab system’s database, to import**, then select **Start copy** in the sheet's menu.
-3. **Copy OpenLDR v1.** Do the same with the old repository's connector and **Reference: OpenLDR v1, to compare**, and type the **Request id prefix**. Skip this when the site has none.
-4. **Run a check.** On the Processing tab, choose the source copy under **Source**, and the reference copy or **This site has no reference** under **Reference**. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu.
+2. **Add a source.** On the Sources tab, open the dots menu on the tab line and select **Add source or reference**. Choose the lab system's connector, **Source** and **Lab system**, then select **Start reading** in the sheet's menu.
+3. **Add the reference.** Do the same with the old repository's connector and **Reference**, whose kind is **OpenLDR v1**, and type the **Request id prefix**. Skip this when the site has none.
+4. **Run a check.** On the Processing tab, choose the source under **Source**. **Reference** shows the site's one reference, or says the site has none. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu.
 5. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
 6. **Work through held requests.** On the Feedback tab, choose a reason, open a request, and read its findings and how it compares with the reference. Differences come first.
 7. **Share what was held.** Each export in the dots menu saves a CSV file. These files hold patient values.
-8. **When something stops.** A copy that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
-9. **After a fix to the plugin.** If the fix changes how requests are decoded or which rules hold them, select **Start again** on the Processing tab. The check runs over the same copy, and the source is not read. If the fix changes what the plugin copies, a check refuses the copy until it is read again. Select **Read again** in the copy's row menu. The page asks which sets will be read again from the start; select **Read again** to confirm. Only the sets whose statements changed are emptied and read from the source again, which for a large database can take hours or days.
+8. **When something stops.** A reading that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
+9. **After a fix to the plugin.** If the fix changes how requests are decoded or which rules hold them, select **Start again** on the Processing tab. The check runs over the same source, and its database is not read. If the fix changes what the plugin reads, a check refuses the source until it is read again. Select **Read again** in the source's row menu. The page asks which sets will be read again from the start; select **Read again** to confirm. Only the sets whose statements changed are emptied and read from the source again, which for a large database can take hours or days.
 
 ## What the counts mean
 
@@ -33,7 +33,7 @@ The counts cover the whole source. A Laboratory picker appears above them only w
 
 | Count | What it means for the request |
 |-------|-------------------------------|
-| Read | The check has read it from the source copy. |
+| Read | The check has read it from the source. |
 | Saved | It passed and is saved in OpenLDR. |
 | Held back | It is not saved. It is kept, with why, on the Feedback tab. |
 | Failed | The plugin could not decode it. It is listed on the Feedback tab with an error code. |

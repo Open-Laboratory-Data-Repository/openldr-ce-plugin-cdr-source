@@ -1,19 +1,48 @@
 // The options the cdr-source plugin accepts. The plugin checks them again; these checks only stop
 // an obviously wrong form early. The rules copy `src/options.rs` and `src/twin.rs`.
 
-/** What a copy is: the source rows, or the reference rows a check compares them with. */
+/** What a connector is: a source, whose rows are imported, or the reference they are compared with. */
 export type CopyRole = 'source' | 'reference';
+/** What a source or reference holds (`src/options.rs`, `check_kind`). */
+export type CopyKind = 'lab-system' | 'openldr-v1';
 
-/** A source copy names three databases. A reference copy names one, and the request id prefix. */
-export interface OptionsForm { role: CopyRole; dataDb: string; globalDb: string; dictDb: string; v1Db: string; requestIdPrefix: string }
+/** A source names three databases. The reference names one, and the request id prefix. */
+export interface OptionsForm { role: CopyRole; kind: CopyKind; dataDb: string; globalDb: string; dictDb: string; v1Db: string; requestIdPrefix: string }
 
-export type OptionsField = Exclude<keyof OptionsForm, 'role'>;
+export type OptionsField = Exclude<keyof OptionsForm, 'role' | 'kind'>;
 
-/** The fields each kind of copy shows and sends, in the order the form draws them. */
+/** The fields each role shows and sends, in the order the form draws them. */
 export const ROLE_FIELDS: Record<CopyRole, OptionsField[]> = {
   source: ['dataDb', 'globalDb', 'dictDb'],
   reference: ['v1Db', 'requestIdPrefix'],
 };
+
+/** The kinds each role offers, in the order the form lists them. A reference is OpenLDR v1 only. */
+export const KINDS: Record<CopyRole, readonly CopyKind[]> = { source: ['lab-system', 'openldr-v1'], reference: ['openldr-v1'] };
+export const KIND_NAMES: Record<CopyKind, string> = { 'lab-system': 'options.kind.labSystem', 'openldr-v1': 'options.kind.openldrV1' };
+const defaultKind = (role: CopyRole): CopyKind => (role === 'reference' ? 'openldr-v1' : 'lab-system');
+
+/** The kind of a stored source or reference. A row made before kinds existed has none: a source
+ *  is then a lab system and a reference OpenLDR v1, as the plugin reads it. */
+export function kindOf(options: Record<string, string>): CopyKind {
+  if (options.role === 'reference') return 'openldr-v1';
+  return options.kind === 'openldr-v1' ? 'openldr-v1' : 'lab-system';
+}
+
+/** Why a choice cannot be made on this site, as a message key, or null when it can.
+ *  `reference`: a second reference, or a reference beside an OpenLDR v1 source.
+ *  `v1Source`: an OpenLDR v1 source beside a reference. The plugin does not read one yet
+ *  (`src/options.rs`), so with no reference the reason is that it is coming next. */
+export interface AddRules { reference: string | null; v1Source: string | null }
+
+export function addRules(existing: ReadonlyArray<{ options: Record<string, string> }>): AddRules {
+  const hasReference = existing.some((c) => c.options.role === 'reference');
+  const hasV1Source = existing.some((c) => c.options.role !== 'reference' && kindOf(c.options) === 'openldr-v1');
+  return {
+    reference: hasReference ? 'options.why.hasReference' : hasV1Source ? 'options.why.v1Source' : null,
+    v1Source: hasReference ? 'options.why.referenceExists' : 'options.kind.comingNext',
+  };
+}
 
 const DB_NAME = /^[A-Za-z0-9_]{1,64}$/;
 /** `reference_options`: letters and digits only, so the plugin can put it in its SQL as typed. */
@@ -33,10 +62,10 @@ export function problems(form: OptionsForm): Partial<Record<OptionsField, string
   return out;
 }
 
-/** Only the options that were filled in, trimmed. An empty option is left out, not sent blank.
- *  A reference copy also sends `role`. A source copy sends no role, as before roles existed. */
+/** `role`, `kind`, then only the options that were filled in, trimmed. An empty option is left
+ *  out, not sent blank. */
 export function toOptions(form: OptionsForm): Record<string, string> {
-  const out: Record<string, string> = form.role === 'reference' ? { role: 'reference' } : {};
+  const out: Record<string, string> = { role: form.role, kind: form.kind };
   for (const k of ROLE_FIELDS[form.role]) {
     const value = form[k].trim();
     if (value) out[k] = value;
@@ -45,12 +74,16 @@ export function toOptions(form: OptionsForm): Record<string, string> {
 }
 
 export function fromOptions(options: Record<string, string>): OptionsForm {
+  const role: CopyRole = options.role === 'reference' ? 'reference' : 'source';
   return {
-    role: options.role === 'reference' ? 'reference' : 'source',
+    role, kind: kindOf(options),
     dataDb: options.dataDb ?? '', globalDb: options.globalDb ?? '', dictDb: options.dictDb ?? '',
     v1Db: options.v1Db ?? '', requestIdPrefix: options.requestIdPrefix ?? '',
   };
 }
+
+/** The form after a change of role: the kind follows the role. */
+export const withRole = (form: OptionsForm, role: CopyRole): OptionsForm => ({ ...form, role, kind: defaultKind(role) });
 
 // The decode options a check run sends, as `parse_decode_options` reads them.
 

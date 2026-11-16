@@ -29,9 +29,6 @@ const FIELDS: Array<{ key: DecodeField; label: string; help?: string; choices?: 
 
 
 
-/** The reference select's value for "This site has no reference". A select item cannot be empty. */
-export const NO_REFERENCE = '__none__';
-
 /** How far a run has read: the whole percent, rounded down, so 100 only when every request is
  *  read. Null when the total is not known or is below the count read, which a total cannot be. */
 export function percentRead(read: number, total: number | null | undefined): number | null {
@@ -40,9 +37,11 @@ export function percentRead(read: number, total: number | null | undefined): num
 }
 
 /**
- * Pick a finished source copy and a finished reference copy, or none, fill the decode options,
- * and start, watch or stop a check run on it. One run per source copy. It follows CopyPanel: one
- * dots menu, the run re-read every `pollMs` while it is live, a read-only form while it runs.
+ * Pick a finished source, fill the decode options, and start, watch or stop a check run on it.
+ * One run per source. The check uses the site's one reference, or none: nobody picks it per
+ * check. With more than one reference, made before that rule, the tab does not guess and offers
+ * no start. It follows CopyPanel: one dots menu, the run re-read every `pollMs` while it is
+ * live, a read-only form while it runs. Source stays choosable while a check runs.
  */
 export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: boolean }) {
   const [sourceDetailsOpen, setSourceDetailsOpen] = useState(false);
@@ -55,7 +54,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const [copies, setCopies] = useState<CopyRun[]>([]);
   const [runs, setRuns] = useState<CheckRun[]>([]);
   const [sourceId, setSourceId] = useState<string>('');
-  const [referenceId, setReferenceId] = useState<string>('');
   const [form, setForm] = useState<DecodeForm>(fromDecodeOptions({}));
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -67,19 +65,23 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const [touched, setTouched] = useState<ReadonlySet<DecodeField>>(new Set());
 
   const sources = copies.filter((c) => c.status === 'completed' && !isReferenceCopy(c));
-  const references = copies.filter((c) => c.status === 'completed' && isReferenceCopy(c));
+  const references = copies.filter(isReferenceCopy);
+  const siteReference = references.length === 1 ? references[0]! : null;
+  const manyReferences = references.length > 1;
+  // A check starts with the one reference once it has finished, or with none.
+  const referenceReady = !manyReferences && (siteReference === null || siteReference.status === 'completed');
   const run = runs.find((r) => r.copyId === sourceId) ?? null;
   const live = run !== null && isCheckLive(run.status);
   const locked = live || starting;
   const valid = Object.keys(decodeProblems(form)).length === 0;
-  const canStart = sourceId !== '' && run === null && !busy && !locked && valid;
-  const canRestart = run !== null && canRestartCheck(run.status) && !busy && !locked && valid;
+  const canStart = sourceId !== '' && run === null && !busy && !locked && valid && referenceReady;
+  const canRestart = run !== null && canRestartCheck(run.status) && !busy && !locked && valid && referenceReady;
   const canStop = run !== null && canStopCheck(run.status) && !busy;
 
   const put = useCallback((next: CheckRun) => setRuns((list) => [next, ...list.filter((r) => r.id !== next.id)]), []);
 
-  /** Show the run of this source copy, if there is one, with the copies and options it had. With
-   *  no run, the reference starts on the first finished reference copy, when there is one. */
+  /** Show the run of this source, if there is one, with the options it had. With no run, the
+   *  prefix is the one the site's reference was read with, never over what was typed. */
   function pickSource(id: string, list: CheckRun[], refs: CopyRun[]) {
     setSourceId(id);
     setStartError(null);
@@ -87,12 +89,8 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     const existing = list.find((r) => r.copyId === id);
     if (existing) {
       setForm(fromDecodeOptions(existing.options ?? {}));
-      setReferenceId(existing.referenceCopyId && refs.some((c) => c.id === existing.referenceCopyId) ? existing.referenceCopyId : '');
-    } else if (refs[0]) {
-      const first = refs[0];
-      setReferenceId(first.id);
-      // As a pick by hand: the prefix the reference copy was made with, never over what was typed.
-      const prefix = first.options.requestIdPrefix;
+    } else if (refs.length === 1) {
+      const prefix = refs[0]!.options.requestIdPrefix;
       if (prefix) setForm((f) => (f.requestIdPrefix === '' ? { ...f, requestIdPrefix: prefix } : f));
     }
   }
@@ -125,7 +123,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     if (copyList.status === 'fulfilled') setCopies(cs);
     if (runList.status === 'fulfilled') setRuns(rs);
     const srcs = cs.filter((c) => c.status === 'completed' && !isReferenceCopy(c));
-    const refs = cs.filter((c) => c.status === 'completed' && isReferenceCopy(c));
+    const refs = cs.filter(isReferenceCopy);
     if (sourceRef.current && srcs.some((c) => c.id === sourceRef.current)) return;
     const open = rs.find((r) => isCheckLive(r.status) && srcs.some((c) => c.id === r.copyId))
       ?? rs.find((r) => srcs.some((c) => c.id === r.copyId));
@@ -218,7 +216,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     actions.current += 1;
     const copyId = sourceId;
     try {
-      const next = await checkApi.start({ copyId, referenceCopyId: referenceId || null, options: toDecodeOptions(form) });
+      const next = await checkApi.start({ copyId, referenceCopyId: siteReference?.id ?? null, options: toDecodeOptions(form) });
       actions.current += 1;
       put(next);
       setSettingsOpen(false);
@@ -253,14 +251,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     }
   }
 
-  function pickReference(value: string) {
-    const id = value === NO_REFERENCE ? '' : value;
-    setReferenceId(id);
-    // The prefix is the one the reference copy was made with. Fill it in, but never over what was typed.
-    const prefix = references.find((c) => c.id === id)?.options.requestIdPrefix;
-    if (prefix && form.requestIdPrefix === '') setForm({ ...form, requestIdPrefix: prefix });
-  }
-
   const nameOf = (connectorId: string) => connectors.find((c) => c.id === connectorId)?.name ?? connectorId;
   const nameOfCopy = (copyId: string) => {
     const c = copies.find((x) => x.id === copyId);
@@ -288,7 +278,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     }
   }
   itemsRef.current = items;
-  // The reference is chosen on the tab, under Source, so the sheet leaves it as it is.
   function openSettings() {
     if (run) setForm(fromDecodeOptions(run.options ?? {}));
     setTouched(new Set());
@@ -317,7 +306,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const percent = percentRead(read, total);
   const dot = !run ? 'skip' : run.status === 'failed' ? 'fail' : run.status === 'completed' ? 'pass' : 'warn';
   const waitingError = run?.status === 'waiting' ? run.waiting?.error ?? null : null;
-  const referenceShown = (live && run ? run.referenceCopyId ?? '' : referenceId) || NO_REFERENCE;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="check-panel">
@@ -331,7 +319,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             <FormGrid className="lg:grid-cols-[auto_1fr]" testId="check-source-form">
               <FieldLabel htmlFor="check-source">{t('check.source')}</FieldLabel>
               <FieldCell>
-                <Select value={sourceId} disabled={locked} onValueChange={(v) => pickSource(v, runs, references)}>
+                <Select value={sourceId} onValueChange={(v) => pickSource(v, runs, references)}>
                   <SelectTrigger id="check-source" data-testid="check-source" data-value={sourceId} className="w-full min-w-0">
                     <SelectValue />
                   </SelectTrigger>
@@ -340,18 +328,15 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                   </SelectContent>
                 </Select>
               </FieldCell>
-              {/* The reference sits under the source, the same kind of control, on while Source is. */}
-              <FieldLabel htmlFor="check-reference">{t('check.reference')}</FieldLabel>
+              {/* The site's one reference, read only: the check uses it, nobody picks it. */}
+              <FieldLabel htmlFor="check-reference-line">{t('check.reference')}</FieldLabel>
               <FieldCell>
-                <Select value={referenceShown} disabled={locked} onValueChange={pickReference}>
-                  <SelectTrigger id="check-reference" data-testid="check-reference" data-value={referenceShown} className="w-full min-w-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NO_REFERENCE} data-value={NO_REFERENCE}>{t('check.noReference')}</SelectItem>
-                    {references.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <span id="check-reference-line" data-testid="check-reference-line" className="flex min-h-9 items-center [overflow-wrap:anywhere]">
+                  {manyReferences
+                    ? <span className="text-warning" data-testid="check-references-many">{t('check.referencesMany')}</span>
+                    : siteReference ? <span className="font-medium">{nameOf(siteReference.connectorId)}</span> : <span className="text-muted-foreground">{t('check.referenceNone')}</span>}
+                </span>
+                {siteReference && siteReference.status !== 'completed' ? <Help><span data-testid="check-reference-waiting">{t('check.referenceWaiting')}</span></Help> : null}
               </FieldCell>
             </FormGrid>
             <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="check-starting">{starting ? t('check.starting') : null}</div>

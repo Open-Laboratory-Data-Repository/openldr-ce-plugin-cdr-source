@@ -96,11 +96,11 @@ describe('the page', () => {
     type('opt-globalDb', ' GlobalTwo ');
     type('opt-dictDb', 'DictTwo');
     pressMenu(byId('copy-sheet-actions'));
-    expect(byId('copy-start').textContent).toMatch(/Start copy/);
+    expect(byId('copy-start').textContent).toBe('Start reading');
     click('copy-start');
     await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Queued/));
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { dataDb: 'DataTwo', globalDb: 'GlobalTwo', dictDb: 'DictTwo' } });
+    expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system', dataDb: 'DataTwo', globalDb: 'GlobalTwo', dictDb: 'DictTwo' } });
     // The sheet closes once the copy has started.
     await waitFor(() => expect(query('copy-sheet')).toBeNull());
   });
@@ -125,7 +125,7 @@ describe('the page', () => {
     expect(req.textContent).toContain('1,240,500');
     expect(req.textContent).toContain('6,902,113');
     expect(req.textContent).toContain('3.4 GiB');
-    expect(req.textContent).toMatch(/Copying/);
+    expect(req.textContent).toMatch(/Reading/);
     expect(byId('copy-set-older').textContent).toContain('1.5 KiB');
     expect(byId('copy-set-older').textContent).toMatch(/Done/);
     expect(byId('copy-set-results').textContent).toContain('512 B');
@@ -149,7 +149,7 @@ describe('the page', () => {
     await openCopy();
     expect(byId('copy-requests-cp1').textContent).toBe('23,000');
     expect(within(byId('copy-table')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(
-      ['Connector', 'What it is', 'Status', 'Requests', 'Rows', 'Size', 'Last update', 'Copy actions'],
+      ['Connector', 'Role', 'Kind', 'Status', 'Requests', 'Rows', 'Size', 'Last update', 'Source or reference actions'],
     );
   });
 
@@ -173,7 +173,7 @@ describe('the page', () => {
     setup({ list: async () => [waiting], status: async () => waiting });
     await openCopy();
     const status = byId('copy-status-cp1').textContent ?? '';
-    expect(status).toMatch(/Waiting for the source/);
+    expect(status).toMatch(/Waiting for the database/);
     expect(status).toMatch(/try again by itself/);
     const line = byId('copy-waiting-cp1').textContent ?? '';
     expect(line).toContain('4');
@@ -232,10 +232,10 @@ describe('the page', () => {
     click('copy-delete-confirm');
     await waitFor(() => expect(remove).toHaveBeenCalledWith('cp1'));
     expect(query('copy-delete-dialog')).toBeNull();
-    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Deleting/));
+    await waitFor(() => expect(byId('copy-status-cp1').textContent).toMatch(/Removing/));
     // The server finishes the delete and the record goes. The page then says so.
     current = null;
-    expect((await screen.findByTestId('copy-deleted')).textContent).toMatch(/deleted/);
+    expect((await screen.findByTestId('copy-deleted')).textContent).toMatch(/was removed/);
     expect(query('copy-row-cp1')).toBeNull();
   });
 
@@ -268,7 +268,7 @@ describe('the page', () => {
     expect((byId('opt-globalDb') as HTMLInputElement).value).toBe('LabGlobal');
     expect((byId('opt-dictDb') as HTMLInputElement).value).toBe('LabDict');
     expect((byId('opt-globalDb') as HTMLInputElement).readOnly).toBe(true);
-    expect(byId('copy-locked').textContent).toMatch(/Stop the copy/);
+    expect(byId('copy-locked').textContent).toMatch(/Stop it to change them/);
     key('Escape');
     await waitFor(() => expect(query('copy-sheet')).toBeNull());
     rowMenu();
@@ -430,7 +430,7 @@ describe('R35: a yes to read again sends exactly what was asked', () => {
     type('opt-dictDb', 'OtherDict');
     click('copy-reread-yes');
     await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
-    expect(start).toHaveBeenLastCalledWith({ connectorId: 'ms', options: { dictDb: 'NewDict' }, reread: true });
+    expect(start).toHaveBeenLastCalledWith({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system', dictDb: 'NewDict' }, reread: true });
   });
 });
 
@@ -444,7 +444,7 @@ describe('two connectors', () => {
     const start = vi.fn(async () => ({ run: { ...second, status: 'queued' as const } }));
     setup({ list: async () => [live, second], status, start }, [ms, other]);
     await openCopy();
-    expect(byId('copy-status-cp1').textContent).toMatch(/Copying/);
+    expect(byId('copy-status-cp1').textContent).toMatch(/Reading/);
     expect(byId('copy-status-cp2').textContent).toMatch(/Stopped/);
     await waitFor(() => expect(status).toHaveBeenCalledWith('cp1'));
     expect(status).not.toHaveBeenCalledWith('cp2');
@@ -452,7 +452,7 @@ describe('two connectors', () => {
     click('copy-readagain');
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms2', options: { dataDb: 'OtherData' } }));
     await waitFor(() => expect(byId('copy-status-cp2').textContent).toMatch(/Queued/));
-    expect(byId('copy-status-cp1').textContent).toMatch(/Copying/);
+    expect(byId('copy-status-cp1').textContent).toMatch(/Reading/);
   });
 });
 
@@ -480,7 +480,7 @@ describe('the dots menu and the sets table', () => {
     expect(heads[1]).toBe('State');
     const cells = within(byId('copy-set-requests')).getAllByRole('cell').map((td) => td.textContent);
     expect(cells[0]).toBe('requests');
-    expect(cells[1]).toMatch(/Copying/);
+    expect(cells[1]).toMatch(/Reading/);
     expect(cells[2]).toBe('1,240,500');
   });
 });
@@ -539,7 +539,7 @@ describe('R36: a confirm step is modal', () => {
 
 // The page menu and a row menu are told apart by their names.
 const PAGE_MENU = 'Page actions';
-const ROW_MENU = 'Copy actions';
+const ROW_MENU = 'Source or reference actions';
 const menuNamed = (name: string) => screen.queryByRole('menu', { name });
 
 describe('spec 4.6: Start copy sits in a dots menu', () => {
@@ -555,7 +555,8 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     // The menu sits on the tab line.
     expect(byId('tab-bar').contains(button)).toBe(true);
     pageMenu();
-    expect(within(menuNamed(PAGE_MENU)!).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-new', 'copy-connectors']);
+    // P6: one item on this tab.
+    expect(within(menuNamed(PAGE_MENU)!).getAllByRole('menuitem').map((i) => i.getAttribute('data-testid'))).toEqual(['copy-new']);
     // Focus moves to the item.
     expect(active()).toBe(byId('copy-new'));
     click('copy-new');
@@ -574,13 +575,13 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(byId('copy-readagain').textContent).toBe('Read again');
   });
 
-  it('keeps connector selection available while every connector has a live copy', async () => {
+  // P6: the tab's one item is Add source or reference. With every connector taken there is
+  // nothing to add, so the menu is off and the line says what to do.
+  it('turns the page menu off while every connector holds a source or reference', async () => {
     setup({ list: async () => [copy()], status: async () => copy() });
     await openCopy();
-    expect(disabled('page-actions')).toBe(false);
-    expect(byId('copy-all-taken').textContent).toMatch(/already holds a copy/);
-    pageMenu();
-    expect(menuItems()).toEqual(['copy-connectors']);
+    await waitFor(() => expect(byId('copy-all-taken').textContent).toMatch(/already holds a source or reference/));
+    expect(disabled('page-actions')).toBe(true);
   });
 
   it('R3: an open menu closes, and its button is off, once the item cannot be used', async () => {
@@ -618,7 +619,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(focus).toHaveBeenCalled();
     await screen.findByTestId('copy-start-error');
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} });
+    expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system' } });
   });
 
   it('says Starting… in a status line while the start call is out, and nothing once it settles', async () => {
@@ -648,6 +649,8 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
   it('Tab closes an open Start menu', async () => {
     setup();
     await openCopy();
+    // The tab publishes its one item after it draws.
+    await waitFor(() => expect(disabled('page-actions')).toBe(false));
     pageMenu();
     expect(active()).toBe(byId('copy-new'));
     // Not asserted: where Tab then moves focus. jsdom has no Tab default action; the browser moves it.
@@ -685,13 +688,14 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(active()).toBe(from);
   });
 
-  it('Escape restores focus and arrow keys move between copy and connector actions', async () => {
+  it('Escape restores focus, and the arrow keys stay on the one item', async () => {
+    // P6: the page menu holds one item on this tab, so the arrows loop back to it.
     setup();
     await openCopy();
     pageMenu();
     expect(active()).toBe(byId('copy-new'));
     key('ArrowDown');
-    await waitFor(() => expect(active()).toBe(byId('copy-connectors')));
+    await waitFor(() => expect(active()).toBe(byId('copy-new')));
     key('ArrowUp');
     await waitFor(() => expect(active()).toBe(byId('copy-new')));
     key('Escape');
@@ -791,7 +795,8 @@ describe('the three database names', () => {
       expect((byId(id) as HTMLInputElement).value).toBe('');
     }
     sheetStart();
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
+    // P6: role and kind are always sent; no database option is.
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system' } }));
   });
 
   it('names a bad database name under its field and keeps Start off until it is fixed', async () => {
@@ -827,8 +832,8 @@ describe('the three database names', () => {
   });
 });
 
-describe('what this copy is', () => {
-  it('is a source copy by default and sends no role', async () => {
+describe('the role of a source or reference', () => {
+  it('is a source by default and sends role and kind', async () => {
     const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: {} }) }));
     setup({ start, status: async () => copy({ status: 'queued', options: {} }) });
     await openCopy();
@@ -836,14 +841,14 @@ describe('what this copy is', () => {
     expect(valueOf(byId('opt-role'))).toBe('source');
     expect(query('opt-v1Db')).toBeNull();
     expect(query('opt-requestIdPrefix')).toBeNull();
-    // P5: the two choices say which is which; no second sentence repeats them.
-    expect(readOptions(byId('opt-role')).map(([, text]) => text)).toEqual(['Source: the lab system’s database, to import', 'Reference: OpenLDR v1, to compare']);
+    // P6: the role's choices are the two plain words; the line above the table says which is which.
+    expect(readOptions(byId('opt-role')).map(([, text]) => text)).toEqual(['Source', 'Reference']);
     expect(byId('copy-sheet').textContent).not.toMatch(/Lab system, to import|OpenLDR v1, to compare|the old repository’s records/);
     sheetStart();
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system' } }));
   });
 
-  it('a reference copy hides the three source names and sends role, the prefix and v1Db', async () => {
+  it('a reference hides the three source names and sends role, kind, v1Db and the prefix', async () => {
     const start = vi.fn(async () => ({ run: copy({ status: 'queued', options: { role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }) }));
     setup({ start, status: async () => null });
     await openCopy();
@@ -859,15 +864,16 @@ describe('what this copy is', () => {
     type('opt-requestIdPrefix', 'TZDISA');
     type('opt-v1Db', 'OldData');
     sheetStart();
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'reference', kind: 'openldr-v1', requestIdPrefix: 'TZDISA', v1Db: 'OldData' } }));
   });
 
-  it('shows a stored reference copy as one, read-only while it is live', async () => {
+  it('shows a stored reference as one, read-only while it is live', async () => {
     const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' }, sets: { twins: { keys: 812, rows: 900, bytes: 1, skipped: 0, done: false } }, setOrder: ['twins'] });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    expect(byId('copy-kind-cp1').textContent).toBe('Reference');
-    // A reference copy's requests are its twins.
+    expect(byId('copy-role-cp1').textContent).toBe('Reference');
+    expect(byId('copy-kind-cp1').textContent).toBe('OpenLDR v1');
+    // A reference's requests are its twins.
     expect(byId('copy-requests-cp1').textContent).toBe('812');
     rowMenu();
     click('copy-open');
@@ -880,12 +886,12 @@ describe('what this copy is', () => {
 });
 
 describe('the table of copies and the sheet (fix round 1)', () => {
-  it('draws the empty state with what a copy is, when there is no copy yet', async () => {
+  it('draws the empty state with what a source is, when there is none yet', async () => {
     setup();
     await openCopy();
-    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished source copy/);
+    expect(byId('copy-empty').textContent).toMatch(/No source or reference yet.*own disk.*finished source/);
     expect(query('copy-table')).toBeNull();
-    expect(byId('copy-intro').textContent).toMatch(/Each connector holds one copy/);
+    expect(byId('copy-intro').textContent).toMatch(/Each connector holds one\.$/);
   });
 
   it('forty connectors cost one row of the form, and can be searched', async () => {
@@ -943,31 +949,151 @@ describe('the table of copies and the sheet (fix round 1)', () => {
   });
 });
 
-describe('connector selection after copies exist', () => {
-  it('keeps a connector picker available and opens its existing copy without starting another', async () => {
-    const existing = copy({ status: 'completed' });
-    const start = vi.fn();
-    setup({ list: async () => [existing], start });
-    await openCopy();
-    pageMenu();
-    click('copy-connectors');
-    await screen.findByTestId('copy-sheet');
-    pickConnector('ms');
-    expect(byId('copy-sheet').textContent).toContain('Source SQL Server');
-    expect(document.getElementById('copy-open-connector')).toBeTruthy();
-    expect(start).not.toHaveBeenCalled();
-  });
-});
+// P6 removed Choose connector: the tab's one item is Add source or reference, and a row's own
+// menu opens what a connector holds. The P6 block below pins the one item.
 
 // P5: one pair of names on the whole page, said once where a person first meets them.
 describe('Source and Reference on the Copy tab (P5)', () => {
-  it('badges each copy Source or Reference, under the line that says which is which', async () => {
+  it('badges each row Source or Reference, under the line that says which is which', async () => {
     const src = copy({ status: 'completed' });
     const ref = copy({ id: 'cp2', connectorId: 'ms2', status: 'completed', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
     setup({ list: async () => [src, ref] }, [ms, other]);
     await openCopy();
-    expect(byId('copy-kind-cp1').textContent).toBe('Source');
-    expect(byId('copy-kind-cp2').textContent).toBe('Reference');
-    expect(byId('copy-intro').textContent).toBe('A source copy holds the lab system’s records, which are imported. A reference copy holds OpenLDR v1’s records, which the check compares them with. Each connector holds one copy.');
+    expect(byId('copy-role-cp1').textContent).toBe('Source');
+    expect(byId('copy-role-cp2').textContent).toBe('Reference');
+    // P6: the operator's model, said once.
+    expect(byId('copy-intro').textContent).toBe('A source holds a lab system’s records, which are imported. The reference holds OpenLDR v1’s records, which each source is compared with. A site has any number of sources and at most one reference. Each connector holds one.');
+  });
+});
+
+// P6: the operator's model. One table of sources and the reference, one Add item in the page
+// menu, and a sheet that asks for the connector, the role, the kind, then the kind's settings.
+describe('sources and one reference (P6)', () => {
+  const src = copy({ status: 'completed' });
+  const refRow = copy({ id: 'cp2', connectorId: 'ms2', status: 'completed', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
+  const third = { id: 'ms3', name: 'Third server', type: 'microsoft-sql' };
+  const labels = () => [...byId('copy-form').querySelectorAll('label')].map((l) => l.textContent);
+  const optionState = (trigger: string) => {
+    fireEvent.click(byId(trigger));
+    const out = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => [o.getAttribute('data-value'), o.textContent, o.hasAttribute('data-disabled')]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    return out;
+  };
+
+  it('has the columns Connector, Role, Kind, Status, Requests, Rows, Size and Last update', async () => {
+    setup({ list: async () => [src, refRow] }, [ms, other]);
+    await openCopy();
+    const heads = within(byId('copy-table')).getAllByRole('columnheader').map((h) => h.textContent);
+    expect(heads).toEqual(['Connector', 'Role', 'Kind', 'Status', 'Requests', 'Rows', 'Size', 'Last update', 'Source or reference actions']);
+  });
+
+  it('shows a row made before kinds as Lab system for a source and OpenLDR v1 for a reference', async () => {
+    setup({ list: async () => [src, refRow] }, [ms, other]);
+    await openCopy();
+    expect([byId('copy-role-cp1').textContent, byId('copy-kind-cp1').textContent]).toEqual(['Source', 'Lab system']);
+    expect([byId('copy-role-cp2').textContent, byId('copy-kind-cp2').textContent]).toEqual(['Reference', 'OpenLDR v1']);
+  });
+
+  it('holds one item in the page menu, Add source or reference', async () => {
+    setup({ list: async () => [src] }, [ms, other]);
+    await openCopy();
+    await waitFor(() => expect(disabled('page-actions')).toBe(false));
+    pageMenu();
+    expect(menuItems()).toEqual(['copy-new']);
+    expect(screen.getByTestId('copy-new').textContent).toBe('Add source or reference');
+  });
+
+  it('asks for the connector, the role, the kind, then the kind’s settings, in that order', async () => {
+    setup({}, [ms, other]);
+    await openCopy();
+    await openNew();
+    expect(labels()).toEqual(['Connector']);
+    pickConnector('ms');
+    expect(labels()).toEqual(['Connector', 'Role', 'Kind', 'Data database', 'Global database', 'Dictionary database']);
+    expect(within(byId('copy-sheet')).getByRole('heading').textContent).toBe('Add source or reference');
+    chooseOption(byId('opt-role'), 'reference');
+    expect(labels()).toEqual(['Connector', 'Role', 'Kind', 'Reference database', 'Request id prefix']);
+  });
+
+  it('offers a source Lab system, and OpenLDR v1 shown but not choosable, coming next', async () => {
+    setup();
+    await openCopy();
+    await openNew();
+    pickConnector('ms');
+    expect(valueOf(byId('opt-kind'))).toBe('lab-system');
+    expect(optionState('opt-kind')).toEqual([['lab-system', 'Lab system', false], ['openldr-v1', 'OpenLDR v1', true]]);
+    expect(byId('opt-kind-why').textContent).toBe('OpenLDR v1 as a source: coming next.');
+    expect(optionState('opt-role')).toEqual([['source', 'Source', false], ['reference', 'Reference', false]]);
+    expect(query('opt-role-why')).toBeNull();
+  });
+
+  it('offers a reference OpenLDR v1 only', async () => {
+    setup();
+    await openCopy();
+    await openNew();
+    pickConnector('ms');
+    chooseOption(byId('opt-role'), 'reference');
+    expect(valueOf(byId('opt-kind'))).toBe('openldr-v1');
+    expect(optionState('opt-kind')).toEqual([['openldr-v1', 'OpenLDR v1', false]]);
+    expect(query('opt-kind-why')).toBeNull();
+  });
+
+  it('with a reference on the site, Reference is not choosable and the lines say why', async () => {
+    setup({ list: async () => [src, refRow] }, [ms, other, third]);
+    await openCopy();
+    await openNew();
+    pickConnector('ms3');
+    expect(optionState('opt-role')).toEqual([['source', 'Source', false], ['reference', 'Reference', true]]);
+    expect(byId('opt-role-why').textContent).toBe('There is already a reference. A site has at most one.');
+    expect(byId('opt-kind-why').textContent).toBe('A reference exists, so a source cannot be OpenLDR v1.');
+  });
+
+  it('with an OpenLDR v1 source on the site, Reference is not choosable and the line says why', async () => {
+    const v1Source = copy({ status: 'completed', options: { role: 'source', kind: 'openldr-v1' } });
+    setup({ list: async () => [v1Source] }, [ms, other]);
+    await openCopy();
+    expect(byId('copy-kind-cp1').textContent).toBe('OpenLDR v1');
+    await openNew();
+    pickConnector('ms2');
+    expect(optionState('opt-role')).toEqual([['source', 'Source', false], ['reference', 'Reference', true]]);
+    expect(byId('opt-role-why').textContent).toBe('A source is OpenLDR v1, so the site can have no reference.');
+  });
+
+  it('sends role, kind, then the kind’s own options', async () => {
+    const start = vi.fn(async () => ({ run: copy({ status: 'queued' }) }));
+    setup({ start, status: async () => null });
+    await openCopy();
+    await openNew();
+    pickConnector('ms');
+    type('opt-dataDb', 'SrcData');
+    sheetStart();
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    const sent = (start.mock.calls[0] as unknown as [{ options: Record<string, string> }])[0].options;
+    expect(Object.keys(sent)).toEqual(['role', 'kind', 'dataDb']);
+    expect(sent).toEqual({ role: 'source', kind: 'lab-system', dataDb: 'SrcData' });
+  });
+
+  it('names a row’s actions Open, Read again, Stop and Remove, and its states as a source’s', async () => {
+    const live = copy({ id: 'cp3', connectorId: 'ms2', status: 'running' });
+    setup({ list: async () => [src, live], status: async () => live }, [ms, other]);
+    await openCopy();
+    rowMenu('cp1');
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Open', 'Read again', 'Remove']);
+    key('Escape');
+    rowMenu('cp3');
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Open', 'Stop']);
+    key('Escape');
+    expect(byId('copy-status-cp1').textContent).toBe('Finished');
+    expect(byId('copy-status-cp3').textContent).toBe('Reading');
+  });
+
+  it('opens a row in a sheet titled by its role and connector', async () => {
+    setup({ list: async () => [src, refRow] }, [ms, other]);
+    await openCopy();
+    rowMenu('cp2');
+    click('copy-open');
+    const sheet = await screen.findByTestId('copy-sheet');
+    expect(within(sheet).getByRole('heading').textContent).toBe('Reference: Second source server');
+    expect(valueOf(byId('opt-kind'))).toBe('openldr-v1');
   });
 });

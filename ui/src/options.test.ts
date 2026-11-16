@@ -1,7 +1,7 @@
-import { decodeProblems, fromDecodeOptions, fromOptions, problems, toDecodeOptions, toOptions, type DecodeForm, type OptionsForm } from './options';
+import { addRules, decodeProblems, fromDecodeOptions, fromOptions, KINDS, kindOf, problems, toDecodeOptions, toOptions, type DecodeForm, type OptionsForm } from './options';
 
-const empty: OptionsForm = { role: 'source', dataDb: '', globalDb: '', dictDb: '', v1Db: '', requestIdPrefix: '' };
-const ref = (over: Partial<OptionsForm> = {}): OptionsForm => ({ ...empty, role: 'reference', ...over });
+const empty: OptionsForm = { role: 'source', kind: 'lab-system', dataDb: '', globalDb: '', dictDb: '', v1Db: '', requestIdPrefix: '' };
+const ref = (over: Partial<OptionsForm> = {}): OptionsForm => ({ ...empty, role: 'reference', kind: 'openldr-v1', ...over });
 
 describe('database name options', () => {
   it('accepts empty fields and plain names', () => {
@@ -15,9 +15,9 @@ describe('database name options', () => {
     expect(problems({ ...empty, globalDb: "x'; DROP" })).toEqual({ globalDb: 'problem.dbName' });
   });
 
-  it('sends only the fields that were filled in, trimmed', () => {
-    expect(toOptions({ ...empty, dataDb: ' D1 ', globalDb: '', dictDb: 'K' })).toEqual({ dataDb: 'D1', dictDb: 'K' });
-    expect(toOptions(empty)).toEqual({});
+  it('sends only the fields that were filled in, trimmed, after role and kind (P6)', () => {
+    expect(toOptions({ ...empty, dataDb: ' D1 ', globalDb: '', dictDb: 'K' })).toEqual({ role: 'source', kind: 'lab-system', dataDb: 'D1', dictDb: 'K' });
+    expect(toOptions(empty)).toEqual({ role: 'source', kind: 'lab-system' });
   });
 
   it('reads a stored run back into the form and ignores keys it does not know', () => {
@@ -25,35 +25,80 @@ describe('database name options', () => {
     expect(fromOptions({})).toEqual(empty);
   });
 
-  it('leaves an empty field out', () => expect(toOptions({ ...empty, globalDb: 'G1' })).toEqual({ globalDb: 'G1' }));
+  it('leaves an empty field out', () => expect(toOptions({ ...empty, globalDb: 'G1' })).toEqual({ role: 'source', kind: 'lab-system', globalDb: 'G1' }));
   it('reports a name with a space', () => expect(problems({ ...empty, dataDb: 'a b' })).toEqual({ dataDb: 'problem.dbName' }));
 });
 
-describe('what this copy is', () => {
-  it('a source copy never sends a role, and ignores the reference fields', () => {
-    expect(toOptions({ ...empty, v1Db: 'V1', requestIdPrefix: 'TZ' })).toEqual({});
+describe('the role of a source or reference', () => {
+  it('a source ignores the reference fields', () => {
+    expect(toOptions({ ...empty, v1Db: 'V1', requestIdPrefix: 'TZ' })).toEqual({ role: 'source', kind: 'lab-system' });
     expect(problems({ ...empty, v1Db: 'a-b' })).toEqual({});
   });
 
-  it('a reference copy sends role, the prefix and v1Db when filled, and none of the source names', () => {
+  it('a reference sends role, kind, the prefix and v1Db when filled, and none of the source names', () => {
     expect(toOptions(ref({ requestIdPrefix: 'TZDISA', v1Db: ' OpenLDRData ', dataDb: 'D1' })))
-      .toEqual({ role: 'reference', requestIdPrefix: 'TZDISA', v1Db: 'OpenLDRData' });
-    expect(toOptions(ref({ requestIdPrefix: 'TZDISA' }))).toEqual({ role: 'reference', requestIdPrefix: 'TZDISA' });
+      .toEqual({ role: 'reference', kind: 'openldr-v1', requestIdPrefix: 'TZDISA', v1Db: 'OpenLDRData' });
+    expect(toOptions(ref({ requestIdPrefix: 'TZDISA' }))).toEqual({ role: 'reference', kind: 'openldr-v1', requestIdPrefix: 'TZDISA' });
   });
 
-  it('a reference copy needs a prefix of 1 to 32 letters or digits, as the plugin does', () => {
+  it('a reference needs a prefix of 1 to 32 letters or digits, as the plugin does', () => {
     expect(problems(ref())).toEqual({ requestIdPrefix: 'problem.refPrefix' });
     expect(problems(ref({ requestIdPrefix: 'TZ-1' }))).toEqual({ requestIdPrefix: 'problem.refPrefix' });
     expect(problems(ref({ requestIdPrefix: 'a'.repeat(33) }))).toEqual({ requestIdPrefix: 'problem.refPrefix' });
     expect(problems(ref({ requestIdPrefix: 'a'.repeat(32) }))).toEqual({});
-    // The source names are not checked for a reference copy: they are not sent.
+    // The source names are not checked for a reference: they are not sent.
     expect(problems(ref({ requestIdPrefix: 'TZ', dataDb: 'a b' }))).toEqual({});
     expect(problems(ref({ requestIdPrefix: 'TZ', v1Db: 'a b' }))).toEqual({ v1Db: 'problem.dbName' });
   });
 
-  it('reads a stored reference copy back, and any other role as a source copy', () => {
+  it('reads a stored reference back, and any other role as a source', () => {
     expect(fromOptions({ role: 'reference', requestIdPrefix: 'TZ', v1Db: 'V1' })).toEqual(ref({ requestIdPrefix: 'TZ', v1Db: 'V1' }));
     expect(fromOptions({ role: 'x' }).role).toBe('source');
+  });
+});
+
+// P6: the operator's model. A connector is a source or the reference, each of a kind. The page
+// sends role, kind, then the kind's own options. The rules for what can be added follow the
+// sources and the reference already on the site.
+describe('sources and one reference (P6)', () => {
+  it('sends role and kind first, then the filled fields, for a source and for the reference', () => {
+    const source = toOptions({ ...empty, dataDb: ' D1 ' });
+    expect(source).toEqual({ role: 'source', kind: 'lab-system', dataDb: 'D1' });
+    expect(Object.keys(source)).toEqual(['role', 'kind', 'dataDb']);
+    expect(toOptions(empty)).toEqual({ role: 'source', kind: 'lab-system' });
+    const reference = toOptions(ref({ requestIdPrefix: 'TZDISA', v1Db: 'Old' }));
+    expect(Object.keys(reference)).toEqual(['role', 'kind', 'v1Db', 'requestIdPrefix']);
+    expect(reference).toEqual({ role: 'reference', kind: 'openldr-v1', v1Db: 'Old', requestIdPrefix: 'TZDISA' });
+  });
+
+  it('reads a row made before kinds existed as Lab system for a source and OpenLDR v1 for a reference', () => {
+    expect(kindOf({ dataDb: 'D1' })).toBe('lab-system');
+    expect(kindOf({ role: 'source' })).toBe('lab-system');
+    expect(kindOf({ role: 'reference', requestIdPrefix: 'TZ' })).toBe('openldr-v1');
+    expect(kindOf({ role: 'source', kind: 'openldr-v1' })).toBe('openldr-v1');
+    expect(kindOf({ role: 'reference', kind: 'nonsense' })).toBe('openldr-v1');
+    expect(fromOptions({}).kind).toBe('lab-system');
+    expect(fromOptions({ role: 'reference', requestIdPrefix: 'TZ' }).kind).toBe('openldr-v1');
+  });
+
+  it('offers a source both kinds and a reference OpenLDR v1 only', () => {
+    expect(KINDS.source).toEqual(['lab-system', 'openldr-v1']);
+    expect(KINDS.reference).toEqual(['openldr-v1']);
+  });
+
+  it('on an empty site, allows a reference and says an OpenLDR v1 source is coming next', () => {
+    expect(addRules([])).toEqual({ reference: null, v1Source: 'options.kind.comingNext' });
+  });
+
+  it('with a reference, refuses a second one and an OpenLDR v1 source, and says why', () => {
+    const rows: Array<{ options: Record<string, string> }> = [{ options: { dataDb: 'D1' } }, { options: { role: 'reference', requestIdPrefix: 'TZ' } }];
+    expect(addRules(rows)).toEqual({ reference: 'options.why.hasReference', v1Source: 'options.why.referenceExists' });
+  });
+
+  it('with an OpenLDR v1 source, refuses a reference and says why', () => {
+    expect(addRules([{ options: { role: 'source', kind: 'openldr-v1' } }]).reference).toBe('options.why.v1Source');
+    // A source of no kind is a lab system, so it refuses nothing.
+    expect(addRules([{ options: { role: 'source' } }]).reference).toBeNull();
   });
 });
 
