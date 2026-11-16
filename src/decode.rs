@@ -153,6 +153,17 @@ fn add_mark(list: &mut [Value], value: &str) {
     }
 }
 
+/// The label CE counts a group by. A group with an error has none. `rules_held` is true when a
+/// finding is an error. Not held, the label is the check's status: `passed` or `unchecked`.
+fn label(rules_held: bool, status: &'static str) -> &'static str {
+    match (rules_held, status == "failed") {
+        (true, true) => "held_both",
+        (true, false) => "held_rules",
+        (false, true) => "held_check",
+        (false, false) => status,
+    }
+}
+
 fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
     let PageCtx { dict, cb, twins, options, now, now_ms } = ctx;
     let req = match decode_request(key, page, dict) {
@@ -165,15 +176,16 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
     let check_json = verdict.to_json();
     let report = audit(&req, &options.prefix, cb, options.site, *now_ms);
     let findings = report.to_json()["anomalies"].take();
+    let label = label(report.held(), verdict.status());
     if report.held() || verdict.status() == "failed" {
-        return json!({ "key": key, "held": true, "findings": findings, "check": check_json });
+        return json!({ "key": key, "held": true, "findings": findings, "check": check_json, "label": label });
     }
     let payload_ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: now };
     let payload = to_payload(&req, &payload_ctx);
     match resources(&req, &payload, &payload_ctx) {
         Ok(mut list) => {
             add_mark(&mut list, verdict.status());
-            json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list })
+            json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list, "label": label })
         }
         Err(code) => json!({ "key": key, "held": false, "findings": findings, "check": check_json, "error": code }),
     }
@@ -636,6 +648,91 @@ mod tests {
         for sr in srs {
             assert_eq!(sr["extension"].as_array().unwrap().last().unwrap(), &mark("unchecked"));
         }
+    }
+
+    /// The label of a group, or None when it has none.
+    fn label_of(g: &Value) -> Option<&str> {
+        g.get("label").map(|l| l.as_str().expect("label is text"))
+    }
+
+    #[test]
+    fn a_request_not_held_and_not_checked_is_labelled_unchecked() {
+        let out = source_decode(&page(&[&first_with(false)])).unwrap();
+        assert_eq!(label_of(&groups(&out)[0]), Some("unchecked"));
+    }
+
+    #[test]
+    fn a_request_that_passes_is_labelled_passed() {
+        let out = source_decode(&clean_page_with_twin(&clean_names()[0])).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!((g["held"].as_bool(), label_of(g)), (Some(false), Some("passed")));
+    }
+
+    #[test]
+    fn a_request_held_only_by_the_check_is_labelled_held_check() {
+        let mut input = clean_page_with_twin(&clean_names()[0]);
+        input["twins"]["requests"][0]["HL7SexCode"] = json!("QQ");
+        let out = source_decode(&input).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!((g["check"]["status"].as_str(), label_of(g)), (Some("failed"), Some("held_check")));
+    }
+
+    #[test]
+    fn a_request_held_only_by_the_rules_is_labelled_held_rules() {
+        let out = source_decode(&page(&[&first_with(true)])).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!((g["check"]["status"].as_str(), label_of(g)), (Some("unchecked"), Some("held_rules")));
+    }
+
+    #[test]
+    fn a_request_held_by_both_is_labelled_held_both() {
+        // The first failing check fixture is also held by the rules (asserted by the label count test).
+        let (name, _, g) = first_check_group("failed");
+        assert!(g["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "error"), "{name}");
+        assert_eq!(label_of(&g), Some("held_both"), "{name}");
+    }
+
+    #[test]
+    fn a_group_with_an_error_has_no_label() {
+        let mut input = page(&["no-ordered-panels"]);
+        input["keys"].as_array_mut().unwrap().push(json!("ZZNOSUCHKEY"));
+        let out = source_decode(&input).unwrap();
+        for g in groups(&out) {
+            assert!(g.get("error").is_some() && g.get("label").is_none(), "{}", g["key"]);
+        }
+    }
+
+    /// The count of groups per label, `none` for a group with no label.
+    fn label_counts(gs: &[Value]) -> std::collections::BTreeMap<String, usize> {
+        let mut out = std::collections::BTreeMap::new();
+        for g in gs {
+            *out.entry(label_of(g).unwrap_or("none").to_string()).or_insert(0) += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn every_fixture_group_has_its_label() {
+        let all = fixtures();
+        let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+        let out = source_decode(&page(&names)).unwrap();
+        let want: std::collections::BTreeMap<String, usize> = [("held_rules", 44), ("none", 1), ("unchecked", 6)].map(|(k, n)| (k.to_string(), n)).into();
+        assert_eq!(label_counts(groups(&out)), want);
+        let checked: Vec<Value> = check_fixtures().iter().map(|(_, f)| groups(&source_decode(&check_input(f)).unwrap())[0].clone()).collect();
+        for g in &checked {
+            let rules = g["findings"].as_array().unwrap().iter().any(|f| f["severity"] == "error");
+            let want = match (g.get("error").is_some(), rules, g["check"]["status"].as_str()) {
+                (true, _, _) => "none",
+                (false, true, Some("failed")) => "held_both",
+                (false, true, _) => "held_rules",
+                (false, false, Some("failed")) => "held_check",
+                (false, false, Some(s)) => s,
+                (false, false, None) => panic!("a group with no error and no check"),
+            };
+            assert_eq!(label_of(g).unwrap_or("none"), want, "{}", g["key"]);
+        }
+        let want: std::collections::BTreeMap<String, usize> = [("held_both", 50), ("held_check", 1), ("held_rules", 68)].map(|(k, n)| (k.to_string(), n)).into();
+        assert_eq!(label_counts(&checked), want);
     }
 
     /// The first check fixture whose check gives `status` and whose request has no decode error.

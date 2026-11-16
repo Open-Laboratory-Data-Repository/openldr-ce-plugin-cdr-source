@@ -48,7 +48,7 @@ const uiHtml = `<style>${css}</style><div id="app"></div><script>${js}</script>`
 writeFileSync(join(outDir, 'ui.html'), uiHtml);
 const uiSha = createHash('sha256').update(uiHtml).digest('hex');
 
-// source_decode and source_twin_keys are in payload.entrypoints only. importSource.entrypoints has no field for it yet.
+// importSource.entrypoints names the copy, the decode and the twin keys entrypoints.
 // importSource has no sourceSystem, so CE defaults it to the plugin id.
 const manifest = {
   schemaVersion: 1,
@@ -70,7 +70,7 @@ const manifest = {
     // wasm32-wasip1's std imports wasi_snapshot_preview1, so the sandbox must enable WASI.
     wasi: true,
     limits: { memoryMb: 512, timeoutMs: 30000 },
-    importSource: { connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy' } },
+    importSource: { connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' } },
     ui: { entry: 'ui.html', sha256: uiSha, nav: { label: 'CDR source', icon: 'database', section: 'apps' }, uiSdkVersion: '1', requiredRoles: ['lab_admin'] },
   },
 };

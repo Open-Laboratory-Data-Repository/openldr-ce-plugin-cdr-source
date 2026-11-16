@@ -32,11 +32,33 @@ A dictionary row whose code is null or blank is not copied.
 So the count in CE can be lower than the count in the table.
 Two dictionary rows with one key stop the copy.
 
+## The reference copy
+
+With the option `role` set to `reference`, the copy reads the v1 rows the check needs instead.
+Any other `role` is refused. Without `role`, the copy is the one above, and the two options below
+are not read.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `v1Db` | `OpenLDRData` | The v1 database. A name as above. |
+| `requestIdPrefix` | required | 1 to 32 letters or digits. Anything else is refused, so the prefix needs no escape in SQL. |
+
+It gives one set, `twins`. Its keys are the distinct `RequestID` of v1 `Requests` that start with
+the prefix, in key order. Its two details are `requests` (`Requests`) and `results` (`LabResults`).
+Each selects `RequestID` as `__key`, then only the columns the check reads:
+
+- `requests`: `RequestID`, `OBRSetID`, `LIMSPanelCode`, `LIMSPointOfCareDesc`,
+  `RequestingFacilityCode`, `LIMSSpecimenSourceCode`, `SpecimenDateTime`, `ReceivedDateTime`,
+  `HL7PriorityCode`, `HL7SexCode`, `ICD10ClinicalInfoCodes`, `Therapy`, `ClinicalInfo`
+- `results`: `RequestID`, `OBRSetID`, `OBXSetID`, `OBXSubID`, `LIMSObservationCode`,
+  `LIMSObservationDesc`, `LIMSRptResult`, `LIMSCodedValue`, `HL7ResultTypeCode`,
+  `HL7AbnormalFlagCodes`, `LIMSRptRange`, `SIValue`, `SIUnits`
+
 ## Decoding
 
 `source_decode` turns copied rows into findings and FHIR resources.
-Nothing in OpenLDR CE calls it yet.
-It and `source_twin_keys` are listed in the manifest's `payload.entrypoints` and nowhere else.
+The manifest names it, and `source_twin_keys`, in `importSource.entrypoints` as `decode` and
+`twinKeys`.
 
 ### Options
 
@@ -80,10 +102,15 @@ It and `source_twin_keys` are listed in the manifest's `payload.entrypoints` and
 ### Output
 
 ```json
-{ "groups": [{ "key": "...", "held": false, "findings": [], "check": { "status": "unchecked" }, "resources": [] }] }
+{ "groups": [{ "key": "...", "held": false, "findings": [], "check": { "status": "unchecked" }, "resources": [], "label": "unchecked" }] }
 ```
 
 There is one group per key, in the order of `keys`.
+
+- `label` lets the host count groups without reading `findings` or `check`. A group with `error`
+  has no label. A held group is `held_check` (the check failed, no finding is an error),
+  `held_rules` (a finding is an error, the check did not fail) or `held_both`. A group that is not
+  held is `passed` or `unchecked`, as its check.
 
 - `findings` are the audit's anomalies. They can hold values from the request.
 - `held` is true when the worst finding is an error or the check failed.

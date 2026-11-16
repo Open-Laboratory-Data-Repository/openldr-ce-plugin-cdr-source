@@ -4,7 +4,7 @@
 //! statements take the page's keys through `{{keys}}`. Every name is in brackets so CE's
 //! word check never sees it.
 
-use crate::options::{table, CopyOptions};
+use crate::options::{table, CopyOptions, ReferenceOptions};
 use serde_json::{json, Value};
 
 /// A dictionary set: one table, keyed by `key` (a SQL expression), no detail queries.
@@ -43,9 +43,50 @@ fn requests(o: &CopyOptions) -> Value {
     })
 }
 
+/// The v1 `Requests` columns the check reads from a twin row (`check_request.rs`, `twin.rs`).
+const V1_REQUEST_COLUMNS: [&str; 13] = [
+    "RequestID", "OBRSetID", "LIMSPanelCode", "LIMSPointOfCareDesc", "RequestingFacilityCode", "LIMSSpecimenSourceCode",
+    "SpecimenDateTime", "ReceivedDateTime", "HL7PriorityCode", "HL7SexCode", "ICD10ClinicalInfoCodes", "Therapy", "ClinicalInfo",
+];
+/// The v1 `LabResults` columns the check reads from a twin row (`twin.rs`).
+const V1_RESULT_COLUMNS: [&str; 13] = [
+    "RequestID", "OBRSetID", "OBXSetID", "OBXSubID", "LIMSObservationCode", "LIMSObservationDesc", "LIMSRptResult",
+    "LIMSCodedValue", "HL7ResultTypeCode", "HL7AbnormalFlagCodes", "LIMSRptRange", "SIValue", "SIUnits",
+];
+
+/// A v1 detail: the named columns of rows whose `RequestID` is a key of the page.
+fn v1_detail(name: &str, tbl: &str, columns: &[&str], order: &str) -> Value {
+    let list = columns.iter().map(|c| format!("[{c}]")).collect::<Vec<_>>().join(", ");
+    let sql = format!("SELECT [RequestID] AS [__key], {list} FROM {tbl} WHERE [RequestID] IN ({{{{keys}}}}) ORDER BY {order}");
+    json!({ "name": name, "sql": sql })
+}
+
+/// The one set of the reference copy: the v1 request ids that start with the prefix, and their
+/// request and result rows. The prefix holds only letters and digits (see `options.rs`), so it
+/// needs no escape in the literal or in the `LIKE` pattern.
+fn twins(r: &ReferenceOptions) -> Value {
+    let requests = table(&r.v1_db, "Requests");
+    let prefix = &r.prefix;
+    let key = format!(
+        "SELECT DISTINCT TOP ({{{{limit}}}}) [RequestID] FROM {requests} WHERE [RequestID] LIKE '{prefix}%' AND [RequestID] > {{{{after}}}} ORDER BY [RequestID]"
+    );
+    json!({
+        "name": "twins",
+        "keyQuery": { "sql": key },
+        "detailQueries": [
+            v1_detail("requests", &requests, &V1_REQUEST_COLUMNS, "[RequestID], [OBRSetID]"),
+            v1_detail("results", &table(&r.v1_db, "LabResults"), &V1_RESULT_COLUMNS, "[RequestID], [OBRSetID], [OBXSetID], [OBXSubID]"),
+        ],
+    })
+}
+
 /// The seven sets, in the order CE copies them. The small dictionaries come first because
-/// decoding needs them. `requests` is last because it is millions of rows.
+/// decoding needs them. `requests` is last because it is millions of rows. With the role
+/// `reference`, the one set `twins` instead.
 pub fn copy(o: &CopyOptions) -> Value {
+    if let Some(r) = &o.reference {
+        return json!({ "sets": [twins(r)] });
+    }
     let g = |n: &str| table(&o.global_db, n);
     let comment_key = "RIGHT('0000000000' + CAST([CONTEXT] AS varchar(10)), 10) + '|' + [CODE]";
     json!({
@@ -175,8 +216,11 @@ mod tests {
 
     #[test]
     fn no_statement_holds_a_word_ce_refuses() {
+        let mut stmts = all_statements(&sets());
+        stmts.extend(all_statements(&reference_sets()));
+        assert_eq!(stmts.len(), 16);
         let banned = ["set", "use", "open", "close", "save", "add", "return", "begin", "if", "copy", "call", "merge", "create", "update", "delete", "into", "exec", "declare"];
-        for sql in all_statements(&sets()) {
+        for sql in stmts {
             let mut rest = String::new();
             let mut skip: Option<char> = None;
             for c in sql.chars() {
@@ -202,7 +246,7 @@ mod tests {
 
     #[test]
     fn names_and_lengths_fit_ce() {
-        for s in sets() {
+        for s in sets().into_iter().chain(reference_sets()) {
             let n = s["name"].as_str().unwrap();
             assert!(!n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{n}");
             assert!(s["keyQuery"]["sql"].as_str().unwrap().len() < 20_000);
@@ -228,5 +272,184 @@ mod tests {
         assert_eq!(v["sets"].as_array().unwrap().len(), 7);
         let v = crate::import_copy(&Value::Null).unwrap();
         assert_eq!(v["sets"].as_array().unwrap().len(), 7);
+    }
+
+    /// `import_copy` with the reference role, the prefix `TZDISA`, and `extra` on top.
+    fn reference_copy(extra: Value) -> Result<Value, String> {
+        let mut o = json!({ "role": "reference", "requestIdPrefix": "TZDISA" });
+        for (k, v) in extra.as_object().unwrap() {
+            o[k] = v.clone();
+        }
+        crate::import_copy(&json!({ "options": o }))
+    }
+    fn reference_sets() -> Vec<Value> {
+        reference_copy(json!({})).unwrap()["sets"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn the_reference_copy_is_one_set_with_two_details() {
+        let s = reference_sets();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0]["name"], "twins");
+        let names: Vec<_> = s[0]["detailQueries"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["requests", "results"]);
+    }
+
+    #[test]
+    fn the_reference_key_query_is_exact() {
+        assert_eq!(
+            reference_sets()[0]["keyQuery"]["sql"],
+            "SELECT DISTINCT TOP ({{limit}}) [RequestID] FROM [OpenLDRData].[dbo].[Requests] WHERE [RequestID] LIKE 'TZDISA%' AND [RequestID] > {{after}} ORDER BY [RequestID]"
+        );
+    }
+
+    #[test]
+    fn the_reference_details_are_exact() {
+        let s = reference_sets();
+        assert_eq!(
+            s[0]["detailQueries"][0]["sql"],
+            "SELECT [RequestID] AS [__key], [RequestID], [OBRSetID], [LIMSPanelCode], [LIMSPointOfCareDesc], [RequestingFacilityCode], [LIMSSpecimenSourceCode], [SpecimenDateTime], [ReceivedDateTime], [HL7PriorityCode], [HL7SexCode], [ICD10ClinicalInfoCodes], [Therapy], [ClinicalInfo] FROM [OpenLDRData].[dbo].[Requests] WHERE [RequestID] IN ({{keys}}) ORDER BY [RequestID], [OBRSetID]"
+        );
+        assert_eq!(
+            s[0]["detailQueries"][1]["sql"],
+            "SELECT [RequestID] AS [__key], [RequestID], [OBRSetID], [OBXSetID], [OBXSubID], [LIMSObservationCode], [LIMSObservationDesc], [LIMSRptResult], [LIMSCodedValue], [HL7ResultTypeCode], [HL7AbnormalFlagCodes], [LIMSRptRange], [SIValue], [SIUnits] FROM [OpenLDRData].[dbo].[LabResults] WHERE [RequestID] IN ({{keys}}) ORDER BY [RequestID], [OBRSetID], [OBXSetID], [OBXSubID]"
+        );
+    }
+
+    #[test]
+    fn the_reference_statements_carry_the_tokens_once() {
+        let s = &reference_sets()[0];
+        let key = s["keyQuery"]["sql"].as_str().unwrap();
+        assert_eq!((key.matches("{{after}}").count(), key.matches("{{limit}}").count()), (1, 1), "{key}");
+        for d in s["detailQueries"].as_array().unwrap() {
+            let sql = d["sql"].as_str().unwrap();
+            assert_eq!(sql.matches("{{keys}}").count(), 1, "{sql}");
+            assert!(sql.starts_with("SELECT [RequestID] AS [__key], [RequestID], "), "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_v1_database_name_reaches_every_reference_statement() {
+        let v = reference_copy(json!({ "v1Db": "V1_X" })).unwrap();
+        let stmts = all_statements(v["sets"].as_array().unwrap());
+        assert_eq!(stmts.len(), 3);
+        for s in &stmts {
+            assert!(s.contains("[V1_X].[dbo].[") && !s.contains("OpenLDRData"), "{s}");
+        }
+        for bad in [json!("a]b"), json!("a b"), json!(""), json!("a'b"), json!(5), json!("x".repeat(65))] {
+            assert_eq!(reference_copy(json!({ "v1Db": bad })).unwrap_err(), "v1Db must be 1 to 64 letters, digits or underscores");
+        }
+    }
+
+    #[test]
+    fn the_prefix_is_a_literal_of_letters_and_digits() {
+        let msg = "requestIdPrefix must be 1 to 32 letters or digits";
+        let key = |p: &str| reference_copy(json!({ "requestIdPrefix": p })).unwrap()["sets"][0]["keyQuery"]["sql"].as_str().unwrap().to_string();
+        assert!(key("Ab9").contains(" LIKE 'Ab9%' AND "));
+        assert!(key(&"x".repeat(32)).contains(&format!("'{}%'", "x".repeat(32))));
+        for bad in ["T'Z", "'", "TZ%", "T_Z", "T[Z", "T Z", "", "caf\u{e9}", &"x".repeat(33)] {
+            assert_eq!(reference_copy(json!({ "requestIdPrefix": bad })).unwrap_err(), msg, "{bad}");
+        }
+        for bad in [json!(null), json!(5), json!(["TZ"])] {
+            assert_eq!(reference_copy(json!({ "requestIdPrefix": bad })).unwrap_err(), msg, "{bad}");
+        }
+        let e = crate::import_copy(&json!({ "options": { "role": "reference" } })).unwrap_err();
+        assert_eq!(e, msg);
+    }
+
+    #[test]
+    fn any_other_role_is_refused() {
+        for bad in [json!("Reference"), json!("x"), json!(""), json!(" reference"), json!(5), json!(true), json!({})] {
+            assert_eq!(reference_copy(json!({ "role": bad })).unwrap_err(), "role must be reference or left out", "{bad}");
+        }
+    }
+
+    #[test]
+    fn no_role_gives_the_source_copy_unchanged() {
+        let today = crate::import_copy(&json!({ "options": {} })).unwrap();
+        assert_eq!(today, copy(&default_options()));
+        // The reference options are not read without the role, even when they would be refused.
+        for o in [json!({ "role": null }), json!({ "v1Db": "a;b", "requestIdPrefix": "T'Z" })] {
+            let v = crate::import_copy(&json!({ "options": o })).unwrap();
+            assert_eq!(v.to_string(), today.to_string(), "{o}");
+        }
+    }
+
+    /// The text literals passed to a v1 row reader in the code of `src` outside its tests. A row
+    /// reader is a call of one of `readers`. `__key` is left out: CE puts it on every detail row.
+    fn columns_in(src: &str, readers: &[&str]) -> std::collections::BTreeSet<String> {
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        let bytes = code.as_bytes();
+        let mut out = std::collections::BTreeSet::new();
+        for reader in readers {
+            let call = format!("{reader}(");
+            for (at, _) in code.match_indices(&call) {
+                let before = code[..at].chars().last();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let (mut depth, mut i, mut lit) = (0usize, at + call.len() - 1, None::<usize>);
+                while i < bytes.len() {
+                    match (bytes[i], lit) {
+                        (b'"', None) => lit = Some(i + 1),
+                        (b'"', Some(from)) => {
+                            out.insert(code[from..i].to_string());
+                            lit = None;
+                        }
+                        (b'(', None) => depth += 1,
+                        (b')', None) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+        }
+        out.remove("__key");
+        out
+    }
+
+    /// The bracketed names a detail selects after `__key`.
+    fn columns_selected(sql: &str) -> Vec<String> {
+        let list = sql.split(" AS [__key], ").nth(1).unwrap().split(" FROM ").next().unwrap();
+        list.split(", ").map(|c| c.trim_start_matches('[').trim_end_matches(']').to_string()).collect()
+    }
+
+    #[test]
+    fn every_column_the_check_reads_from_a_twin_row_is_selected() {
+        // Every function or closure that reads a twin row column by name. A new one must be added here.
+        let readers = ["row.get", "text_of", "number_of", "js_text_of", "v1_cell", "own", "col", "numbers", "sorted_by", "order_key"];
+        let mut read = std::collections::BTreeSet::new();
+        for src in [include_str!("twin.rs"), include_str!("check_request.rs"), include_str!("check_results.rs"), include_str!("decode.rs")] {
+            read.extend(columns_in(src, &readers));
+        }
+        let s = &reference_sets()[0];
+        let requests = columns_selected(s["detailQueries"][0]["sql"].as_str().unwrap());
+        let results = columns_selected(s["detailQueries"][1]["sql"].as_str().unwrap());
+        let selected: std::collections::BTreeSet<String> = requests.iter().chain(&results).cloned().collect();
+        // The scan finds the columns: a scan that finds nothing would pass the check below.
+        assert!(read.len() >= 24, "{read:?}");
+        let missing: Vec<&String> = read.difference(&selected).collect();
+        assert!(missing.is_empty(), "read but not selected: {missing:?}");
+        let unread: Vec<&String> = selected.difference(&read).collect();
+        assert!(unread.is_empty(), "selected but never read: {unread:?}");
+        // decode.rs refuses a row without a text RequestID and reads the order columns as numbers.
+        for c in ["RequestID", "OBRSetID"] {
+            assert!(requests.contains(&c.to_string()) && results.contains(&c.to_string()), "{c}");
+        }
+        for c in ["OBXSetID", "OBXSubID"] {
+            assert!(results.contains(&c.to_string()), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_column_scan_finds_a_call_and_skips_a_longer_name() {
+        let src = "fn a() { text_of(row, \"Aa\"); my_col(\"Bb\"); col(\"Cc\"); row.get(\"__key\") }\n#[cfg(test)]\ncol(\"Dd\")";
+        let got: Vec<String> = columns_in(src, &["text_of", "col", "row.get"]).into_iter().collect();
+        assert_eq!(got, ["Aa", "Cc"]);
     }
 }

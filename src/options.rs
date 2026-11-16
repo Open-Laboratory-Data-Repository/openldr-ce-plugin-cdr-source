@@ -4,12 +4,29 @@ use crate::site::{site, SiteProfile};
 use crate::twin::{parse_poc_format, PocFormat};
 use serde_json::Value;
 
-/// Names of the three source databases.
+/// Names of the three source databases, and the v1 copy when the role is `reference`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOptions {
     pub data_db: String,
     pub global_db: String,
     pub dict_db: String,
+    pub reference: Option<ReferenceOptions>,
+}
+
+/// The v1 rows the check reads: the database and the request id prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceOptions {
+    pub v1_db: String,
+    /// Letters and digits only, so it sits in a SQL literal and a `LIKE` pattern as typed.
+    pub prefix: String,
+}
+
+fn reference_options(v: &Value) -> Result<ReferenceOptions, String> {
+    let prefix = match v.get("requestIdPrefix") {
+        Some(Value::String(s)) if (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()) => s.clone(),
+        _ => return Err("requestIdPrefix must be 1 to 32 letters or digits".to_string()),
+    };
+    Ok(ReferenceOptions { v1_db: db_name(v, "v1Db", "OpenLDRData")?, prefix })
 }
 
 fn db_name(v: &Value, key: &str, default: &str) -> Result<String, String> {
@@ -26,12 +43,19 @@ fn db_name(v: &Value, key: &str, default: &str) -> Result<String, String> {
     }
 }
 
-/// Reads `dataDb`, `globalDb` and `dictDb`. Unknown names are ignored.
+/// Reads `dataDb`, `globalDb` and `dictDb`, and `role`. With `role` = `reference` it also reads
+/// `v1Db` and `requestIdPrefix`. Without a role those two are not read. Unknown names are ignored.
 pub fn parse_copy_options(v: &Value) -> Result<CopyOptions, String> {
+    let reference = match v.get("role") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s == "reference" => Some(reference_options(v)?),
+        Some(_) => return Err("role must be reference or left out".to_string()),
+    };
     Ok(CopyOptions {
         data_db: db_name(v, "dataDb", "DisalabData")?,
         global_db: db_name(v, "globalDb", "DisaGlobal")?,
         dict_db: db_name(v, "dictDb", "DisalabDict")?,
+        reference,
     })
 }
 

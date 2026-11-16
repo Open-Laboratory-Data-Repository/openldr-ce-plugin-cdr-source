@@ -40,6 +40,18 @@ pub use decode::source_decode;
 /// Names the v1 request id of each source key. See `check::source_twin_keys`.
 pub use check::source_twin_keys;
 
+#[cfg(test)]
+mod tests {
+    /// A text check of the build script, not of a built manifest: `node scripts/build.mjs` is
+    /// what proves the written file.
+    #[test]
+    fn the_manifest_names_the_decode_and_twin_keys_entrypoints() {
+        let script = include_str!("../scripts/build.mjs");
+        let want = "importSource: { connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' } },";
+        assert_eq!(script.matches(want).count(), 1);
+    }
+}
+
 // The Extism glue links wasm host imports that do not exist natively, so it is compiled only
 // for the wasm target. Native `cargo test` covers the pure functions above.
 #[cfg(target_arch = "wasm32")]
