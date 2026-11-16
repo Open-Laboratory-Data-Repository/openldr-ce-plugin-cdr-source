@@ -384,10 +384,11 @@ fn registration_texts(texts: &[TextRow]) -> RegistrationTexts {
 /// (ICD-10 code, diagnosis text) from the trimmed texts of frame 11 and frame 12. Frame 11 is
 /// clinical information, and an ICD-10 code only when it is code-shaped (`is_icd10_shaped`). A
 /// clinical text goes after the frame 12 text, joined by `; `, or alone when frame 12 is blank or
-/// missing. A blank frame 11 gives neither. Frame 12 is otherwise as it was.
+/// missing. A blank frame 11 gives no code and adds nothing to the frame 12 text: its `ICD10` is
+/// the empty text it printed before. Frame 12 is otherwise as it was.
 fn clinical_texts(frame_11: Option<String>, frame_12: Option<String>) -> (Option<String>, Option<String>) {
     match frame_11 {
-        Some(t) if is_icd10_shaped(&t) => (Some(t), frame_12),
+        Some(t) if is_empty(&t) || is_icd10_shaped(&t) => (Some(t), frame_12),
         Some(t) if !is_empty(&t) => match frame_12 {
             Some(d) if !is_empty(&d) => (None, Some(format!("{d}; {t}"))),
             _ => (None, Some(t)),
@@ -851,7 +852,8 @@ mod tests {
 
     #[test]
     fn a_blank_frame_11_gives_nothing() {
-        assert_eq!(frames(Some(b"  \0 \0\0  "), None), (Value::Null, Value::Null));
+        // No code and no clinical text. `ICD10` prints the empty text, as it did before the fix.
+        assert_eq!(frames(Some(b"  \0 \0\0  "), None), (json!(""), Value::Null));
     }
 
     #[test]
@@ -861,7 +863,7 @@ mod tests {
         assert_eq!(frames(None, Some(b"  \0 ")), (Value::Null, json!("")));
         // Beside a code or a blank frame 11, frame 12 is the diagnosis text as before.
         assert_eq!(frames(Some(b"A09"), Some(b"Pneumonia")), (json!("A09"), json!("Pneumonia")));
-        assert_eq!(frames(Some(b" \0 "), Some(b"Pneumonia")), (Value::Null, json!("Pneumonia")));
+        assert_eq!(frames(Some(b" \0 "), Some(b"Pneumonia")), (json!(""), json!("Pneumonia")));
         assert_eq!(frames(None, Some(b" Pneumonia ")), (Value::Null, json!("Pneumonia")));
     }
 

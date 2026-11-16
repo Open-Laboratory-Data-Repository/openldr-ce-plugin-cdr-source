@@ -582,9 +582,9 @@ class Facts:
     @property
     def clinical_frames(self):
         """The gate of `frame-11-clinical-info`: the request has a frame 11 row whose text is not
-        code-shaped (`is_icd10_shaped`), blank or a clinical text. Then (frame 11 text, frame 12
-        text or None). Else None."""
-        if not self.readable or self.frames is None or self.frames[0] is None or is_icd10_shaped(self.frames[0]):
+        blank and not code-shaped (`is_icd10_shaped`): a clinical text. Then (frame 11 text, frame
+        12 text or None). Else None. A blank or code-shaped frame 11 moves nothing."""
+        if not self.readable or self.frames is None or not self.frames[0] or is_icd10_shaped(self.frames[0]):
             return None
         return self.frames
 
@@ -3450,11 +3450,11 @@ def context_9_to_13(f):
 # The tool filed the text of registration frame 11 as the ICD-10 code. The plugin reads it as
 # clinical information, and as the code only when it is code-shaped (`clinical_texts` in
 # `src/request.rs`): the request's `ICD10` is then null and its `ClinicalDiagnosisText` is the
-# frame 12 text, `; `, the frame 11 text, or the one of them that is not blank; a blank frame 11
-# gives neither. The payload's `clinical_info` and `icd10_codes` and each ServiceRequest's `note`
-# follow. The rule is gated on the request's own text rows (`Facts.clinical_frames`) and works each
-# value out again from them, and `frame_11_wrong` checks every request in the gate, whether or not
-# a field differs. A code-shaped frame 11 moves nothing, so it is outside the gate and any
+# frame 12 text, `; `, the frame 11 text, or the frame 11 text alone when frame 12 is blank. The
+# payload's `clinical_info` and `icd10_codes` and each ServiceRequest's `note` follow. The rule is
+# gated on the request's own text rows (`Facts.clinical_frames`) and works each value out again
+# from them, and `frame_11_wrong` checks every request in the gate, whether or not a field
+# differs. A blank or code-shaped frame 11 moves nothing, so it is outside the gate and any
 # difference there fails.
 
 FRAME11_FAULT = 'frame-11-clinical-info'
@@ -3465,7 +3465,7 @@ def frame_texts(frames):
     """(ICD10, ClinicalDiagnosisText) as `clinical_texts` in `src/request.rs` gives them from
     (frame 11 text, frame 12 text), each already trimmed or None."""
     f11, f12 = frames
-    if f11 is not None and is_icd10_shaped(f11):
+    if f11 is not None and (not f11 or is_icd10_shaped(f11)):
         return f11, f12
     if f11:
         return None, f'{f12}; {f11}' if f12 else f11
@@ -3507,7 +3507,7 @@ def frame_note_holds(f, path, info):
 
 
 def frame_11_clinical_info(f):
-    """The request has a frame 11 row that is not code-shaped (`Facts.clinical_frames`). Its
+    """The request has a frame 11 row that is a clinical text (`Facts.clinical_frames`). Its
     `ICD10` and each lab request's `icd10_codes` are null. Its `ClinicalDiagnosisText` is what
     `frame_texts` gives, and the tool's side there is the frame 12 text, as the rows give it; the
     tool's `ICD10` is the frame 11 text. Each lab request's `clinical_info` is

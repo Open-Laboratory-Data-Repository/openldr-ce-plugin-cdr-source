@@ -3323,16 +3323,20 @@ test('frame-11-clinical-info: frame 12 comes first, joined by a semicolon, and a
   assert.equal(frameRun(clinical('Cough', ''), clinical(null, '; Cough'), { texts: blank12 }).status, 1);
 });
 
-test('frame-11-clinical-info: a blank frame 11 gives no code, and the diagnosis text stays', () => {
-  const blank = [textRow(11, '  \0 \0  '), textRow(12, 'Pneumonia')];
-  const ok = frameRun(clinical('', 'Pneumonia'), clinical(null, 'Pneumonia'), { texts: blank });
-  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.match(ok.stdout, /allowed frame-11-clinical-info: requests 1, fields 1/);
-  // The empty code kept is a request that did not move.
-  const kept = frameRun(clinical('', 'Pneumonia'), clinical('', 'Pneumonia'), { texts: blank });
-  assert.equal(kept.status, 1, kept.stdout);
-  assert.match(kept.stdout, frameNotHeld(1));
-  assert.equal(frameRun(clinical('', 'Pneumonia'), clinical(null, null), { texts: blank }).status, 1);
+test('frame-11-clinical-info: a blank frame 11 moves nothing, and a move there fails', () => {
+  // Spaces and NULs: the tool and the plugin print the empty text as the ICD-10 code.
+  for (const texts of [[textRow(11, '  \0 \0  '), textRow(12, 'Pneumonia')], [textRow(11, '  \0 \0  ')]]) {
+    const text = texts.length > 1 ? 'Pneumonia' : null;
+    const same = frameRun(clinical('', text), clinical('', text), { texts });
+    assert.equal(same.status, 0, same.stdout + same.stderr);
+    assert.match(same.stdout, /allowed frame-11-clinical-info: requests 0, fields 0/);
+    assert.match(same.stdout, frameNotHeld(0));
+    // The empty code printed as null is a move this fault does not make.
+    const moved = frameRun(clinical('', text), clinical(null, text), { texts });
+    assert.equal(moved.status, 1, moved.stdout);
+    assert.match(moved.stdout, /differs 1 of 1  \.ICD10 /);
+    assert.equal(frameRun(clinical('', text), clinical('', 'Made up'), { texts }).status, 1);
+  }
 });
 
 test('frame-11-clinical-info: a gated request that did not move fails', () => {
@@ -3378,11 +3382,10 @@ test('frame-11-clinical-info: each lab request holds the clinical text and no co
   const still = run(tool, labs(['Fever and cough', null], [null, 'Fever and cough']));
   assert.equal(still.status, 1, still.stdout);
   assert.match(still.stdout, frameNotHeld(1));
-  // A blank diagnosis text falls back to the request's clinical diagnosis, as the payload reads it.
-  const blank = { request: { ts: clinical('', null, { ClinicalDiagnosis: 'ZZDIA' }), rs: clinical(null, null, { ClinicalDiagnosis: 'ZZDIA' }) } };
-  const texts = [textRow(11, ' ')];
-  assert.equal(run(labs(['ZZDIA', null]), labs(['ZZDIA', null]), { also: blank, texts }).status, 0);
-  assert.equal(run(labs(['ZZDIA', null]), labs([null, null]), { also: blank, texts }).status, 1);
+  // The tool's clinical diagnosis from the registration gives way to the frame 11 text.
+  const diag = { request: { ts: clinical('Fever and cough', null, { ClinicalDiagnosis: 'ZZDIA' }), rs: clinical(null, 'Fever and cough', { ClinicalDiagnosis: 'ZZDIA' }) } };
+  assert.equal(run(labs(['ZZDIA', 'Fever and cough']), labs(['Fever and cough', null]), { also: diag }).status, 0);
+  assert.equal(run(labs(['ZZDIA', 'Fever and cough']), labs(['ZZDIA', null]), { also: diag }).status, 1);
 });
 
 /** A FHIR stage of a Patient and one ServiceRequest per note given, `null` for none. */
