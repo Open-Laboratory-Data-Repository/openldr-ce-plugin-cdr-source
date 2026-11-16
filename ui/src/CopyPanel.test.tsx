@@ -422,6 +422,7 @@ describe('R35: a yes to read again sends exactly what was asked', () => {
     expect((byId('opt-dictDb') as HTMLInputElement).readOnly).toBe(true);
     type('opt-dictDb', 'OtherDict');
     expect(disabled('copy-connector')).toBe(true);
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     await act(async () => { answer({ changedSets: ['requests'] }); });
     await screen.findByTestId('copy-reread-dialog');
     // The step is open: the same holds.
@@ -635,12 +636,15 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     // A call that fails.
     sheetStart();
     expect(line().textContent).toBe('Starting…');
+    // The list is read again first (P6 fix 1), so the call goes out a moment later.
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     await act(async () => { settle.reject(new Error('no room on the disk')); });
     await screen.findByTestId('copy-start-error');
     expect(line().textContent).toBe('');
     // A call that works: the sheet closes.
     sheetStart();
     expect(line().textContent).toBe('Starting…');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
     await act(async () => { settle.resolve({ run: copy({ status: 'queued' }) }); });
     await waitFor(() => expect(query('copy-sheet')).toBeNull());
     expect(start).toHaveBeenCalledTimes(2);
@@ -767,6 +771,7 @@ describe('R33: focus after a start call', () => {
     await openNew();
     pickConnector('ms');
     sheetStart();
+    await waitFor(() => expect(call.start).toHaveBeenCalledTimes(1));
     await act(async () => { call.settle().resolve({ run: copy({ status: 'queued' }) }); });
     await waitFor(() => expect(query('copy-sheet')).toBeNull());
     await waitFor(() => expect(active()).toBe(byId('page-actions')));
@@ -778,6 +783,7 @@ describe('R33: focus after a start call', () => {
     await openCopy();
     await openNew();
     sheetStart();
+    await waitFor(() => expect(call.start).toHaveBeenCalledTimes(1));
     await act(async () => { call.settle().reject(new Error('no room on the disk')); });
     await screen.findByTestId('copy-start-error');
     await waitFor(() => expect(active()).toBe(byId('copy-sheet-actions')));
@@ -1095,5 +1101,78 @@ describe('sources and one reference (P6)', () => {
     const sheet = await screen.findByTestId('copy-sheet');
     expect(within(sheet).getByRole('heading').textContent).toBe('Reference: Second source server');
     expect(valueOf(byId('opt-kind'))).toBe('openldr-v1');
+  });
+
+  // P6 fix 1, I1: the rules are tested against a fresh list before a read starts.
+  describe('the rules hold against a fresh list', () => {
+    /** The list as the page first reads it, then the list a second tab has since made. */
+    const staleThen = (first: PluginCopyRun[], later: PluginCopyRun[] | 'fails') => {
+      let calls = 0;
+      return vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return first;
+        if (later === 'fails') throw new Error('LIST_DOWN');
+        return later;
+      });
+    };
+    async function startReferenceOn(list: ReturnType<typeof staleThen>) {
+      const start = vi.fn(async () => ({ run: copy({ id: 'cp9', connectorId: 'ms3', status: 'queued', options: { role: 'reference', requestIdPrefix: 'X' } }) }));
+      setup({ list, start, status: async () => null }, [ms, other, third]);
+      await openCopy();
+      await openNew();
+      pickConnector('ms3');
+      chooseOption(byId('opt-role'), 'reference');
+      type('opt-requestIdPrefix', 'TZDISA');
+      sheetStart();
+      return start;
+    }
+
+    it('does not start a second reference that another tab added, says why, and refreshes the table', async () => {
+      const start = await startReferenceOn(staleThen([src], [src, refRow]));
+      await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('There is already a reference. A site has at most one.'));
+      expect(start).not.toHaveBeenCalled();
+      // The table behind the sheet was read again.
+      expect(byId('copy-row-cp2')).toBeTruthy();
+    });
+
+    it('does not start a reference beside an OpenLDR v1 source that another tab added', async () => {
+      const v1Source = copy({ id: 'cp7', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1' } });
+      const start = await startReferenceOn(staleThen([src], [src, v1Source]));
+      await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('A source is OpenLDR v1, so the site can have no reference.'));
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('does not start when the list cannot be read, and says so', async () => {
+      const start = await startReferenceOn(staleThen([src], 'fails'));
+      await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('The list of sources could not be read, so nothing was started. Try again.'));
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('starts as before when the fresh list still allows it', async () => {
+      const start = await startReferenceOn(staleThen([src], [src]));
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    });
+
+    it('says the unreadable-list sentence in French and Portuguese', async () => {
+      for (const [locale, text] of [['fr', /liste des sources/], ['pt', /lista de origens/]] as const) {
+        const { bundles } = await import('./i18n');
+        expect(bundles[locale]['copy.listUnreadable']).toMatch(text);
+        expect(bundles[locale]['copy.listUnreadable']).not.toBe(bundles.en['copy.listUnreadable']);
+      }
+    });
+  });
+
+  // K12: the row menu is the last column, and stays in view when the table scrolls sideways.
+  it('keeps the row menu in view: its header and cell stick to the right edge with a background', async () => {
+    setup({ list: async () => [src, refRow] }, [ms, other]);
+    await openCopy();
+    const heads = within(byId('copy-table')).getAllByRole('columnheader');
+    const lastHead = heads[heads.length - 1]!;
+    const cell = byId('copy-menu-cp1').closest('td')!;
+    for (const el of [lastHead, cell]) {
+      expect(el.className).toMatch(/\bsticky\b/);
+      expect(el.className).toMatch(/\bright-0\b/);
+      expect(el.className).toMatch(/\bbg-background\b/);
+    }
   });
 });

@@ -57,7 +57,7 @@ describe('the marketplace readme', () => {
   });
 
   it('claims the laboratory picker only for a server that sends counts per laboratory (P5)', () => {
-    expect(guide).toMatch(/only when OpenLDR reports counts for each testing laboratory/);
+    expect(guide).toMatch(/only when OpenLDR reports counts for each laboratory/);
     expect(guide).not.toMatch(/source-wide totals only/);
   });
 });

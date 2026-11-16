@@ -51,6 +51,10 @@ describe('laboratory browser', () => {
 
   it('switches counts and outcome labels between laboratories and the source total', async () => {
     await open();
+    // P6 fix 1, I4: the first view is All laboratories, with the run's own counts.
+    expect(screen.getByTestId('check-lab-current').textContent).toBe('All laboratories');
+    expect(screen.getByTestId('check-count-saved').textContent).toContain('22');
+    await choose('Select Alpha laboratory · LAB-A');
     expect(screen.getByTestId('check-count-saved').textContent).toContain('10');
     await choose('Select Beta laboratory · LAB-B');
     expect(screen.getByTestId('check-lab-current').textContent).toContain('Beta laboratory');
@@ -101,6 +105,8 @@ describe('laboratory browser', () => {
 
   it('draws one laboratory by its code, and counts it as one (P6)', async () => {
     await open(withLabs([bare('TDS', 30)]) as ReturnType<typeof grouped>);
+    expect(screen.getByTestId('check-lab-current').textContent).toBe('All laboratories');
+    await choose('Select TDS');
     expect(screen.getByTestId('check-lab-current').textContent).toBe('TDS');
     expect(screen.getByTestId('check-count-read').textContent).toContain('30');
     expect(screen.getByTestId('check-lab-footer').textContent).toContain('1 laboratory');
@@ -119,6 +125,7 @@ describe('laboratory browser', () => {
 
   it('draws a run whose only entry has no code as the unassigned laboratory (P6)', async () => {
     await open(withLabs([bare(null, 30)]) as ReturnType<typeof grouped>);
+    await choose('Select Unassigned laboratory');
     expect(screen.getByTestId('check-lab-current').textContent).toBe('Unassigned laboratory');
     expect(screen.getByTestId('check-lab-footer').textContent).toContain('0 laboratories');
   });
@@ -127,5 +134,21 @@ describe('laboratory browser', () => {
     await open(withLabs([]) as ReturnType<typeof grouped>);
     expect(screen.queryByTestId('check-lab-picker')).toBeNull();
     expect(screen.getByTestId('check-count-read').textContent).toContain('30');
+  });
+
+  // P6 fix 1, I4: a chosen laboratory that leaves the run's list sends the picker back to All.
+  it('goes back to All laboratories when the chosen code leaves the list', async () => {
+    let run = { ...grouped(), status: 'running' as const };
+    setupFake({ copies: [copyRun()], check: { list: async () => [run], status: async () => run } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await screen.findByTestId('check-laboratory-browser');
+    await choose('Select Beta laboratory · LAB-B');
+    expect(screen.getByTestId('check-lab-current').textContent).toContain('Beta laboratory');
+    run = { ...run, laboratories: run.laboratories.filter(lab => lab.code !== 'LAB-B') };
+    await waitFor(() => expect(screen.getByTestId('check-lab-current').textContent).toBe('All laboratories'));
+    expect(screen.getByTestId('check-count-read').textContent).toContain('30');
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
   });
 });

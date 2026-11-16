@@ -12,11 +12,11 @@ The TypeScript contract is in `ui/src/api.ts`.
 
 Each entry has:
 
-- `code`, the testing laboratory code from the source request, or null when unassigned.
+- `code`, the laboratory code from the source request, or null when unassigned.
 - `name`, an optional display name. Without it, the UI displays the code.
 - `counts.read`, `saved`, `held`, `failed`, and `labels`, using the overall count definitions.
 
-Return one entry per distinct testing laboratory code, including an unassigned entry when needed.
+Return one entry per distinct laboratory code, including an unassigned entry when needed.
 The overall `run.counts` continues to describe the entire source.
 Laboratory count changes need the same saved cursor boundary as overall count changes.
 
@@ -27,7 +27,7 @@ number, as many as the site profile says (`src/site.rs`, `lab_code_len`). CE cou
 A host that does not return `laboratories` still works: the UI draws no picker and no notice,
 and the counts shown are the source totals.
 It never builds a laboratory group from `run.options.labCode`.
-A configured code is not proof of each request's testing laboratory.
+A configured code is not proof of each request's laboratory.
 
 The UI does not inspect clinical values or change how requests are attributed.
 The summary export remains source-wide, and its menu label says so. It adds one row per

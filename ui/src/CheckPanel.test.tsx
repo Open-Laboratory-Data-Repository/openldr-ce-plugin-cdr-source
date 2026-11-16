@@ -382,6 +382,20 @@ describe('the Check tab: fixes of P3', () => {
     expect((byId('check-opt-requestIdPrefix') as HTMLInputElement).value).toBe('TZDISA');
   });
 
+  // P6 fix 1, M2: the waiting line is true only while the reference is reading.
+  it('says what is true for a reference that stopped, failed or is being removed', async () => {
+    const lines: Record<string, RegExp> = {
+      stopped: /stopped.*Sources tab/s, failed: /failed.*Sources tab/s, deleting: /being removed/,
+    };
+    for (const [status, line] of Object.entries(lines)) {
+      const ref = copyRun({ id: 'cp4', connectorId: 'ms2', status: status as 'stopped', options: { role: 'reference', requestIdPrefix: 'X' } });
+      await openCheck({}, [source, ref]);
+      expect(byId('check-reference-waiting').textContent).toMatch(line);
+      expect(byId('check-reference-waiting').textContent).not.toMatch(/has not finished reading/);
+      cleanup();
+    }
+  });
+
   it('names a reference that has not finished, and does not start without it (P6)', async () => {
     const stoppedRef = copyRun({ id: 'cp4', connectorId: 'ms2', status: 'stopped', options: { role: 'reference', requestIdPrefix: 'X' } });
     await openCheck({}, [source, stoppedRef]);

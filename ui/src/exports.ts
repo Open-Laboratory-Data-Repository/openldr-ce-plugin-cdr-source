@@ -47,9 +47,9 @@ export function withLaboratory(kind: string, laboratory: string | null): string 
   return code ? `${kind}-${code}` : kind;
 }
 
-export const listHeader = () => [t('export.col.request'), t('export.col.why'), t('export.col.errorCode'), t('export.col.heldAt')];
+export const listHeader = () => [t('export.col.request'), t('check.lab.label'), t('export.col.why'), t('export.col.errorCode'), t('export.col.heldAt')];
 
-export const listRow = (r: HeldRow): string[] => [r.key, whyOf(r), r.error ?? '', r.heldAt];
+export const listRow = (r: HeldRow): string[] => [r.key, r.laboratory ?? '', whyOf(r), r.error ?? '', r.heldAt];
 
 export const findingsHeader = () => [
   t('export.col.request'), t('export.col.kind'), t('export.col.severity'), t('export.col.rule'),

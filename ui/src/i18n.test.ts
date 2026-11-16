@@ -254,4 +254,18 @@ describe('page strings', () => {
     // OpenLDR v1 is a name, the same in every language.
     expect(new Set(['en', 'fr', 'pt'].map((l) => bundles[l as 'en']['options.kind.openldrV1']))).toEqual(new Set(['OpenLDR v1']));
   });
+
+  // P6 fix 1, M1: the code is the laboratory that registered the request, not a testing laboratory.
+  it('never says testing laboratory, in any language', async () => {
+    const BANNED = /testing laborator|laboratoire exécutant|laborat[oó]rio executor|exécutant|executor/i;
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      for (const [key, value] of Object.entries(bundles[locale])) expect(value, `${locale} ${key}`).not.toMatch(BANNED);
+    }
+  });
+
+  it('has the sentences for a reference that stopped, failed or is being removed, in every language (P6 fix 1)', () => {
+    const keys = ['check.referenceStopped', 'check.referenceFailed', 'check.referenceRemoving', 'copy.listUnreadable'];
+    for (const locale of ['en', 'fr', 'pt'] as const) expect(keys.filter((k) => !bundles[locale][k]), locale).toEqual([]);
+    for (const locale of ['fr', 'pt'] as const) expect(keys.filter((k) => bundles[locale][k] === bundles.en[k]), locale).toEqual([]);
+  });
 });

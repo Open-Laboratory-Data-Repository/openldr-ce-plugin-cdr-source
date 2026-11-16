@@ -50,7 +50,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [copyId, setCopyId] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   // A laboratory code from the source's last check, or ALL_LABS.
-  const [lab, setLab] = useState<string>(ALL_LABS);
+  const [labPick, setLab] = useState<string>(ALL_LABS);
   const [offset, setOffset] = useState(0);
   const [pageSize, setPageSize] = useState(PAGE);
   const [page, setPage] = useState<{ rows: HeldRow[]; total: number } | null>(null);
@@ -73,6 +73,12 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const opener = useRef<HTMLElement | null>(null);
   // The key of the row last opened: where focus goes back when the sheet closes.
   const lastKey = useRef<string | null>(null);
+  // The laboratory in force: the one picked, while this source's last check still holds its code.
+  // When the run's list no longer holds it (it was emptied, or the code is gone) the filter is All,
+  // so the next request carries no laboratory and the control is not left behind.
+  const shownLabs = runs.find((r) => r.copyId === copyId)?.laboratories;
+  const lab = labPick === ALL_LABS || (shownLabs?.some((l) => l.code === labPick) ?? false) ? labPick : ALL_LABS;
+  useEffect(() => { if (lab !== labPick) { setLab(ALL_LABS); setOffset(0); } }, [lab, labPick]);
   const copyRef = useRef(copyId);
   copyRef.current = copyId;
 

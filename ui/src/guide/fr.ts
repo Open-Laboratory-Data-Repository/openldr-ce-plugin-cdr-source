@@ -86,9 +86,9 @@ export const fr: Guide = {
     {
       id: 'read-counts',
       title: 'Lire les compteurs',
-      lead: 'Les chiffres couvrent toute la source, ou un seul laboratoire exécutant quand vous en choisissez un.',
+      lead: 'Les chiffres couvrent toute la source, ou un seul laboratoire quand vous en choisissez un.',
       blocks: [
-        { para: ['Le sélecteur ', { ui: 'check.lab.label' }, ' apparaît au-dessus des chiffres seulement quand OpenLDR fournit les chiffres de chaque laboratoire exécutant. Ouvrez-le pour rechercher et choisir un laboratoire sur ordinateur ou téléphone. Choisissez ', { ui: 'check.lab.all' }, ' pour les totaux de toute la source. ', { ui: 'check.lab.unassigned' }, ' regroupe les demandes sans code de laboratoire exécutant. Sans ces chiffres, la page affiche les totaux de toute la source, sans sélecteur.'] },
+        { para: ['Le sélecteur ', { ui: 'check.lab.label' }, ' apparaît au-dessus des chiffres seulement quand OpenLDR fournit les chiffres de chaque laboratoire. Ouvrez-le pour rechercher et choisir un laboratoire sur ordinateur ou téléphone. Choisissez ', { ui: 'check.lab.all' }, ' pour les totaux de toute la source. ', { ui: 'check.lab.unassigned' }, ' regroupe les demandes sans code de laboratoire. Sans ces chiffres, la page affiche les totaux de toute la source, sans sélecteur.'] },
         { terms: [
           { term: [{ ui: 'check.count.read' }], text: ['Le nombre de demandes que la vérification a lues dans la source jusqu’ici.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Ces demandes sont passées et sont enregistrées dans OpenLDR.'] },

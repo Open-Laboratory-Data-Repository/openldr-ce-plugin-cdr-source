@@ -86,9 +86,9 @@ export const pt: Guide = {
     {
       id: 'read-counts',
       title: 'Ler as contagens',
-      lead: 'As contagens abrangem toda a origem, ou um só laboratório executor quando escolhe um.',
+      lead: 'As contagens abrangem toda a origem, ou um só laboratório quando escolhe um.',
       blocks: [
-        { para: ['O seletor ', { ui: 'check.lab.label' }, ' aparece por cima das contagens só quando o OpenLDR fornece as contagens de cada laboratório executor. Abra-o para procurar e escolher um laboratório no computador ou no telemóvel. Escolha ', { ui: 'check.lab.all' }, ' para os totais de toda a origem. ', { ui: 'check.lab.unassigned' }, ' agrupa os pedidos sem código de laboratório executor. Sem essas contagens, a página mostra os totais de toda a origem, sem seletor.'] },
+        { para: ['O seletor ', { ui: 'check.lab.label' }, ' aparece por cima das contagens só quando o OpenLDR fornece as contagens de cada laboratório. Abra-o para procurar e escolher um laboratório no computador ou no telemóvel. Escolha ', { ui: 'check.lab.all' }, ' para os totais de toda a origem. ', { ui: 'check.lab.unassigned' }, ' agrupa os pedidos sem código de laboratório. Sem essas contagens, a página mostra os totais de toda a origem, sem seletor.'] },
         { terms: [
           { term: [{ ui: 'check.count.read' }], text: ['O número de pedidos que a verificação já leu da origem.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Estes pedidos passaram e estão guardados no OpenLDR.'] },

@@ -3,7 +3,7 @@ import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun, HeldItem, HeldRow } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
-import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions } from './testing/ui';
+import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions, valueOf } from './testing/ui';
 import { requestRows } from './exports';
 import { ALL_LABS, BIG_EXPORT } from './HeldPanel';
 
@@ -485,10 +485,10 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
       expect(input.filename).toMatch(/^held-requests-\d{4}-\d{2}-\d{2}\.csv$/);
       expect(input.mime).toBe('text/csv');
       const lines = parseCsv(input.text);
-      expect(lines[0]).toEqual(['Request', 'Why', 'Error code', 'Held at']);
+      expect(lines[0]).toEqual(['Request', 'Laboratory', 'Why', 'Error code', 'Held at']);
       expect(lines).toHaveLength(251);
-      expect(lines[1]).toEqual(['REQ0001', 'Held by check', '', '2026-11-16T08:10:00.000Z']);
-      expect(lines[250]).toEqual(["'=EVIL()", 'Error: NO_GROUP', 'NO_GROUP', '2026-11-16T08:10:00.000Z']);
+      expect(lines[1]).toEqual(['REQ0001', '', 'Held by check', '', '2026-11-16T08:10:00.000Z']);
+      expect(lines[250]).toEqual(["'=EVIL()", '', 'Error: NO_GROUP', 'NO_GROUP', '2026-11-16T08:10:00.000Z']);
       for (const spy of spies) expect(spy).not.toHaveBeenCalled();
     } finally {
       for (const spy of spies) spy.mockRestore();
@@ -770,5 +770,49 @@ describe('the Held back tab: laboratories (P6)', () => {
     choose('held-copy', 'cp3');
     await waitFor(() => expect(held).toHaveBeenLastCalledWith({ copyId: 'cp3', offset: 0, limit: 25 }));
     expect(readOptions(byId('held-lab'))).toEqual([[ALL_LABS, 'All laboratories'], ['MBY', 'MBY']]);
+  });
+
+  // P6 fix 1, I3.
+  it('goes back to all laboratories when the run no longer holds the code chosen', async () => {
+    const four = { ...withLabs(['TDS', 'MBY', 'ABC', 'XYZ']), status: 'running' as const };
+    let current: CheckRun = four;
+    const held = heldByLab(labRows);
+    await openHeld({ list: async () => [current], status: async () => current, held });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    choose('held-lab', 'TDS');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    // The check starts again: the run has no laboratories yet.
+    current = { ...four, laboratories: [] };
+    await waitFor(() => expect(screen.queryByTestId('held-lab')).toBeNull());
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    expect(held.mock.calls[held.mock.calls.length - 1]![0]).not.toHaveProperty('laboratory');
+    // Nothing is held back as "filtered": the list is the whole list.
+    expect(screen.queryByTestId('held-empty')).toBeNull();
+  });
+
+  it('goes back to all laboratories when the run still has laboratories but not the code chosen', async () => {
+    const four = { ...withLabs(['TDS', 'MBY']), status: 'running' as const };
+    let current: CheckRun = four;
+    const held = heldByLab(labRows);
+    await openHeld({ list: async () => [current], status: async () => current, held });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    choose('held-lab', 'TDS');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    current = { ...four, laboratories: withLabs(['MBY']).laboratories };
+    await waitFor(() => expect(valueOf(byId('held-lab'))).toBe(ALL_LABS));
+    await waitFor(() => expect(held.mock.calls[held.mock.calls.length - 1]![0]).not.toHaveProperty('laboratory'));
+  });
+
+  // P6 fix 1, M4.
+  it('puts a Laboratory column after the request column in the list export, empty when there is none', async () => {
+    const run = withLabs(['TDS']);
+    const download = saver();
+    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows) }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    pick('held-export-list');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    const lines = parseCsv(download.mock.calls[0]![0].text);
+    expect(lines[0]!.slice(0, 2)).toEqual(['Request', 'Laboratory']);
+    expect(lines.slice(1).map((l) => [l[0], l[1]])).toEqual([['A1', 'TDS'], ['B1', 'MBY'], ['C1', '']]);
   });
 });

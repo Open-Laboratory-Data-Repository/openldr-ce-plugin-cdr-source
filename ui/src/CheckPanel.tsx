@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { LoadingState } from '@/components/ui/spinner';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { cn } from '@/lib/cn';
-import { api, canRestartCheck, canStopCheck, checkApi, copyApi, filesApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun } from './api';
+import { api, canRestartCheck, canStopCheck, checkApi, copyApi, filesApi, isCheckLive, isReferenceCopy, type AllowedConnector, type CheckRun, type CopyRun, type CopyStatus } from './api';
 import { decodeProblems, fromDecodeOptions, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
 import { checkStatusName, errorText } from './names';
@@ -17,6 +17,12 @@ import { DotsMenu, MenuItem, Dot, FieldCell, FieldLabel, FormGrid, Help, Note, P
 import { usePageActions, type PageAction } from './menu';
 import { LaboratoryBrowser } from './LaboratoryBrowser';
 import { saveCsv, summaryHeader, summaryRows } from './exports';
+
+/** What is true of a reference that is not completed. The waiting line is for one that is reading;
+ *  a reference that stopped, failed or is being removed will not finish by itself. */
+const REFERENCE_NOT_READY: Partial<Record<CopyStatus, string>> = {
+  stopped: 'check.referenceStopped', stopping: 'check.referenceStopped', failed: 'check.referenceFailed', deleting: 'check.referenceRemoving',
+};
 
 const FIELDS: Array<{ key: DecodeField; label: string; help?: string; choices?: Array<{ value: string; name: string }> }> = [
   { key: 'site', label: 'check.opt.site', choices: SITES.map((s) => ({ value: s, name: `check.site.${s}` })) },
@@ -336,7 +342,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                     ? <span className="text-warning" data-testid="check-references-many">{t('check.referencesMany')}</span>
                     : siteReference ? <span className="font-medium">{nameOf(siteReference.connectorId)}</span> : <span className="text-muted-foreground">{t('check.referenceNone')}</span>}
                 </span>
-                {siteReference && siteReference.status !== 'completed' ? <Help><span data-testid="check-reference-waiting">{t('check.referenceWaiting')}</span></Help> : null}
+                {siteReference && siteReference.status !== 'completed' ? <Help><span data-testid="check-reference-waiting">{t(REFERENCE_NOT_READY[siteReference.status] ?? 'check.referenceWaiting')}</span></Help> : null}
               </FieldCell>
             </FormGrid>
             <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="check-starting">{starting ? t('check.starting') : null}</div>

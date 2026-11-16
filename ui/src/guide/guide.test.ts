@@ -128,9 +128,9 @@ describe('quote', () => {
   // server that sends counts per laboratory, which today's OpenLDR does not.
   it('says the laboratory picker shows only when OpenLDR sends counts per laboratory', () => {
     const ONLY: Record<Locale, RegExp> = {
-      en: /only when OpenLDR reports counts for each testing laboratory/,
-      fr: /seulement quand OpenLDR fournit les chiffres de chaque laboratoire exécutant/,
-      pt: /só quando o OpenLDR fornece as contagens de cada laboratório executor/,
+      en: /only when OpenLDR reports counts for each laboratory/,
+      fr: /seulement quand OpenLDR fournit les chiffres de chaque laboratoire/,
+      pt: /só quando o OpenLDR fornece as contagens de cada laboratório/,
     };
     const CLAIM: Record<Locale, RegExp> = { en: /source-wide totals only/, fr: /uniquement les totaux de la source/, pt: /só mostra os totais da origem/ };
     for (const l of LOCALES) {

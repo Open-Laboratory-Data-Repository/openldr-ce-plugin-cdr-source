@@ -29,7 +29,7 @@ Each connector is a **Source** or the **Reference**. A source holds a lab system
 
 ## What the counts mean
 
-The counts cover the whole source. A Laboratory picker appears above them only when OpenLDR reports counts for each testing laboratory. It opens a searchable sheet, on desktop or phone. All laboratories shows the totals of the whole source. Unassigned laboratory keeps requests without a testing laboratory code separate. The summary export always covers the whole source, and adds one row for each laboratory.
+The counts cover the whole source. A Laboratory picker appears above them only when OpenLDR reports counts for each laboratory. It opens a searchable sheet, on desktop or phone. All laboratories shows the totals of the whole source. Unassigned laboratory keeps requests without a laboratory code separate. The summary export always covers the whole source, and adds one row for each laboratory.
 
 | Count | What it means for the request |
 |-------|-------------------------------|

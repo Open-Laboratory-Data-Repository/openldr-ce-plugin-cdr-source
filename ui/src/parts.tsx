@@ -146,6 +146,9 @@ export function usePaged<T>(rows: T[], start = 25) {
  *  the last row, and its row hover. */
 export const TABLE_HEAD = 'sticky top-0 z-10 bg-background';
 export const TABLE_BODY = '[&_tr:last-child]:border-b';
+/** The last column of a table whose cells are a row's menu: it sticks to the right edge of the
+ *  scroll wrapper, with the page background behind it so the cells it passes over do not show. */
+export const STICKY_END = 'sticky right-0 bg-background';
 export const TABLE_ROW = 'transition-colors hover:bg-[rgba(70,130,180,0.08)]';
 
 /** On a phone a table in a sheet becomes a stack of blocks, each cell named by its column, so

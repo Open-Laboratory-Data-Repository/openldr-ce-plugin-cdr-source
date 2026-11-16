@@ -35,7 +35,7 @@ export function toCsv(header: readonly string[], rows: ReadonlyArray<readonly st
   return BOM + lines.join('\r\n') + '\r\n';
 }
 
-/** A fixed file name from a kind and today's date, never from a value: `held-requests-2026-11-16.csv`. */
+/** A file name from a kind and today's date, never from a patient value (a laboratory code is not one, and may follow the kind): `held-requests-2026-11-16.csv`. */
 export function fileName(kind: string, at: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${kind}-${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}.csv`;

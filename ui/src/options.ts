@@ -44,6 +44,16 @@ export function addRules(existing: ReadonlyArray<{ options: Record<string, strin
   };
 }
 
+/** The message key of the rule a new source or reference would break against this list, or null.
+ *  The three rules: at most one reference; no reference while a source is OpenLDR v1; no OpenLDR v1
+ *  source while a reference exists. `existing` must be a fresh list without the connector's own row. */
+export function ruleFailure(existing: ReadonlyArray<{ options: Record<string, string> }>, options: Record<string, string>): string | null {
+  const rules = addRules(existing);
+  if (options.role === 'reference') return rules.reference;
+  if (kindOf(options) === 'openldr-v1' && existing.some((c) => c.options.role === 'reference')) return 'options.why.referenceExists';
+  return null;
+}
+
 const DB_NAME = /^[A-Za-z0-9_]{1,64}$/;
 /** `reference_options`: letters and digits only, so the plugin can put it in its SQL as typed. */
 const REF_PREFIX = /^[A-Za-z0-9]{1,32}$/;

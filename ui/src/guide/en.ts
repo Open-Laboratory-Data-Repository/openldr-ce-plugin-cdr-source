@@ -86,9 +86,9 @@ export const en: Guide = {
     {
       id: 'read-counts',
       title: 'Read the counts',
-      lead: 'The counts cover the whole source, or one testing laboratory when you choose one.',
+      lead: 'The counts cover the whole source, or one laboratory when you choose one.',
       blocks: [
-        { para: ['A ', { ui: 'check.lab.label' }, ' picker appears above the counts only when OpenLDR reports counts for each testing laboratory. Tap it to find and select a laboratory on desktop or phone. Choose ', { ui: 'check.lab.all' }, ' for the totals of the whole source. ', { ui: 'check.lab.unassigned' }, ' keeps requests with no testing laboratory code separate. Without those counts, the page shows the totals of the whole source and no picker.'] },
+        { para: ['A ', { ui: 'check.lab.label' }, ' picker appears above the counts only when OpenLDR reports counts for each laboratory. Tap it to find and select a laboratory on desktop or phone. Choose ', { ui: 'check.lab.all' }, ' for the totals of the whole source. ', { ui: 'check.lab.unassigned' }, ' keeps requests with no laboratory code separate. Without those counts, the page shows the totals of the whole source and no picker.'] },
         { terms: [
           { term: [{ ui: 'check.count.read' }], text: ['The check has read this many requests from the source so far.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['These requests passed and are saved in OpenLDR.'] },

@@ -28,12 +28,14 @@ const labCount = (n: number) => (n === 1 ? t('check.lab.countOne') : t('check.la
 
 /** Uses reported laboratory groups only. Decode settings cannot identify a request's laboratory. */
 export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?: boolean }) {
-  const [selected, setSelected] = useState<string | null>();
+  // Opens on All laboratories: the run's own counts. A laboratory is chosen from there.
+  const [selected, setSelected] = useState<string | null>(null);
   const [sheetQuery, setSheetQuery] = useState('');
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const laboratories = run.laboratories ?? [];
-  const current = selected === null ? null : laboratories.find(lab => keyOf(lab) === selected) ?? laboratories[0] ?? null;
+  // A chosen code that has left the run's list goes back to All.
+  const current = selected === null ? null : laboratories.find(lab => keyOf(lab) === selected) ?? null;
   const name = current ? nameOf(current) : t('check.lab.all');
   const counts = current?.counts ?? run.counts ?? EMPTY_COUNTS;
   const labels = orderedLabels(counts.labels ?? {});

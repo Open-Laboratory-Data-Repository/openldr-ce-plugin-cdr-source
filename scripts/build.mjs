@@ -91,7 +91,7 @@ const manifest = {
   type: 'plugin',
   id,
   version: ver,
-  description: 'Copies a laboratory source database into OpenLDR.',
+  description: 'Imports a laboratory source database into OpenLDR and compares it with an OpenLDR v1 reference.',
   readme,
   license: 'Apache-2.0',
   compatibility: { ceVersion: '*' },
