@@ -84,7 +84,8 @@ There is one group per key, in the order of `keys`.
 - A held request carries its findings and no `resources`. No FHIR is built for it.
 - A request that is not held carries `resources`.
 - A request that cannot be decoded, or that gives no FHIR, carries `error` and no `resources`.
-  A request that cannot be decoded has no `check`.
+  A request that cannot be decoded has no `check`. A request that gives no FHIR still carries its
+  `check`, because the check runs before the FHIR step.
 
 ### The check
 

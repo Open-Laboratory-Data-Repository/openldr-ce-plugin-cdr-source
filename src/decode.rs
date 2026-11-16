@@ -150,7 +150,7 @@ fn decode_one(key: &str, page: &PageRows, dict: &Dictionaries, cb: &Codebook, tw
             add_mark(&mut list, verdict.status());
             json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list })
         }
-        Err(code) => json!({ "key": key, "held": false, "findings": findings, "error": code }),
+        Err(code) => json!({ "key": key, "held": false, "findings": findings, "check": check_json, "error": code }),
     }
 }
 
@@ -333,6 +333,8 @@ mod tests {
         assert_eq!(g["error"], json!("NO_LAB_REQUESTS"));
         assert!(g.as_object().unwrap().get("resources").is_none());
         assert_eq!(g["findings"], f["expected"]["audit"]["anomalies"]);
+        // The check ran before the FHIR step, so the group carries it.
+        assert_eq!(g["check"], json!({ "status": "unchecked" }));
     }
 
     #[test]
