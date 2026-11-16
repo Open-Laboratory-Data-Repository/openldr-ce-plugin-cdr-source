@@ -114,7 +114,7 @@ export const fr: Guide = {
         { steps: [
           ['Ouvrez l’onglet ', { ui: 'tab.held' }, '.'],
           ['Dans la première liste au-dessus du tableau, choisissez la source.'],
-          ['Pour ne voir qu’un motif, choisissez-le dans la seconde liste, par exemple ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '.'],
+          ['Pour ne voir qu’un motif, choisissez-le dans la seconde liste, par exemple ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '. Quand OpenLDR compte par laboratoire, une troisième liste, ', { ui: 'check.lab.label' }, ', montre les demandes d’un seul laboratoire.'],
           ['Choisissez un identifiant dans la colonne ', { ui: 'held.col.request' }, '.'],
           ['Lisez les ', { ui: 'held.findings' }, '. Chacun a une gravité, un message et les valeurs relevées.'],
           ['Lisez ', { ui: 'held.check' }, '. Les champs qui diffèrent viennent en premier.'],
@@ -127,13 +127,13 @@ export const fr: Guide = {
     {
       id: 'share',
       title: 'Partager les retenues',
-      lead: 'Chaque export enregistre un fichier CSV. Ouvrez le menu à trois points, choisissez l’export et gardez le fichier.',
+      lead: 'Chaque export enregistre un fichier CSV. Ouvrez le menu à trois points, choisissez l’export et gardez le fichier. Les exports des demandes retenues suivent les listes au-dessus du tableau. Si un laboratoire est choisi, le nom du fichier contient son code.',
       blocks: [
         { terms: [
-          { term: [{ ui: 'export.summary' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.check' }, '. Les quatre compteurs, la répartition, le statut, les heures de début et de fin, la source, la référence et les options de la vérification. Cet export couvre toujours toute la source, même si un seul laboratoire est sélectionné.'] },
-          { term: [{ ui: 'export.list' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. Une ligne par demande retenue pour le motif choisi : l’identifiant, le motif, le code d’erreur et le moment où elle a été retenue.'] },
+          { term: [{ ui: 'export.summary' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.check' }, '. Les quatre compteurs, la répartition, le statut, les heures de début et de fin, la source, la référence et les options de la vérification. Cet export couvre toujours toute la source, même si un seul laboratoire est sélectionné. Quand OpenLDR compte par laboratoire, il ajoute une ligne par laboratoire.'] },
+          { term: [{ ui: 'export.list' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. Une ligne par demande retenue pour le motif et le laboratoire choisis : l’identifiant, le motif, le code d’erreur et le moment où elle a été retenue.'] },
           { term: [{ ui: 'export.page' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. Les constats des demandes de la page affichée, avec seulement les champs et les résultats qui diffèrent.'] },
-          { term: [{ ui: 'export.all' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. La même chose pour toutes les demandes retenues du motif choisi. Au-delà de 50 000 demandes, la page demande d’abord. Choisissez ', { ui: 'export.bigYes' }, ' pour continuer, ou ', { ui: 'copy.cancel' }, ' pour arrêter. Pendant la lecture, le menu à trois points propose ', { ui: 'export.cancel' }, '. Choisissez-le pour arrêter. Rien n’est alors enregistré.'] },
+          { term: [{ ui: 'export.all' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. La même chose pour toutes les demandes retenues du motif et du laboratoire choisis. Au-delà de 50 000 demandes, la page demande d’abord. Choisissez ', { ui: 'export.bigYes' }, ' pour continuer, ou ', { ui: 'copy.cancel' }, ' pour arrêter. Pendant la lecture, le menu à trois points propose ', { ui: 'export.cancel' }, '. Choisissez-le pour arrêter. Rien n’est alors enregistré.'] },
           { term: [{ ui: 'export.request' }], text: ['Dans le menu à trois points d’une demande ouverte. Ses constats, et tous ses champs et résultats, y compris les identiques.'] },
         ] },
         { para: ['Ces fichiers contiennent des données de patients. Gardez-les comme tout dossier de patient, et ne les partagez qu’avec les personnes autorisées à les voir.'] },

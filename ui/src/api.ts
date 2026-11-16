@@ -39,18 +39,25 @@ export const canStopCopy = (s: CopyStatus): boolean => s === 'queued' || s === '
 // CE's main does not type them yet, so their shapes are pinned here.
 export type CheckStatus = 'queued' | 'running' | 'waiting' | 'stopping' | 'stopped' | 'completed' | 'failed';
 export interface CheckCounts { read: number; saved: number; held: number; failed: number; resources: number; labels: Record<string, number> }
-/** Reported by the check service. A null code keeps unassigned requests separate. */
+/** Reported by the check service, one entry per laboratory code (ui/LABORATORY-BROWSER.md). A
+ *  null code keeps requests with no laboratory code separate. CE sends no name today. */
 export interface CheckLaboratory { code: string | null; name?: string | null; counts: Pick<CheckCounts, 'read' | 'saved' | 'held' | 'failed' | 'labels'> }
 export interface CheckRun {
   id: string; copyId: string; referenceCopyId: string | null; status: CheckStatus;
   options: Record<string, string>; pageSize: number;
   counts: CheckCounts;
-  /** Optional until the host reports per-request laboratory groups. Never inferred from options. */
+  /** Absent on a CE that does not count by laboratory. Never inferred from options. */
   laboratories?: CheckLaboratory[];
   waiting: { since: string; attempt: number; error: string } | null;
   startedAt: string; updatedAt: string; finishedAt: string | null; lastError: string | null;
 }
-export interface HeldRow { copyId: string; key: string; runId: string; reason: 'held' | 'error'; label: string | null; error: string | null; heldAt: string }
+export interface HeldRow {
+  copyId: string; key: string; runId: string; reason: 'held' | 'error'; label: string | null; error: string | null; heldAt: string;
+  /** The request's laboratory code, or null when it has none. Absent on a CE that does not keep it. */
+  laboratory?: string | null;
+}
+/** What CE's held list filters by. `laboratory` is a code from the run's `laboratories`. */
+export interface HeldQuery { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string; offset: number; limit: number }
 /** `findings` and `check` are the plugin's own output, kept as it gave them. The page reads them with care. */
 export interface HeldItem extends HeldRow { findings: unknown; check: unknown }
 
@@ -59,11 +66,11 @@ interface CheckOps {
   list(): Promise<CheckRun[]>;
   status(runId: string): Promise<CheckRun | null>;
   stop(runId: string): Promise<CheckRun>;
-  held(input: { copyId: string; reason?: string; label?: string; offset: number; limit: number }): Promise<{ rows: HeldRow[]; total: number }>;
+  held(input: HeldQuery): Promise<{ rows: HeldRow[]; total: number }>;
   heldItem(input: { copyId: string; key: string }): Promise<HeldItem | null>;
   /** The same rows as `held`, in the same order, each with its findings and check. `limit` is 1
    *  to 200. Present on a CE that has it; absent on an older one. */
-  heldItems?(input: { copyId: string; reason?: 'held' | 'error'; label?: string; offset: number; limit: number }): Promise<{ items: HeldItem[]; total: number }>;
+  heldItems?(input: HeldQuery): Promise<{ items: HeldItem[]; total: number }>;
 }
 
 /** The check operations. A CE without them gives a plain error, which the tab shows. */
@@ -79,13 +86,13 @@ export const checkApi = {
   list: () => checks().list(),
   status: (runId: string) => checks().status(runId),
   stop: (runId: string) => checks().stop(runId),
-  held: (input: { copyId: string; reason?: string; label?: string; offset: number; limit: number }) => checks().held(input),
+  held: (input: HeldQuery) => checks().held(input),
   heldItem: (input: { copyId: string; key: string }) => checks().heldItem(input),
   /** Whether this CE has the batch read of held requests with their findings. */
   hasHeldItems: (): boolean => {
     try { return typeof checks().heldItems === 'function'; } catch { return false; }
   },
-  heldItems: (input: { copyId: string; reason?: 'held' | 'error'; label?: string; offset: number; limit: number }) => {
+  heldItems: (input: HeldQuery) => {
     const ops = checks();
     if (!ops.heldItems) throw new Error('NO_HELD_ITEMS');
     return ops.heldItems(input);

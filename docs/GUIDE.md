@@ -22,14 +22,14 @@ Each connector is a **Source** or the **Reference**. A source holds a lab system
 3. **Add the reference.** Do the same with the old repository's connector and **Reference**, whose kind is **OpenLDR v1**, and type the **Request id prefix**. Skip this when the site has none.
 4. **Run a check.** On the Processing tab, choose the source under **Source**. **Reference** shows the site's one reference, or says the site has none. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu.
 5. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
-6. **Work through held requests.** On the Feedback tab, choose a reason, open a request, and read its findings and how it compares with the reference. Differences come first.
-7. **Share what was held.** Each export in the dots menu saves a CSV file. These files hold patient values.
+6. **Work through held requests.** On the Feedback tab, choose a reason, and a **Laboratory** when OpenLDR counts by laboratory, open a request, and read its findings and how it compares with the reference. Differences come first.
+7. **Share what was held.** Each export in the dots menu saves a CSV file, and follows the lists above the table. With a laboratory chosen, the file name holds its code. These files hold patient values.
 8. **When something stops.** A reading that loses its link, or a check that hits a database fault, waits and tries again by itself. A check stops as failed after 5 tries. Fix the cause, then select **Start again**.
 9. **After a fix to the plugin.** If the fix changes how requests are decoded or which rules hold them, select **Start again** on the Processing tab. The check runs over the same source, and its database is not read. If the fix changes what the plugin reads, a check refuses the source until it is read again. Select **Read again** in the source's row menu. The page asks which sets will be read again from the start; select **Read again** to confirm. Only the sets whose statements changed are emptied and read from the source again, which for a large database can take hours or days.
 
 ## What the counts mean
 
-The counts cover the whole source. A Laboratory picker appears above them only when OpenLDR reports counts for each testing laboratory. It opens a searchable sheet, on desktop or phone. All laboratories shows the totals of the whole source. Unassigned laboratory keeps requests without a testing laboratory code separate. The summary export always covers the whole source.
+The counts cover the whole source. A Laboratory picker appears above them only when OpenLDR reports counts for each testing laboratory. It opens a searchable sheet, on desktop or phone. All laboratories shows the totals of the whole source. Unassigned laboratory keeps requests without a testing laboratory code separate. The summary export always covers the whole source, and adds one row for each laboratory.
 
 | Count | What it means for the request |
 |-------|-------------------------------|

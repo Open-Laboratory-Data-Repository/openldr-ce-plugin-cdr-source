@@ -179,7 +179,7 @@ const en: Bundle = {
   "held.filter.all": "All",
   "held.filter.error": "Error",
   "held.empty": "Nothing is held back.",
-  "held.emptyFiltered": "Nothing is held back for this reason.",
+  "held.emptyFiltered": "Nothing is held back for the filters chosen.",
   "held.col.request": "Request",
   "held.col.why": "Why",
   "held.col.when": "When",
@@ -315,6 +315,9 @@ const en: Bundle = {
   "check.referenceNone": "This site has no reference. Requests are saved as not compared.",
   "check.referencesMany": "This site has more than one reference. Remove all but one on the Sources tab, then start the check.",
   "check.referenceWaiting": "The reference has not finished reading. A check can start once it has.",
+  "check.lab.countOne": "1 laboratory",
+  "export.laboratory": "Laboratory {code}",
+  "export.laboratoryCounts": "Read {read}; saved {saved}; held back {held}; failed {failed}",
 };
 
 const fr: Bundle = {
@@ -491,7 +494,7 @@ const fr: Bundle = {
   "held.filter.all": "Toutes",
   "held.filter.error": "Erreur",
   "held.empty": "Rien n’est retenu.",
-  "held.emptyFiltered": "Rien n’est retenu pour ce motif.",
+  "held.emptyFiltered": "Rien n’est retenu pour les filtres choisis.",
   "held.col.request": "Demande",
   "held.col.why": "Motif",
   "held.col.when": "Quand",
@@ -627,6 +630,9 @@ const fr: Bundle = {
   "check.referenceNone": "Ce site n’a pas de référence. Les demandes sont enregistrées sans comparaison.",
   "check.referencesMany": "Ce site a plus d’une référence. Dans l’onglet Sources, supprimez-les toutes sauf une, puis lancez la vérification.",
   "check.referenceWaiting": "La lecture de la référence n’est pas terminée. Une vérification pourra démarrer ensuite.",
+  "check.lab.countOne": "1 laboratoire",
+  "export.laboratory": "Laboratoire {code}",
+  "export.laboratoryCounts": "Lues {read} ; enregistrées {saved} ; retenues {held} ; en échec {failed}",
 };
 
 const pt: Bundle = {
@@ -803,7 +809,7 @@ const pt: Bundle = {
   "held.filter.all": "Todos",
   "held.filter.error": "Erro",
   "held.empty": "Nada está retido.",
-  "held.emptyFiltered": "Nada está retido por este motivo.",
+  "held.emptyFiltered": "Nada está retido para os filtros escolhidos.",
   "held.col.request": "Pedido",
   "held.col.why": "Motivo",
   "held.col.when": "Quando",
@@ -939,6 +945,9 @@ const pt: Bundle = {
   "check.referenceNone": "Este local não tem referência. Os pedidos são guardados sem comparação.",
   "check.referencesMany": "Este local tem mais de uma referência. No separador Origens, remova todas menos uma e depois inicie a verificação.",
   "check.referenceWaiting": "A leitura da referência ainda não terminou. Uma verificação pode começar depois.",
+  "check.lab.countOne": "1 laboratório",
+  "export.laboratory": "Laboratório {code}",
+  "export.laboratoryCounts": "Lidos {read}; guardados {saved}; retidos {held}; falhados {failed}",
 };
 
 export const bundles: Record<Locale, Bundle> = { en, fr, pt };

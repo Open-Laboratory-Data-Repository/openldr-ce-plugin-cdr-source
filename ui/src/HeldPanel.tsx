@@ -21,7 +21,7 @@ import { checkOf, findingsOf, FILTERS, sideValue, whyOf, type Filter } from './h
 import { inert } from './CopyPanel';
 import { DotsMenu, MenuItem, Note, STACK_CELL, STACK_TABLE, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
-import { findingsHeader, listHeader, listRow, readAll, requestRows, saveCsv } from './exports';
+import { findingsHeader, listHeader, listRow, readAll, requestRows, saveCsv, withLaboratory } from './exports';
 
 const PAGE = 25;
 /** The held list is read this many at a time for an export. */
@@ -32,6 +32,9 @@ const ITEMS_BATCH = 200;
 export const BIG_EXPORT = 50_000;
 
 type ExportKind = 'list' | 'page' | 'all';
+/** The laboratory filter's value for every laboratory. A code never holds `*`
+ *  (`src/decode.rs`, `laboratory`), so it cannot clash with one. */
+export const ALL_LABS = '*';
 
 /**
  * The requests a check held back, a page at a time, with a filter by why. A row opens a sheet
@@ -46,6 +49,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [runs, setRuns] = useState<CheckRun[]>([]);
   const [copyId, setCopyId] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  // A laboratory code from the source's last check, or ALL_LABS.
+  const [lab, setLab] = useState<string>(ALL_LABS);
   const [offset, setOffset] = useState(0);
   const [pageSize, setPageSize] = useState(PAGE);
   const [page, setPage] = useState<{ rows: HeldRow[]; total: number } | null>(null);
@@ -86,6 +91,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       setRuns(list);
       if (!list.some((r) => r.copyId === copyRef.current)) {
         setCopyId(list[0]?.copyId ?? '');
+        setLab(ALL_LABS);
         setOffset(0);
         setPage(null);
       }
@@ -117,7 +123,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     if (!copyId || !visible) return;
     let cancelled = false;
     const query = FILTERS.find((f) => f.value === filter)!.query;
-    checkApi.held({ copyId, ...query, offset, limit: pageSize })
+    checkApi.held({ copyId, ...query, ...(lab === ALL_LABS ? {} : { laboratory: lab }), offset, limit: pageSize })
       .then((next) => {
         if (cancelled) return;
         setListError(null);
@@ -134,7 +140,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       })
       .catch((e) => { if (!cancelled) setListError(errorText(e)); });
     return () => { cancelled = true; };
-  }, [copyId, filter, offset, pageSize, visible, reads]);
+  }, [copyId, filter, lab, offset, pageSize, visible, reads]);
 
   // While the check of this copy is live, read its run and the page again, so new rows show.
   const run = runs.find((r) => r.copyId === copyId) ?? null;
@@ -173,8 +179,14 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
 
   const rows = page?.rows ?? [];
   const total = page?.total ?? 0;
-  const query = FILTERS.find((f) => f.value === filter)!.query;
+  const labChosen = lab === ALL_LABS ? null : lab;
+  // The exports follow the filters on screen, the laboratory included.
+  const query = { ...FILTERS.find((f) => f.value === filter)!.query, ...(labChosen === null ? {} : { laboratory: labChosen }) };
   const files = filesApi();
+  // The laboratory codes of this source's last check. Null on a CE that does not count by
+  // laboratory: then neither the filter nor the column is drawn. A null code cannot be sent as a
+  // filter, so it is not offered.
+  const labCodes = run?.laboratories ? [...new Set(run.laboratories.flatMap((l) => (l.code === null ? [] : [l.code])))] : null;
 
   /** Runs one export: reads with progress, then hands the file to the host. A failure shows a
    *  fixed line, since the error of a save could carry part of the file. */
@@ -199,7 +211,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       const next = await checkApi.held({ copyId: id, ...query, offset, limit });
       return { items: next.rows, total: next.total };
     }, LIST_BATCH, progress, cancelled, (list) => list.map(listRow));
-    return batches ? { name: 'held-requests', header: listHeader(), rows: batches.flat() } : null;
+    return batches ? { name: withLaboratory('held-requests', labChosen), header: listHeader(), rows: batches.flat() } : null;
   });
 
   const exportPage = (shownRows: HeldRow[]) => runExport('page', async (progress, cancelled) => {
@@ -211,14 +223,14 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       if (item) pieces.push(requestRows(item, true));
       progress(i + 1, shownRows.length);
     }
-    return cancelled() ? null : { name: 'held-findings', header: findingsHeader(), rows: pieces.flat() };
+    return cancelled() ? null : { name: withLaboratory('held-findings', labChosen), header: findingsHeader(), rows: pieces.flat() };
   });
 
   const exportAll = (id: string) => runExport('all', async (progress, cancelled) => {
     // Each batch becomes its rows as it arrives; only the rows are kept, never the items read.
     const batches = await readAll((offset, limit) => checkApi.heldItems({ copyId: id, ...query, offset, limit }), ITEMS_BATCH, progress, cancelled,
       (items) => items.flatMap((item) => requestRows(item, true)));
-    return batches ? { name: 'held-findings-all', header: findingsHeader(), rows: batches.flat() } : null;
+    return batches ? { name: withLaboratory('held-findings-all', labChosen), header: findingsHeader(), rows: batches.flat() } : null;
   });
 
   async function exportRequest(item: HeldItem) {
@@ -277,7 +289,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             {/* A compact toolbar above the table, as the studio's Users page: the two filters at a
                 fixed width, and the count of held requests at the right. */}
             <div className="flex flex-wrap items-center gap-2" data-testid="held-toolbar">
-              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setOffset(0); setPage(null); }}>
+              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setLab(ALL_LABS); setOffset(0); setPage(null); }}>
                 <SelectTrigger id="held-copy" aria-label={t('held.copy')} data-testid="held-copy" data-value={copyId} className="h-8 w-56 max-w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -293,6 +305,17 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   {FILTERS.map((f) => <SelectItem key={f.value} value={f.value} data-value={f.value}>{t(f.name)}</SelectItem>)}
                 </SelectContent>
               </Select>
+              {labCodes && labCodes.length > 0 ? (
+                <Select value={lab} onValueChange={(v) => { setLab(v); setOffset(0); }}>
+                  <SelectTrigger id="held-lab" aria-label={t('check.lab.label')} data-testid="held-lab" data-value={lab} className="h-8 w-48 max-w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_LABS} data-value={ALL_LABS}>{t('check.lab.all')}</SelectItem>
+                    {labCodes.map((code) => <SelectItem key={code} value={code} data-value={code}>{code}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              ) : null}
               <span className="ml-auto text-sm text-muted-foreground tabular-nums" data-testid="held-count">
                 {page !== null ? t('held.count', { n: formatNumber(total) }) : null}
               </span>
@@ -312,7 +335,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             ) : null}
             {page !== null && rows.length === 0 ? (
               <div data-testid="held-empty" className="flex min-h-[16rem] flex-1">
-                <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(filter === 'all' ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
+                <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(filter === 'all' && labChosen === null ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
               </div>
             ) : null}
             {rows.length > 0 ? (
@@ -321,6 +344,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   <TableHeader className={TABLE_HEAD}>
                     <TableRow>
                       <TableHead scope="col">{t('held.col.request')}</TableHead>
+                      {labCodes ? <TableHead scope="col">{t('check.lab.label')}</TableHead> : null}
                       <TableHead scope="col">{t('held.col.why')}</TableHead>
                       <TableHead scope="col">{t('held.col.when')}</TableHead>
                     </TableRow>
@@ -334,6 +358,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                             {r.key}
                           </Button>
                         </TableCell>
+                        {labCodes ? <TableCell className="whitespace-nowrap font-mono text-xs" data-testid={`held-lab-${r.key}`}>{r.laboratory ?? ''}</TableCell> : null}
                         <TableCell>{whyOf(r)}</TableCell>
                         <TableCell className="whitespace-nowrap">{formatTime(r.heldAt)}</TableCell>
                       </TableRow>

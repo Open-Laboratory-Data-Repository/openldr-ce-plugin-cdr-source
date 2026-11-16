@@ -1,4 +1,5 @@
-import { readAll } from './exports';
+import { readAll, summaryRows, withLaboratory } from './exports';
+import { checkRun } from './testing/fake';
 
 // Layer proven here: how an export reads a long list. Not proven: CE's paging.
 
@@ -36,5 +37,31 @@ describe('reading a list for an export', () => {
     const read = vi.fn(async (offset: number) => { stop = true; return { items: [offset], total: 10 }; });
     expect(await readAll(read, 1, () => {}, () => stop, (x: number[]) => x)).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
+// P6: the summary gains one row per laboratory, and a laboratory chosen is named in the file name.
+describe('laboratories in the exports (P6)', () => {
+  const lab = (code: string | null, read: number) => ({ code, counts: { read, saved: read - 1, held: 1, failed: 0, labels: {} } });
+
+  it('adds one row per laboratory to the summary, after the source rows', () => {
+    const run = { ...checkRun({ status: 'completed' }), laboratories: [lab('TDS', 10), lab(null, 3)] };
+    const rows = summaryRows(run, (id) => id);
+    expect(rows.slice(-2)).toEqual([
+      ['Laboratory TDS', 'Read 10; saved 9; held back 1; failed 0'],
+      ['Unassigned laboratory', 'Read 3; saved 2; held back 1; failed 0'],
+    ]);
+  });
+
+  it('adds no laboratory row when the server sends none', () => {
+    const rows = summaryRows(checkRun({ status: 'completed' }), (id) => id);
+    expect(rows.filter(([item]) => item!.startsWith('Laboratory'))).toEqual([]);
+  });
+
+  it('puts the code, reduced to letters and digits, after the kind of file', () => {
+    expect(withLaboratory('held-findings-all', 'TDS')).toBe('held-findings-all-TDS');
+    expect(withLaboratory('held-requests', 'T/D.S-1')).toBe('held-requests-TDS1');
+    expect(withLaboratory('held-requests', '...')).toBe('held-requests');
+    expect(withLaboratory('held-requests', null)).toBe('held-requests');
   });
 });

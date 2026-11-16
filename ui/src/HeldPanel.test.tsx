@@ -5,7 +5,7 @@ import type { CheckRun, HeldItem, HeldRow } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
 import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions } from './testing/ui';
 import { requestRows } from './exports';
-import { BIG_EXPORT } from './HeldPanel';
+import { ALL_LABS, BIG_EXPORT } from './HeldPanel';
 
 // Layer proven here: the Held back tab's own logic against a fake SDK, in jsdom. Not proven:
 // CE's held store, the iframe, layout at phone width, real findings from a real decode.
@@ -656,3 +656,119 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
   });
 });
 
+
+// P6: CE counts each laboratory and keeps a held request's laboratory code. The held list can
+// then be filtered by laboratory, and the exports follow the filters on screen.
+describe('the Held back tab: laboratories (P6)', () => {
+  const saver = () => vi.fn(async (_input: { filename: string; mime: string; text: string }) => {});
+  const labCounts = { read: 1, saved: 0, held: 1, failed: 0, labels: {} };
+  const withLabs = (codes: Array<string | null>): CheckRun => ({ ...checkRun({ status: 'completed' }), laboratories: codes.map((code) => ({ code, counts: labCounts })) });
+  const labRows = [heldRow({ key: 'A1', laboratory: 'TDS' }), heldRow({ key: 'B1', laboratory: 'MBY' }), heldRow({ key: 'C1', laboratory: null })];
+  /** The fake held list, with the laboratory filter applied as CE applies it. */
+  const heldByLab = (all: HeldRow[]) => vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => {
+    const kept = all.filter((r) => (input.laboratory === undefined ? true : r.laboratory === input.laboratory));
+    return { rows: kept.slice(input.offset, input.offset + input.limit), total: kept.length };
+  });
+  const pick = (id: string) => { pressMenu(byId('page-actions')); fireEvent.click(byId(id)); };
+
+  it('draws no laboratory filter and no column on a server that sends no laboratories', async () => {
+    await openHeld({ held: heldOver(rows(2)) });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    expect(screen.queryByTestId('held-lab')).toBeNull();
+    expect(within(byId('held-table')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Request', 'Why', 'When']);
+  });
+
+  it('lists the laboratory codes of the source’s last check, beside the other filters', async () => {
+    const run = withLabs(['TDS', 'MBY', null]);
+    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows) });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    expect(byId('held-toolbar').contains(byId('held-lab'))).toBe(true);
+    expect(readOptions(byId('held-lab'))).toEqual([[ALL_LABS, 'All laboratories'], ['TDS', 'TDS'], ['MBY', 'MBY']]);
+    expect(byId('held-lab').getAttribute('aria-label')).toBe('Laboratory');
+  });
+
+  it('shows each row’s laboratory code as a column', async () => {
+    const run = withLabs(['TDS', 'MBY']);
+    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows) });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    expect(within(byId('held-table')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Request', 'Laboratory', 'Why', 'When']);
+    expect(['A1', 'B1', 'C1'].map((k) => byId(`held-lab-${k}`).textContent)).toEqual(['TDS', 'MBY', '']);
+  });
+
+  it('sends the laboratory chosen to held, and goes back to the first page', async () => {
+    const run = withLabs(['TDS', 'MBY']);
+    const held = heldByLab(labRows);
+    await openHeld({ list: async () => [run], status: async () => run, held });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    choose('held-lab', 'TDS');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    expect(held).toHaveBeenLastCalledWith({ copyId: 'cp1', laboratory: 'TDS', offset: 0, limit: 25 });
+    choose('held-lab', ALL_LABS);
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    expect(held.mock.calls[held.mock.calls.length - 1]![0]).not.toHaveProperty('laboratory');
+  });
+
+  it('exports the list under the laboratory chosen, and names the code in the file name', async () => {
+    const run = withLabs(['T/D.S', 'MBY']);
+    const all = [heldRow({ key: 'A1', laboratory: 'T/D.S' }), heldRow({ key: 'B1', laboratory: 'MBY' })];
+    const held = heldByLab(all);
+    const download = saver();
+    await openHeld({ list: async () => [run], status: async () => run, held }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    choose('held-lab', 'T/D.S');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    pick('held-export-list');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(held.mock.calls.filter(([i]) => i.limit === 100).map(([i]) => i.laboratory)).toEqual(['T/D.S']);
+    const input = download.mock.calls[0]![0];
+    expect(input.filename).toMatch(/^held-requests-TDS-\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(parseCsv(input.text).slice(1).map((l) => l[0])).toEqual(['A1']);
+  });
+
+  it('sends the laboratory with the full findings export, and names it in the file name', async () => {
+    const run = withLabs(['TDS']);
+    const download = saver();
+    const heldItems = vi.fn(async () => ({ items: [item({ ...heldRow({ key: 'A1', laboratory: 'TDS' }) })], total: 1 }));
+    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(labRows), heldItems }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    choose('held-lab', 'TDS');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    pick('held-export-all');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(heldItems).toHaveBeenCalledWith({ copyId: 'cp1', laboratory: 'TDS', offset: 0, limit: 200 });
+    expect(download.mock.calls[0]![0].filename).toMatch(/^held-findings-all-TDS-\d{4}-\d{2}-\d{2}\.csv$/);
+  });
+
+  it('names no laboratory in the file name when none is chosen, or when its code has no letter or digit', async () => {
+    const run = withLabs(['...', 'TDS']);
+    const download = saver();
+    const all = [heldRow({ key: 'A1', laboratory: '...' })];
+    await openHeld({ list: async () => [run], status: async () => run, held: heldByLab(all) }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(1));
+    pick('held-export-page');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(download.mock.calls[0]![0].filename).toMatch(/^held-findings-\d{4}-\d{2}-\d{2}\.csv$/);
+    choose('held-lab', '...');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    pick('held-export-page');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+    expect(download.mock.calls[1]![0].filename).toMatch(/^held-findings-\d{4}-\d{2}-\d{2}\.csv$/);
+  });
+
+  it('goes back to all laboratories when another source is chosen', async () => {
+    const one = withLabs(['TDS']);
+    const two = { ...withLabs(['MBY']), id: 'ck2', copyId: 'cp3' };
+    const held = heldByLab(labRows);
+    setupFake({ copies: [...copies, copyRun({ id: 'cp3', connectorId: 'ms2' })], check: { list: async () => [one, two], status: async (id) => (id === 'ck2' ? two : one), held } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await screen.findByTestId('held-panel');
+    await waitFor(() => expect(keysShown()).toHaveLength(3));
+    choose('held-lab', 'TDS');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    choose('held-copy', 'cp3');
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith({ copyId: 'cp3', offset: 0, limit: 25 }));
+    expect(readOptions(byId('held-lab'))).toEqual([[ALL_LABS, 'All laboratories'], ['MBY', 'MBY']]);
+  });
+});

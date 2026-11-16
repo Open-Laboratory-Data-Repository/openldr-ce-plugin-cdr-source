@@ -23,6 +23,9 @@ const nameOf = (laboratory: CheckLaboratory) => laboratory.code === null
   ? t('check.lab.unassigned')
   : laboratory.name && laboratory.name !== laboratory.code ? `${laboratory.name} · ${laboratory.code}` : laboratory.code;
 
+/** "1 laboratory", else "{n} laboratories". */
+const labCount = (n: number) => (n === 1 ? t('check.lab.countOne') : t('check.lab.count', { n: formatNumber(n) }));
+
 /** Uses reported laboratory groups only. Decode settings cannot identify a request's laboratory. */
 export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?: boolean }) {
   const [selected, setSelected] = useState<string | null>();
@@ -108,7 +111,7 @@ export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?
       </div>
       <footer className="flex min-h-[53px] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted-foreground" data-testid="check-lab-footer">
         <div className="flex min-w-0 flex-col gap-1"><span>{current ? t('check.lab.scope', { name }) : t('check.lab.sourceScope')}</span><span data-testid="check-updated">{t('check.updated', { time: formatTime(run.updatedAt) })}</span></div>
-        {laboratories.length > 0 ? <span>{t('check.lab.count', { n: formatNumber(laboratories.filter(lab => lab.code !== null).length) })}</span> : null}
+        {laboratories.length > 0 ? <span>{labCount(laboratories.filter(lab => lab.code !== null).length)}</span> : null}
       </footer>
       <Sheet open={open && shown} onOpenChange={setOpen}>
         <SheetContent hideClose className="flex h-dvh w-full max-w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-md" data-testid="check-lab-sheet"

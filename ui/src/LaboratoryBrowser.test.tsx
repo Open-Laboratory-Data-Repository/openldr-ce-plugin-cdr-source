@@ -95,4 +95,37 @@ describe('laboratory browser', () => {
     expect(screen.getByTestId('check-lab-current').textContent).toContain('Beta laboratory');
     await act(() => new Promise(resolve => setTimeout(resolve, 0)));
   });
+  // P6: CE sends `laboratories` as `{ code, counts }`, with no name, per ui/LABORATORY-BROWSER.md.
+  const bare = (code: string | null, read: number) => ({ code, counts: { read, saved: read, held: 0, failed: 0, labels: {} } });
+  const withLabs = (labs: ReturnType<typeof bare>[]) => ({ ...checkRun({ status: 'completed', counts: counts(30, 22, 6, 2) }), laboratories: labs });
+
+  it('draws one laboratory by its code, and counts it as one (P6)', async () => {
+    await open(withLabs([bare('TDS', 30)]) as ReturnType<typeof grouped>);
+    expect(screen.getByTestId('check-lab-current').textContent).toBe('TDS');
+    expect(screen.getByTestId('check-count-read').textContent).toContain('30');
+    expect(screen.getByTestId('check-lab-footer').textContent).toContain('1 laboratory');
+    expect(screen.getByTestId('check-lab-footer').textContent).not.toContain('1 laboratories');
+  });
+
+  it('lists many laboratories by code in the sheet, with All laboratories first (P6)', async () => {
+    const codes = Array.from({ length: 14 }, (_, i) => `L${String(i).padStart(2, '0')}`);
+    await open(withLabs(codes.map((c, i) => bare(c, i + 1))) as ReturnType<typeof grouped>);
+    fireEvent.click(screen.getByTestId('check-lab-picker'));
+    const sheet = await screen.findByTestId('check-lab-sheet');
+    const names = within(sheet).getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter((n) => n?.startsWith('Select '));
+    expect(names).toEqual(['Select All laboratories', ...codes.map((c) => `Select ${c}`)]);
+    expect(screen.getByTestId('check-lab-footer').textContent).toContain('14 laboratories');
+  });
+
+  it('draws a run whose only entry has no code as the unassigned laboratory (P6)', async () => {
+    await open(withLabs([bare(null, 30)]) as ReturnType<typeof grouped>);
+    expect(screen.getByTestId('check-lab-current').textContent).toBe('Unassigned laboratory');
+    expect(screen.getByTestId('check-lab-footer').textContent).toContain('0 laboratories');
+  });
+
+  it('draws no picker for an empty list of laboratories (P6)', async () => {
+    await open(withLabs([]) as ReturnType<typeof grouped>);
+    expect(screen.queryByTestId('check-lab-picker')).toBeNull();
+    expect(screen.getByTestId('check-count-read').textContent).toContain('30');
+  });
 });

@@ -1,5 +1,5 @@
 import { createMockOpenldr, type PluginCopyRun } from '@openldr/plugin-ui-sdk';
-import type { CheckRun, HeldItem, HeldRow } from '../api';
+import type { CheckRun, HeldItem, HeldQuery, HeldRow } from '../api';
 
 // The fake SDK the page tests use: the SDK's own mock, with the connector list and the check
 // operations added. The check operations are not in the SDK on CE's main yet, so they are put on
@@ -43,9 +43,9 @@ export interface FakeCheck {
   list: () => Promise<CheckRun[]>;
   status: (runId: string) => Promise<CheckRun | null>;
   stop: (runId: string) => Promise<CheckRun>;
-  held: (input: { copyId: string; reason?: string; label?: string; offset: number; limit: number }) => Promise<{ rows: HeldRow[]; total: number }>;
+  held: (input: HeldQuery) => Promise<{ rows: HeldRow[]; total: number }>;
   heldItem: (input: { copyId: string; key: string }) => Promise<HeldItem | null>;
-  heldItems?: (input: { copyId: string; reason?: 'held' | 'error'; label?: string; offset: number; limit: number }) => Promise<{ items: HeldItem[]; total: number }>;
+  heldItems?: (input: HeldQuery) => Promise<{ items: HeldItem[]; total: number }>;
 }
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];

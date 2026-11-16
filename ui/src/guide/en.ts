@@ -114,7 +114,7 @@ export const en: Guide = {
         { steps: [
           ['Open the ', { ui: 'tab.held' }, ' tab.'],
           ['In the first list above the table, choose the source.'],
-          ['To see one reason only, choose it in the second list, such as ', { ui: 'label.held_check' }, ' or ', { ui: 'held.filter.error' }, '.'],
+          ['To see one reason only, choose it in the second list, such as ', { ui: 'label.held_check' }, ' or ', { ui: 'held.filter.error' }, '. When OpenLDR counts by laboratory, a third list, ', { ui: 'check.lab.label' }, ', shows one laboratory’s requests.'],
           ['Select a request id in the ', { ui: 'held.col.request' }, ' column.'],
           ['Read the ', { ui: 'held.findings' }, '. Each has a severity, a message and the values it saw.'],
           ['Read ', { ui: 'held.check' }, '. The fields that differ come first.'],
@@ -127,13 +127,13 @@ export const en: Guide = {
     {
       id: 'share',
       title: 'Share what was held',
-      lead: 'Each export saves a CSV file. Open the dots menu, select the export, and keep the file.',
+      lead: 'Each export saves a CSV file. Open the dots menu, select the export, and keep the file. The exports of held requests follow the lists above the table. With a laboratory chosen, the file name holds its code.',
       blocks: [
         { terms: [
-          { term: [{ ui: 'export.summary' }], text: ['In the ', { ui: 'tab.check' }, ' tab’s menu. The four counts, the breakdown, the status, the start and finish times, the source, the reference and the check options. This export always covers the whole source, even when one laboratory is selected.'] },
-          { term: [{ ui: 'export.list' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. One row per held request under the reason you chose: the request id, why, the error code and when it was held.'] },
+          { term: [{ ui: 'export.summary' }], text: ['In the ', { ui: 'tab.check' }, ' tab’s menu. The four counts, the breakdown, the status, the start and finish times, the source, the reference and the check options. This export always covers the whole source, even when one laboratory is selected. When OpenLDR counts by laboratory, it adds one row for each laboratory.'] },
+          { term: [{ ui: 'export.list' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. One row per held request under the reason and laboratory you chose: the request id, why, the error code and when it was held.'] },
           { term: [{ ui: 'export.page' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. The findings of the requests on the page you see, with only the fields and results that differ.'] },
-          { term: [{ ui: 'export.all' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. The same, for every held request under the reason you chose. Above 50,000 requests the page asks first. Select ', { ui: 'export.bigYes' }, ' to go on, or ', { ui: 'copy.cancel' }, ' to stop. While the export reads, the dots menu offers ', { ui: 'export.cancel' }, '. Select it to stop. Nothing is saved then.'] },
+          { term: [{ ui: 'export.all' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. The same, for every held request under the reason and laboratory you chose. Above 50,000 requests the page asks first. Select ', { ui: 'export.bigYes' }, ' to go on, or ', { ui: 'copy.cancel' }, ' to stop. While the export reads, the dots menu offers ', { ui: 'export.cancel' }, '. Select it to stop. Nothing is saved then.'] },
           { term: [{ ui: 'export.request' }], text: ['In the dots menu of an open request. Its findings and every field and result, the same ones included.'] },
         ] },
         { para: ['These files hold patient values. Keep them as you keep any patient record, and share them only with people allowed to see them.'] },

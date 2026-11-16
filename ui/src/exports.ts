@@ -16,7 +16,8 @@ const OPTION_NAMES: Record<string, string> = {
 
 export const summaryHeader = () => [t('export.col.item'), t('export.col.value')];
 
-/** A run's counts, each label by its plain name, then its status, times, copies and options. */
+/** A run's counts, each label by its plain name, then its status, times, source, reference and
+ *  options, then one row per laboratory when CE counts by laboratory. */
 export function summaryRows(run: CheckRun, nameOfCopy: (copyId: string) => string): string[][] {
   const counts = run.counts ?? null;
   const rows: string[][] = COUNT_KEYS.map((k) => [t(`check.count.${k}`), String(counts?.[k] ?? 0)]);
@@ -29,7 +30,21 @@ export function summaryRows(run: CheckRun, nameOfCopy: (copyId: string) => strin
   for (const [key, value] of Object.entries(run.options ?? {})) {
     rows.push([t('export.option', { name: OPTION_NAMES[key] ? t(OPTION_NAMES[key]!) : key }), String(value)]);
   }
+  for (const lab of run.laboratories ?? []) {
+    const c = lab.counts;
+    rows.push([
+      lab.code === null ? t('check.lab.unassigned') : t('export.laboratory', { code: lab.code }),
+      t('export.laboratoryCounts', { read: c?.read ?? 0, saved: c?.saved ?? 0, held: c?.held ?? 0, failed: c?.failed ?? 0 }),
+    ]);
+  }
   return rows;
+}
+
+/** The kind of file, with the laboratory chosen after it. A laboratory code is not a patient
+ *  value, so it may name a file. It is cut to letters and digits; one with none is left out. */
+export function withLaboratory(kind: string, laboratory: string | null): string {
+  const code = (laboratory ?? '').replace(/[^A-Za-z0-9]/g, '');
+  return code ? `${kind}-${code}` : kind;
 }
 
 export const listHeader = () => [t('export.col.request'), t('export.col.why'), t('export.col.errorCode'), t('export.col.heldAt')];

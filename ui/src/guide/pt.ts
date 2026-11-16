@@ -114,7 +114,7 @@ export const pt: Guide = {
         { steps: [
           ['Abra o separador ', { ui: 'tab.held' }, '.'],
           ['Na primeira lista por cima da tabela, escolha a origem.'],
-          ['Para ver só um motivo, escolha-o na segunda lista, por exemplo ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '.'],
+          ['Para ver só um motivo, escolha-o na segunda lista, por exemplo ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '. Quando o OpenLDR conta por laboratório, uma terceira lista, ', { ui: 'check.lab.label' }, ', mostra os pedidos de um só laboratório.'],
           ['Escolha um identificador na coluna ', { ui: 'held.col.request' }, '.'],
           ['Leia as ', { ui: 'held.findings' }, '. Cada uma tem uma gravidade, uma mensagem e os valores encontrados.'],
           ['Leia ', { ui: 'held.check' }, '. Os campos diferentes aparecem primeiro.'],
@@ -127,13 +127,13 @@ export const pt: Guide = {
     {
       id: 'share',
       title: 'Partilhar o que ficou retido',
-      lead: 'Cada exportação guarda um ficheiro CSV. Abra o menu de três pontos, escolha a exportação e guarde o ficheiro.',
+      lead: 'Cada exportação guarda um ficheiro CSV. Abra o menu de três pontos, escolha a exportação e guarde o ficheiro. As exportações dos pedidos retidos seguem as listas por cima da tabela. Com um laboratório escolhido, o nome do ficheiro tem o seu código.',
       blocks: [
         { terms: [
-          { term: [{ ui: 'export.summary' }], text: ['No menu do separador ', { ui: 'tab.check' }, '. As quatro contagens, a distribuição, o estado, as horas de início e de fim, a origem, a referência e as opções da verificação. Esta exportação abrange sempre toda a origem, mesmo quando um só laboratório está selecionado.'] },
-          { term: [{ ui: 'export.list' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. Uma linha por pedido retido no motivo escolhido: o identificador, o motivo, o código de erro e quando ficou retido.'] },
+          { term: [{ ui: 'export.summary' }], text: ['No menu do separador ', { ui: 'tab.check' }, '. As quatro contagens, a distribuição, o estado, as horas de início e de fim, a origem, a referência e as opções da verificação. Esta exportação abrange sempre toda a origem, mesmo quando um só laboratório está selecionado. Quando o OpenLDR conta por laboratório, junta uma linha por laboratório.'] },
+          { term: [{ ui: 'export.list' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. Uma linha por pedido retido no motivo e no laboratório escolhidos: o identificador, o motivo, o código de erro e quando ficou retido.'] },
           { term: [{ ui: 'export.page' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. As constatações dos pedidos da página que está a ver, só com os campos e resultados diferentes.'] },
-          { term: [{ ui: 'export.all' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. O mesmo, para todos os pedidos retidos no motivo escolhido. Acima de 50 000 pedidos, a página pergunta primeiro. Escolha ', { ui: 'export.bigYes' }, ' para continuar, ou ', { ui: 'copy.cancel' }, ' para parar. Enquanto a exportação lê, o menu de três pontos mostra ', { ui: 'export.cancel' }, '. Escolha-o para parar. Nesse caso nada é guardado.'] },
+          { term: [{ ui: 'export.all' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. O mesmo, para todos os pedidos retidos no motivo e no laboratório escolhidos. Acima de 50 000 pedidos, a página pergunta primeiro. Escolha ', { ui: 'export.bigYes' }, ' para continuar, ou ', { ui: 'copy.cancel' }, ' para parar. Enquanto a exportação lê, o menu de três pontos mostra ', { ui: 'export.cancel' }, '. Escolha-o para parar. Nesse caso nada é guardado.'] },
           { term: [{ ui: 'export.request' }], text: ['No menu de três pontos de um pedido aberto. As suas constatações e todos os campos e resultados, incluindo os iguais.'] },
         ] },
         { para: ['Estes ficheiros contêm dados de doentes. Guarde-os como guarda qualquer processo clínico, e partilhe-os só com quem tem autorização para os ver.'] },
