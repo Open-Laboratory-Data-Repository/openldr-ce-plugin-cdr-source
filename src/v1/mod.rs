@@ -462,6 +462,56 @@ mod tests {
         assert_eq!(g, json!({ "key": "NOSUCH", "held": false, "findings": [], "error": "NO_REQUEST_ROWS" }));
     }
 
+    #[test]
+    fn a_held_group_has_exactly_its_keys_and_the_laboratory() {
+        let g = first(&dates(&[("SpecimenDateTime", json!("2024-03-05T10:00:00.000")), ("ReceivedDateTime", json!("2024-03-04T10:00:00.000"))]));
+        let mut keys: Vec<_> = g.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["check", "findings", "held", "key", "label", "laboratory"]);
+        assert_eq!(g["held"], json!(true));
+        assert!(g["laboratory"].get("code").is_some(), "{g}");
+    }
+
+    #[test]
+    fn patients_or_ast_that_is_not_a_list_counts_as_empty() {
+        for bad in [json!(null), json!({}), json!("x"), json!(5)] {
+            let f = plain();
+            for name in ["patients", "ast"] {
+                let mut rows = f["rows"].clone();
+                rows[name] = bad.clone();
+                let mut empty = f["rows"].clone();
+                empty[name] = json!([]);
+                let got = crate::source_decode(&v1_input(&f["keys"], &rows, "+02:00")).unwrap();
+                assert_eq!(got, crate::source_decode(&v1_input(&f["keys"], &empty, "+02:00")).unwrap(), "{name} {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_that_is_not_openldr_v1_does_not_take_the_v1_path() {
+        for kind in [json!("x"), json!(5), json!(null), json!("lab-system")] {
+            let mut input = v1_input(&json!([]), &json!({ "requests": [], "results": [] }), "Z");
+            input["options"]["kind"] = kind.clone();
+            // The lab-system path asks for a site first; the v1 path would have answered.
+            assert_eq!(crate::source_decode(&input).unwrap_err(), "site must name a known site", "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_key_gives_one_group_each_and_they_are_equal() {
+        let f = plain();
+        let key = f["keys"][0].clone();
+        let out = crate::source_decode(&v1_input(&json!([key, key]), &f["rows"], "+02:00")).unwrap();
+        let groups = out["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0], groups[1]);
+    }
+
+    #[test]
+    fn a_no_break_space_round_a_laboratory_code_is_trimmed() {
+        assert_eq!(lab(json!("\u{a0}LAB1\u{a0}")), json!({ "code": "LAB1" }));
+    }
+
     // ---- the call ----
 
     #[test]

@@ -25,16 +25,30 @@ pub struct V1SourceOptions {
     pub has_ast: bool,
 }
 
+/// A switch. The host passes options as text, so `"true"` and `"false"` are the real forms. A JSON
+/// boolean is accepted too. Missing, null or `""` means on.
 fn switch(v: &Value, key: &str) -> Result<bool, String> {
     match v.get(key) {
         None | Some(Value::Null) => Ok(true),
         Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(format!("{key} must be true or false")),
+        Some(Value::String(s)) if s.is_empty() || s == "true" => Ok(true),
+        Some(Value::String(s)) if s == "false" => Ok(false),
+        Some(_) => Err(format!("{key} must be \"true\" or \"false\"")),
     }
 }
 
 fn v1_source_options(v: &Value) -> Result<V1SourceOptions, String> {
-    Ok(V1SourceOptions { database: db_name(v, "database", "OpenLDRData")?, has_patients: switch(v, "hasPatients")?, has_ast: switch(v, "hasAst")? })
+    let database = match v.get("database") {
+        None | Some(Value::Null) => "OpenLDRData".to_string(),
+        Some(Value::String(s)) if s.is_empty() => "OpenLDRData".to_string(),
+        Some(_) => db_name(v, "database", "OpenLDRData")?,
+    };
+    Ok(V1SourceOptions { database, has_patients: switch(v, "hasPatients")?, has_ast: switch(v, "hasAst")? })
+}
+
+/// The lab system's default names for its data, global and dictionary databases.
+fn default_names() -> (&'static str, &'static str, &'static str) {
+    ("DisalabData", "DisaGlobal", "DisalabDict")
 }
 
 /// The v1 rows the check reads: the database and the request id prefix.
@@ -94,19 +108,21 @@ pub fn parse_copy_options(v: &Value) -> Result<CopyOptions, String> {
     };
     check_kind(v, is_reference)?;
     if !is_reference && v.get("kind").and_then(Value::as_str) == Some("openldr-v1") {
+        let (data, global, dict) = default_names();
         return Ok(CopyOptions {
-            data_db: "DisalabData".to_string(),
-            global_db: "DisaGlobal".to_string(),
-            dict_db: "DisalabDict".to_string(),
+            data_db: data.to_string(),
+            global_db: global.to_string(),
+            dict_db: dict.to_string(),
             reference: None,
             v1_source: Some(v1_source_options(v)?),
         });
     }
     let reference = if is_reference { Some(reference_options(v)?) } else { None };
+    let (data, global, dict) = default_names();
     Ok(CopyOptions {
-        data_db: db_name(v, "dataDb", "DisalabData")?,
-        global_db: db_name(v, "globalDb", "DisaGlobal")?,
-        dict_db: db_name(v, "dictDb", "DisalabDict")?,
+        data_db: db_name(v, "dataDb", data)?,
+        global_db: db_name(v, "globalDb", global)?,
+        dict_db: db_name(v, "dictDb", dict)?,
         reference,
         v1_source: None,
     })

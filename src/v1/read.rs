@@ -85,6 +85,34 @@ mod tests {
     }
 
     #[test]
+    fn the_switches_as_text_give_the_four_combinations() {
+        let cases = [
+            ("true", "true", vec![REQUESTS, RESULTS, PATIENTS, AST]),
+            ("true", "false", vec![REQUESTS, RESULTS, PATIENTS]),
+            ("false", "true", vec![REQUESTS, RESULTS, AST]),
+            ("false", "false", vec![REQUESTS, RESULTS]),
+        ];
+        for (p, a, want) in cases {
+            let v = sets(json!({ "hasPatients": p, "hasAst": a }));
+            assert_eq!(sqls(&v), want, "patients {p}, ast {a}");
+        }
+    }
+
+    #[test]
+    fn an_empty_switch_or_database_means_the_default() {
+        let all = vec![REQUESTS, RESULTS, PATIENTS, AST];
+        assert_eq!(sqls(&sets(json!({ "hasPatients": "", "hasAst": "" }))), all);
+        assert_eq!(sqls(&sets(json!({ "database": "", "hasPatients": null }))), all);
+        assert_eq!(sqls(&sets(json!({ "database": null }))), all);
+    }
+
+    #[test]
+    fn a_switch_error_names_the_option_and_both_values() {
+        let e = parse_copy_options(&json!({ "kind": "openldr-v1", "hasAst": "maybe" })).unwrap_err();
+        assert_eq!(e, "hasAst must be \"true\" or \"false\"");
+    }
+
+    #[test]
     fn the_database_name_reaches_every_statement() {
         let v = sets(json!({ "database": "V1_Copy" }));
         let mut all = sqls(&v);
@@ -97,15 +125,15 @@ mod tests {
 
     #[test]
     fn a_bad_database_name_or_switch_is_refused() {
-        for bad in ["a]b", "a b", "", "a;b", &"x".repeat(65)] {
+        for bad in ["a]b", "a b", "a;b", &"x".repeat(65)] {
             let e = parse_copy_options(&json!({ "kind": "openldr-v1", "database": bad })).unwrap_err();
             assert_eq!(e, "database must be 1 to 64 letters, digits or underscores", "{bad}");
         }
         assert_eq!(parse_copy_options(&json!({ "kind": "openldr-v1", "database": 5 })).unwrap_err(), "database must be 1 to 64 letters, digits or underscores");
         for key in ["hasPatients", "hasAst"] {
-            for bad in [json!("yes"), json!(1), json!({})] {
+            for bad in [json!("yes"), json!("TRUE"), json!(" true"), json!("1"), json!(1), json!({})] {
                 let e = parse_copy_options(&json!({ "kind": "openldr-v1", key: bad })).unwrap_err();
-                assert_eq!(e, format!("{key} must be true or false"));
+                assert_eq!(e, format!("{key} must be \"true\" or \"false\""));
             }
         }
     }

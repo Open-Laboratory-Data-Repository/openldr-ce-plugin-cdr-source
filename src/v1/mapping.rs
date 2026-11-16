@@ -5,9 +5,9 @@
 //!   apps/v1-push/src/to-payload.ts, ast-payload.ts, attributes.ts   (v1 rows -> payload)
 //!   packages/ce-fhir/src/fhir-transform.ts                          (payload -> FHIR)
 //! That mapping was accepted by a live CE on 2026-11-11 (100 viral load requests). The reasons
-//! behind each choice are documented there and not repeated here. tests/golden.rs holds this
-//! port to the TypeScript's exact output, so change the TypeScript first, regenerate the golden
-//! files, then change this file until the test passes.
+//! behind each choice are documented there and not repeated here. The tests in src/v1/mod.rs hold
+//! this port to the TypeScript's exact output (tests/v1-fixtures/). Change the original first, copy
+//! the fixtures again, then change this file until those tests pass.
 //!
 //! Dates arrive from the import host as local wall-clock text with no zone
 //! ("2024-03-05T14:30:07.120"). The site's UTC offset is added here, from the `tz` option.
