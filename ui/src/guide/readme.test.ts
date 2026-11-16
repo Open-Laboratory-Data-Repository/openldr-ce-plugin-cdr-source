@@ -43,4 +43,10 @@ describe('the marketplace readme', () => {
     expect(build).toMatch(/<\[A-Za-z\]/);
     expect(build).toMatch(/1_000_000/);
   });
+
+  it('names the two kinds of copy as the page does', () => {
+    expect(guide).toContain('**Lab system, to import**');
+    expect(guide).toContain('**OpenLDR v1, to compare**');
+    expect(guide).not.toMatch(/Source rows|Reference rows|source copy|reference copy/);
+  });
 });

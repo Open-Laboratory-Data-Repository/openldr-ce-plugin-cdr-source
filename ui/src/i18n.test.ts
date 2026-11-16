@@ -162,9 +162,11 @@ describe('page strings', () => {
     expect(new Set(NEW_KEYS).size).toBe(NEW_KEYS.length);
   });
 
+  // The old repository is named "OpenLDR v1" on purpose (fix round 2). A bare `v1` is the
+  // check's data key for that side and is never shown.
   it('never names a source system in a Check or Held back string', () => {
     for (const locale of ['en', 'fr', 'pt'] as const) {
-      expect(NEW_KEYS.filter((k) => /disa|\bv1\b/i.test(bundles[locale][k] ?? ''))).toEqual([]);
+      expect(NEW_KEYS.filter((k) => /disa|(?<!OpenLDR )\bv1\b/i.test(bundles[locale][k] ?? ''))).toEqual([]);
     }
   });
 
@@ -176,5 +178,22 @@ describe('page strings', () => {
 
   it('calls the label counts a breakdown', () => {
     expect([bundles.en['check.labelsHeading'], bundles.fr['check.labelsHeading'], bundles.pt['check.labelsHeading']]).toEqual(['Breakdown', 'Répartition', 'Distribuição']);
+  });
+
+  // Fix round 2: the operator asked which copy is which. Each kind is named for what it is.
+  it('names the two kinds of copy plainly, in every language', () => {
+    expect(bundles.en['options.role.source']).toBe('Lab system, to import');
+    expect(bundles.en['options.role.reference']).toBe('OpenLDR v1, to compare');
+    expect(bundles.en['copy.intro']).toBe('A lab system copy holds the records to import. An OpenLDR v1 copy holds the old repository’s records, which the check compares them with. Each connector holds one copy.');
+    for (const locale of ['fr', 'pt'] as const) {
+      expect(bundles[locale]['options.role.reference']).toMatch(/^OpenLDR v1, /);
+      expect(bundles[locale]['copy.intro']).toMatch(/OpenLDR v1/);
+    }
+    expect(bundles.fr['options.role.source']).toBe('Système du laboratoire, à importer');
+    expect(bundles.pt['options.role.source']).toBe('Sistema do laboratório, a importar');
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      const all = Object.values(bundles[locale]).join('\n');
+      expect(all).not.toMatch(/Source rows|Reference rows|Lignes source|Lignes de référence|Linhas de origem|Linhas de referência/);
+    }
   });
 });

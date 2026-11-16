@@ -629,5 +629,30 @@ describe('the Held back tab: the menu and the exports (fix round 1)', () => {
     await screen.findByTestId('held-findings');
     expect(screen.queryByTestId('held-detail-actions')).toBeNull();
   });
+
+  it('after Cancel and a new export, the cancelled one saves nothing: one run, one file', async () => {
+    const download = saver();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    let firstRun = true;
+    const base = heldOver(rows(150));
+    const held = vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => {
+      // The first export's second batch waits; the second export reads straight through.
+      if (input.limit === 100 && input.offset === 100 && firstRun) { firstRun = false; await gate; }
+      return base(input);
+    });
+    await openHeld({ held }, { download });
+    await waitFor(() => expect(keysShown()).toHaveLength(25));
+    pick('held-export-list');
+    expect((await screen.findByTestId('held-export-progress')).textContent).toBe('Reading 100 of 150');
+    pick('held-export-cancel');
+    pick('held-export-list');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    // The first run now finishes its read. It must not save a second file.
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 20)); });
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(parseCsv(download.mock.calls[0]![0].text)).toHaveLength(151);
+    expect(screen.queryByTestId('held-export-progress')).toBeNull();
+  });
 });
 

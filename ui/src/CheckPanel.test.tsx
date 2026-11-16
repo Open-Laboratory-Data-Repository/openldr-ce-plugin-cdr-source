@@ -480,8 +480,8 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
       ['Read', '20053'], ['Saved', '18000'], ['Held back', '2000'], ['Failed', '53'],
       ['Passed', '17000'], ['Held by rules', '1500'], ['zz_new', '3'],
       ['Status', 'Finished'], ['Started', '2026-11-16T08:00:00.000Z'], ['Finished', '2026-11-16T09:00:00.000Z'],
-      ['Source copy', 'Main source'], ['Reference copy', 'Old warehouse'],
-      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', "'+03:00"],
+      ['Lab system copy', 'Main source'], ['OpenLDR v1 copy', 'Old warehouse'],
+      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', '+03:00'],
       ['Option: Request id prefix', 'TZDISA'], ['Option: Point of care in the reference', 'facility_ward'],
     ]);
   });

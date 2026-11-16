@@ -15,8 +15,8 @@ export const fr: Guide = {
       lead: 'Un administrateur prépare ceci une fois dans le studio. Il vous faut le rôle lab_admin pour ouvrir cette page.',
       blocks: [
         { steps: [
-          ['Ajoutez un connecteur SQL Server pour la base source. La copie source le lit.'],
-          ['Si le site a un ancien entrepôt, ajoutez aussi un connecteur SQL Server pour lui. La copie de référence le lit.'],
+          ['Ajoutez un connecteur SQL Server pour la base du système du laboratoire. La copie du système du laboratoire le lit.'],
+          ['Si le site a un ancien entrepôt, ajoutez aussi un connecteur SQL Server pour lui. La copie OpenLDR v1 le lit.'],
           ['Ouvrez ', { studio: 'Paramètres' }, ', puis ', { studio: 'Connecteurs' }, '.'],
           ['Dans le menu de la ligne de chaque connecteur, choisissez ', { studio: 'Accès des plugins' }, ' et autorisez ce plugin.'],
         ] },
@@ -26,13 +26,13 @@ export const fr: Guide = {
     },
     {
       id: 'copy-source',
-      title: 'Copier la base source',
-      lead: 'Commencez par là. Une vérification a besoin d’une copie source terminée.',
+      title: 'Copier le système du laboratoire',
+      lead: 'Commencez par là. Une vérification a besoin d’une copie du système du laboratoire terminée.',
       blocks: [
         { steps: [
           ['Ouvrez l’onglet ', { ui: 'tab.copy' }, '.'],
           ['Ouvrez le menu à trois points au bout de la ligne des onglets et choisissez ', { ui: 'copy.new' }, '.'],
-          ['Sous ', { ui: 'source.label' }, ', choisissez le connecteur de la base source.'],
+          ['Sous ', { ui: 'source.label' }, ', choisissez le connecteur de la base du système du laboratoire.'],
           ['Sous ', { ui: 'options.role' }, ', choisissez ', { ui: 'options.role.source' }, '.'],
           ['Laissez ', { ui: 'options.dataDb' }, ', ', { ui: 'options.globalDb' }, ' et ', { ui: 'options.dictDb' }, ' vides pour garder les noms par défaut du plugin, ou saisissez les noms de votre site.'],
           ['Pour tester d’abord la connexion, ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'source.check' }, '.'],
@@ -44,8 +44,8 @@ export const fr: Guide = {
     },
     {
       id: 'copy-reference',
-      title: 'Copier la référence',
-      lead: 'La référence est la copie des mêmes demandes dans l’ancien entrepôt. La vérification compare chaque demande source avec elle. Passez cette tâche si le site n’a pas d’ancien entrepôt.',
+      title: 'Copier OpenLDR v1',
+      lead: 'OpenLDR v1 est l’ancien entrepôt. Sa copie contient les mêmes demandes, et la vérification compare avec elle chaque demande du système du laboratoire. Passez cette tâche si le site n’a pas d’ancien entrepôt.',
       blocks: [
         { steps: [
           ['Dans l’onglet ', { ui: 'tab.copy' }, ', ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'copy.new' }, '.'],
@@ -62,31 +62,31 @@ export const fr: Guide = {
     {
       id: 'run-check',
       title: 'Lancer une vérification',
-      lead: 'La vérification lit une copie source terminée et fait décoder chaque demande par le plugin. Elle enregistre les demandes qui passent et retient les autres.',
+      lead: 'La vérification lit une copie du système du laboratoire terminée et fait décoder chaque demande par le plugin. Elle enregistre les demandes qui passent et retient les autres.',
       blocks: [
         { steps: [
           ['Ouvrez l’onglet ', { ui: 'tab.check' }, '.'],
-          ['Sous ', { ui: 'check.source' }, ', choisissez la copie source. Seules les copies terminées sont proposées.'],
-          ['Sous ', { ui: 'check.reference' }, ', choisissez la copie de référence, ou ', { ui: 'check.noReference' }, '.'],
+          ['Sous ', { ui: 'check.source' }, ', choisissez la copie du système du laboratoire. Seules les copies terminées sont proposées.'],
+          ['Sous ', { ui: 'check.reference' }, ', choisissez la copie OpenLDR v1, ou ', { ui: 'check.noReference' }, '.'],
           ['Sous ', { ui: 'check.opt.site' }, ', choisissez votre site.'],
           ['Saisissez le ', { ui: 'check.opt.labCode' }, '. Le ', { ui: 'check.opt.labName' }, ' est facultatif.'],
           ['Dans ', { ui: 'check.opt.tz' }, ', saisissez le décalage du laboratoire par rapport à UTC, par exemple ', { code: '+03:00' }, '.'],
-          ['Vérifiez que ', { ui: 'check.opt.requestIdPrefix' }, ' est le préfixe avec lequel la copie de référence a été faite. La page le remplit quand vous choisissez cette copie.'],
+          ['Vérifiez que ', { ui: 'check.opt.requestIdPrefix' }, ' est le préfixe avec lequel la copie OpenLDR v1 a été faite. La page le remplit quand vous choisissez cette copie.'],
           ['Ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['la ligne d’état affiche ', { ui: 'check.status.running' }, ' et le nombre de demandes lues, puis ', { ui: 'check.status.completed' }, '.'] },
         { para: ['Si l’ancien entrepôt écrit le lieu de soins en commençant par le district, choisissez ', { ui: 'check.poc.district_facility_ward' }, ' sous ', { ui: 'check.opt.pocFormat' }, ' avant de lancer.'] },
         { para: ['Pour arrêter une vérification, ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.stop' }, '. Elle s’arrête après la page de demandes en cours de lecture.'] },
-        { para: ['Une fois la vérification arrêtée, terminée ou en échec, le menu propose ', { ui: 'check.restart' }, ' à la place de ', { ui: 'check.start' }, '. La vérification repasse sur la même copie source, avec les options du formulaire. La base source n’est pas relue. Une demande qui passe cette fois est enregistrée et quitte la liste des retenues.'] },
+        { para: ['Une fois la vérification arrêtée, terminée ou en échec, le menu propose ', { ui: 'check.restart' }, ' à la place de ', { ui: 'check.start' }, '. La vérification repasse sur la même copie du système du laboratoire, avec les options du formulaire. La base source n’est pas relue. Une demande qui passe cette fois est enregistrée et quitte la liste des retenues.'] },
       ],
     },
     {
       id: 'read-counts',
       title: 'Lire les compteurs',
-      lead: 'Les tuiles sous la ligne d’état comptent les demandes de la vérification de la copie source choisie.',
+      lead: 'Les tuiles sous la ligne d’état comptent les demandes de la vérification de la copie du système du laboratoire choisie.',
       blocks: [
         { terms: [
-          { term: [{ ui: 'check.count.read' }], text: ['Le nombre de demandes que la vérification a lues dans la copie source jusqu’ici.'] },
+          { term: [{ ui: 'check.count.read' }], text: ['Le nombre de demandes que la vérification a lues dans la copie du système du laboratoire jusqu’ici.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Ces demandes sont passées et sont enregistrées dans OpenLDR.'] },
           { term: [{ ui: 'check.count.held' }], text: ['Ces demandes ne sont pas enregistrées. Chacune est gardée, avec son motif, dans l’onglet ', { ui: 'tab.held' }, '.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['Le plugin n’a pas pu décoder ces demandes. Chacune figure dans l’onglet ', { ui: 'tab.held' }, ' avec un code d’erreur.'] },
@@ -109,7 +109,7 @@ export const fr: Guide = {
       blocks: [
         { steps: [
           ['Ouvrez l’onglet ', { ui: 'tab.held' }, '.'],
-          ['Dans la première liste au-dessus du tableau, choisissez la copie source.'],
+          ['Dans la première liste au-dessus du tableau, choisissez la copie du système du laboratoire.'],
           ['Pour ne voir qu’un motif, choisissez-le dans la seconde liste, par exemple ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '.'],
           ['Choisissez un identifiant dans la colonne ', { ui: 'held.col.request' }, '.'],
           ['Lisez les ', { ui: 'held.findings' }, '. Chacun a une gravité, un message et les valeurs relevées.'],
@@ -163,7 +163,7 @@ export const fr: Guide = {
         { steps: [
           ['Demandez à un administrateur d’installer la nouvelle version du plugin.'],
           ['Ouvrez l’onglet ', { ui: 'tab.check' }, '.'],
-          ['Sous ', { ui: 'check.source' }, ', choisissez la copie source.'],
+          ['Sous ', { ui: 'check.source' }, ', choisissez la copie du système du laboratoire.'],
           ['Ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['la vérification repasse sur la même copie. Une demande qui passe maintenant est enregistrée.'] },

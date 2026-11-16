@@ -107,4 +107,15 @@ describe('quote', () => {
     expect(quote('en', 'check.startError')).toBe('The check could not start');
     expect(quote('fr', 'check.startError')).toBe('La vérification n’a pas pu démarrer');
   });
+
+  it('names the two kinds of copy as the page does, in every language', () => {
+    const old = { en: /source copy|reference copy|Source rows|Reference rows/i, fr: /copie source|copie de référence/i, pt: /cópia de origem|cópia de referência/i };
+    const named = { en: /lab system copy/, fr: /copie du système du laboratoire/, pt: /cópia do sistema do laboratório/ };
+    for (const l of LOCALES) {
+      const text = plain(guides[l]).join('\n');
+      expect(text).not.toMatch(old[l]);
+      expect(text).toMatch(named[l]);
+      expect(text).toMatch(/OpenLDR v1/);
+    }
+  });
 });

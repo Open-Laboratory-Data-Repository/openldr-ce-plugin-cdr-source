@@ -15,8 +15,8 @@ export const en: Guide = {
       lead: 'An admin sets these up in the studio once. You need the lab_admin role to open this page.',
       blocks: [
         { steps: [
-          ['Add a SQL Server connector for the source database. The source copy reads it.'],
-          ['If the site has an old repository, add a SQL Server connector for it too. The reference copy reads it.'],
+          ['Add a SQL Server connector for the lab system’s database. The lab system copy reads it.'],
+          ['If the site has an old repository, add a SQL Server connector for it too. The OpenLDR v1 copy reads it.'],
           ['Open ', { studio: 'Settings' }, ', then ', { studio: 'Connectors' }, '.'],
           ['In the row menu of each connector, choose ', { studio: 'Plugin access' }, ' and allow this plugin.'],
         ] },
@@ -26,13 +26,13 @@ export const en: Guide = {
     },
     {
       id: 'copy-source',
-      title: 'Copy the source database',
-      lead: 'Do this first. A check needs a finished source copy.',
+      title: 'Copy the lab system',
+      lead: 'Do this first. A check needs a finished lab system copy.',
       blocks: [
         { steps: [
           ['Open the ', { ui: 'tab.copy' }, ' tab.'],
           ['Open the dots menu at the right end of the tab line and select ', { ui: 'copy.new' }, '.'],
-          ['Under ', { ui: 'source.label' }, ', choose the connector for the source database.'],
+          ['Under ', { ui: 'source.label' }, ', choose the connector for the lab system’s database.'],
           ['Under ', { ui: 'options.role' }, ', choose ', { ui: 'options.role.source' }, '.'],
           ['Leave ', { ui: 'options.dataDb' }, ', ', { ui: 'options.globalDb' }, ' and ', { ui: 'options.dictDb' }, ' empty to use the plugin’s default names, or type the names your site uses.'],
           ['To test the link first, open the dots menu at the top of the sheet and select ', { ui: 'source.check' }, '.'],
@@ -44,8 +44,8 @@ export const en: Guide = {
     },
     {
       id: 'copy-reference',
-      title: 'Copy the reference',
-      lead: 'The reference is the old repository’s copy of the same requests. The check compares each source request with it. Skip this task if the site has no old repository.',
+      title: 'Copy OpenLDR v1',
+      lead: 'OpenLDR v1 is the old repository. Its copy holds the same requests, and the check compares each lab system request with it. Skip this task if the site has no old repository.',
       blocks: [
         { steps: [
           ['On the ', { ui: 'tab.copy' }, ' tab, open the dots menu on the tab line and select ', { ui: 'copy.new' }, '.'],
@@ -62,31 +62,31 @@ export const en: Guide = {
     {
       id: 'run-check',
       title: 'Run a check',
-      lead: 'The check reads a finished source copy and has the plugin decode each request. It saves the requests that pass and holds back the rest.',
+      lead: 'The check reads a finished lab system copy and has the plugin decode each request. It saves the requests that pass and holds back the rest.',
       blocks: [
         { steps: [
           ['Open the ', { ui: 'tab.check' }, ' tab.'],
-          ['Under ', { ui: 'check.source' }, ', choose the source copy. Only finished copies are offered.'],
-          ['Under ', { ui: 'check.reference' }, ', choose the reference copy, or ', { ui: 'check.noReference' }, '.'],
+          ['Under ', { ui: 'check.source' }, ', choose the lab system copy. Only finished copies are offered.'],
+          ['Under ', { ui: 'check.reference' }, ', choose the OpenLDR v1 copy, or ', { ui: 'check.noReference' }, '.'],
           ['Under ', { ui: 'check.opt.site' }, ', choose your site.'],
           ['Type the ', { ui: 'check.opt.labCode' }, '. The ', { ui: 'check.opt.labName' }, ' is optional.'],
           ['In ', { ui: 'check.opt.tz' }, ', type the laboratory’s offset from UTC, such as ', { code: '+03:00' }, '.'],
-          ['Check that ', { ui: 'check.opt.requestIdPrefix' }, ' is the prefix the reference copy was made with. The page fills it in when you choose that copy.'],
+          ['Check that ', { ui: 'check.opt.requestIdPrefix' }, ' is the prefix the OpenLDR v1 copy was made with. The page fills it in when you choose that copy.'],
           ['Open the dots menu on the tab line and select ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['the status line shows ', { ui: 'check.status.running' }, ' and how many requests are read, then ', { ui: 'check.status.completed' }, '.'] },
         { para: ['If the old repository writes the place of care with the district first, choose ', { ui: 'check.poc.district_facility_ward' }, ' under ', { ui: 'check.opt.pocFormat' }, ' before you start.'] },
         { para: ['To stop a check, open the dots menu on the tab line and select ', { ui: 'check.stop' }, '. It stops after the page of requests it is reading.'] },
-        { para: ['Once a check has stopped, finished or failed, the menu offers ', { ui: 'check.restart' }, ' in place of ', { ui: 'check.start' }, '. It runs the check again over the same source copy, with the options in the form. The source database is not read again. A request that passes this time is saved and leaves the held list.'] },
+        { para: ['Once a check has stopped, finished or failed, the menu offers ', { ui: 'check.restart' }, ' in place of ', { ui: 'check.start' }, '. It runs the check again over the same lab system copy, with the options in the form. The source database is not read again. A request that passes this time is saved and leaves the held list.'] },
       ],
     },
     {
       id: 'read-counts',
       title: 'Read the counts',
-      lead: 'The tiles under the status line count the requests of the check on the source copy you chose.',
+      lead: 'The tiles under the status line count the requests of the check on the lab system copy you chose.',
       blocks: [
         { terms: [
-          { term: [{ ui: 'check.count.read' }], text: ['The check has read this many requests from the source copy so far.'] },
+          { term: [{ ui: 'check.count.read' }], text: ['The check has read this many requests from the lab system copy so far.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['These requests passed and are saved in OpenLDR.'] },
           { term: [{ ui: 'check.count.held' }], text: ['These requests are not saved. Each is kept, with why, on the ', { ui: 'tab.held' }, ' tab.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['The plugin could not decode these requests. Each is listed on the ', { ui: 'tab.held' }, ' tab with an error code.'] },
@@ -109,7 +109,7 @@ export const en: Guide = {
       blocks: [
         { steps: [
           ['Open the ', { ui: 'tab.held' }, ' tab.'],
-          ['In the first list above the table, choose the source copy.'],
+          ['In the first list above the table, choose the lab system copy.'],
           ['To see one reason only, choose it in the second list, such as ', { ui: 'label.held_check' }, ' or ', { ui: 'held.filter.error' }, '.'],
           ['Select a request id in the ', { ui: 'held.col.request' }, ' column.'],
           ['Read the ', { ui: 'held.findings' }, '. Each has a severity, a message and the values it saw.'],
@@ -163,7 +163,7 @@ export const en: Guide = {
         { steps: [
           ['Ask an admin to install the new version of the plugin.'],
           ['Open the ', { ui: 'tab.check' }, ' tab.'],
-          ['Under ', { ui: 'check.source' }, ', choose the source copy.'],
+          ['Under ', { ui: 'check.source' }, ', choose the lab system copy.'],
           ['Open the dots menu on the tab line and select ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['the check runs again over the same copy. A request that passes now is saved.'] },

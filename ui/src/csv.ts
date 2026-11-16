@@ -1,15 +1,27 @@
 // CSV for the page's exports. One helper, so every file follows the same rules:
 // a header row, every cell in double quotes with inner quotes doubled, CRLF line ends, and a
 // UTF-8 byte order mark first so a spreadsheet reads accents. A cell that a spreadsheet would
-// run as a formula gets a leading apostrophe.
+// run as a formula gets a leading apostrophe. A cell that is only a signed number or a clock
+// offset is a real value, such as a result of -5 or a time zone of +03:00, and is left as it is.
 
 const BOM = '﻿';
 /** A cell starting with one of these is a formula to a spreadsheet. */
 const FORMULA_START = /^[=+\-@\t\r]/;
+/** A cell that starts with + or - but is a plain number. */
+const PLAIN_NUMBER = /^[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?$/;
+/** A cell that starts with + or - but is a clock offset. */
+const CLOCK_OFFSET = /^[+-]\d{2}:\d{2}$/;
+
+/** Whether a spreadsheet would run this cell. A plain number or a clock offset is a value. */
+function runsAsFormula(value: string): boolean {
+  if (!FORMULA_START.test(value)) return false;
+  if (value[0] === '+' || value[0] === '-') return !(PLAIN_NUMBER.test(value) || CLOCK_OFFSET.test(value));
+  return true;
+}
 
 /** One cell: guarded against formulas, then quoted. */
 export function csvCell(value: string): string {
-  const safe = FORMULA_START.test(value) ? `'${value}` : value;
+  const safe = runsAsFormula(value) ? `'${value}` : value;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

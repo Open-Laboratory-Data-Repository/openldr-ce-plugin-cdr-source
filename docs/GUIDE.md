@@ -7,7 +7,7 @@ The server does the work. You can leave the page while a copy or a check runs.
 ## What you need
 
 - OpenLDR CE that can run plugin copies and checks. If the Check tab says this OpenLDR cannot run checks yet, upgrade OpenLDR.
-- A SQL Server connector for the source database. If the site has an old repository, a second SQL Server connector for it.
+- A SQL Server connector for the lab system's database. If the site has an old OpenLDR v1 repository, a second SQL Server connector for it.
 - Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
 - The `lab_admin` role, to open the plugin's page.
 
@@ -16,9 +16,9 @@ Each connector holds one copy.
 ## First steps
 
 1. **Before you start.** An admin adds the connectors and allows this plugin to read each one.
-2. **Copy the source database.** On the Copy tab, open the dots menu on the tab line, select **New copy**, choose the source connector and **Source rows**, then select **Start copy** in the sheet's menu.
-3. **Copy the reference.** Do the same with the old repository's connector and **Reference rows**, and type the **Request id prefix**. Skip this when the site has none.
-4. **Run a check.** On the Check tab, choose the source copy, the reference copy or **This site has no reference**, fill in the laboratory's details, then select **Start check**.
+2. **Copy the lab system.** On the Copy tab, open the dots menu on the tab line, select **New copy**, choose the lab system's connector and **Lab system, to import**, then select **Start copy** in the sheet's menu.
+3. **Copy OpenLDR v1.** Do the same with the old repository's connector and **OpenLDR v1, to compare**, and type the **Request id prefix**. Skip this when the site has none.
+4. **Run a check.** On the Check tab, choose the lab system copy, the OpenLDR v1 copy or **This site has no reference**, fill in the laboratory's details, then select **Start check**.
 5. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
 6. **Work through held requests.** On the Held back tab, choose a reason, open a request, and read its findings and how it compares with the reference. Differences come first.
 7. **Share what was held.** Each export in the dots menu saves a CSV file. These files hold patient values.
@@ -29,7 +29,7 @@ Each connector holds one copy.
 
 | Count | What it means for the request |
 |-------|-------------------------------|
-| Read | The check has read it from the source copy. |
+| Read | The check has read it from the lab system copy. |
 | Saved | It passed and is saved in OpenLDR. |
 | Held back | It is not saved. It is kept, with why, on the Held back tab. |
 | Failed | The plugin could not decode it. It is listed on the Held back tab with an error code. |

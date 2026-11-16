@@ -63,17 +63,20 @@ export function requestRows(item: HeldItem, differencesOnly: boolean): string[][
 }
 
 /**
- * Reads a list a batch at a time until its total is reached. `onProgress` gets the count read
- * so far. Returns the batches, or null when `cancelled` says stop. A batch that comes back
- * empty before the total ends the read, so a total that does not match never loops.
+ * Reads a list a batch at a time until its total is reached, and turns each batch into what the
+ * export keeps (`map`, such as its CSV rows) as it arrives, so the items read are not all held
+ * at once. `onProgress` gets the count read so far. Returns the mapped batches, or null when
+ * `cancelled` says stop. A batch that comes back empty before the total ends the read, so a
+ * total that does not match never loops.
  */
-export async function readAll<T>(
+export async function readAll<T, R>(
   read: (offset: number, limit: number) => Promise<{ items: T[]; total: number }>,
   limit: number,
   onProgress: (n: number, total: number) => void,
   cancelled: () => boolean,
-): Promise<T[][] | null> {
-  const batches: T[][] = [];
+  map: (items: T[]) => R[],
+): Promise<R[][] | null> {
+  const kept: R[][] = [];
   let offset = 0;
   let total = Infinity;
   while (offset < total) {
@@ -82,11 +85,11 @@ export async function readAll<T>(
     if (cancelled()) return null;
     total = next.total;
     if (next.items.length === 0) break;
-    batches.push(next.items);
     offset += next.items.length;
+    kept.push(map(next.items));
     onProgress(Math.min(offset, total), total);
   }
-  return batches;
+  return kept;
 }
 
 /** Hands a CSV file to the host to save. Throws when this CE cannot save files. */

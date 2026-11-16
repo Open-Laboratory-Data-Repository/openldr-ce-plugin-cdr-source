@@ -845,8 +845,8 @@ describe('what this copy is', () => {
     expect(query('opt-v1Db')).toBeNull();
     expect(query('opt-requestIdPrefix')).toBeNull();
     // One plain sentence for each choice.
-    expect(byId('copy-sheet').textContent).toMatch(/Source rows: the rows to import/);
-    expect(byId('copy-sheet').textContent).toMatch(/Reference rows: the old system/);
+    expect(byId('copy-sheet').textContent).toMatch(/Lab system, to import: the lab system’s records/);
+    expect(byId('copy-sheet').textContent).toMatch(/OpenLDR v1, to compare: the old repository’s records/);
     sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
   });
@@ -874,7 +874,7 @@ describe('what this copy is', () => {
     const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' }, sets: { twins: { keys: 812, rows: 900, bytes: 1, skipped: 0, done: false } }, setOrder: ['twins'] });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    expect(byId('copy-kind-cp1').textContent).toBe('Reference rows');
+    expect(byId('copy-kind-cp1').textContent).toBe('OpenLDR v1, to compare');
     // A reference copy's requests are its twins.
     expect(byId('copy-requests-cp1').textContent).toBe('812');
     rowMenu();
@@ -891,7 +891,7 @@ describe('the table of copies and the sheet (fix round 1)', () => {
   it('draws the empty state with what a copy is, when there is no copy yet', async () => {
     setup();
     await openCopy();
-    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished source copy/);
+    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished lab system copy/);
     expect(query('copy-table')).toBeNull();
     expect(byId('copy-intro').textContent).toMatch(/Each connector holds one copy/);
   });
