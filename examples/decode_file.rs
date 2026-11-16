@@ -143,7 +143,7 @@ fn line_entry(line: &str, dict: &Dictionaries, cb: &Codebook, options: &DecodeOp
         Ok(r) => r,
         Err(code) => return json!({ "key": key, "error": code }),
     };
-    let report = audit(&req, &options.prefix, cb, options.site.doc_panels, run.now_ms);
+    let report = audit(&req, &options.prefix, cb, options.site, run.now_ms);
     let ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: &run.now };
     let payload = to_payload(&req, &ctx);
     let fhir = match resources(&req, &payload, &ctx) {

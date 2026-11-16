@@ -31,5 +31,61 @@
     "stage": "fhir",
     "path": ".resources[0].birthDate",
     "was": "2019-03-04"
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "audit",
+    "path": ".anomalies",
+    "was": [],
+    "now": [
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "audit",
+    "path": ".max_severity",
+    "was": null,
+    "now": "warn"
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "payload",
+    "path": ".data_quality",
+    "now": {
+      "max_severity": "warn",
+      "audited_at": "2026-01-01T00:00:00.000Z",
+      "anomalies": [
+        {
+          "class": "dates_out_of_order",
+          "severity": "warn",
+          "message": "1 pair(s) of dates are out of order.",
+          "details": {
+            "pairs": [
+              {
+                "earlier": "received",
+                "later": "registered",
+                "earlier_value": "03/05/2019 09:20",
+                "later_value": "03/05/2019 08:15"
+              }
+            ]
+          }
+        }
+      ]
+    }
   }
 ]

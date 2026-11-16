@@ -38,5 +38,157 @@
     "stage": "fhir",
     "path": ".resources[0].birthDate",
     "was": "2019-03-04"
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "audit",
+    "path": ".anomalies",
+    "was": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXP01",
+        "details": {
+          "ordered_panels": [
+            "FXP01"
+          ],
+          "first_panel_description": "Fake panel one",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "result_unrealistic_numeric",
+        "severity": "warn",
+        "message": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside the plausible range. The source record likely holds an unset number here.",
+        "panel_code": "FXP01",
+        "observation_code": "FXUN1",
+        "details": {
+          "value": "1.5092475085291999e-19",
+          "numeric_value": 1.5092475085291999e-19,
+          "param_description": "Made up concentration",
+          "param_units": "g/L"
+        }
+      }
+    ],
+    "now": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXP01",
+        "details": {
+          "ordered_panels": [
+            "FXP01"
+          ],
+          "first_panel_description": "Fake panel one",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "result_unrealistic_numeric",
+        "severity": "warn",
+        "message": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside the plausible range. The source record likely holds an unset number here.",
+        "panel_code": "FXP01",
+        "observation_code": "FXUN1",
+        "details": {
+          "value": "1.5092475085291999e-19",
+          "numeric_value": 1.5092475085291999e-19,
+          "param_description": "Made up concentration",
+          "param_units": "g/L"
+        }
+      },
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "payload",
+    "path": ".data_quality.anomalies",
+    "was": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXP01",
+        "details": {
+          "ordered_panels": [
+            "FXP01"
+          ],
+          "first_panel_description": "Fake panel one",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "result_unrealistic_numeric",
+        "severity": "warn",
+        "message": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside the plausible range. The source record likely holds an unset number here.",
+        "panel_code": "FXP01",
+        "observation_code": "FXUN1",
+        "details": {
+          "value": "1.5092475085291999e-19",
+          "numeric_value": 1.5092475085291999e-19,
+          "param_description": "Made up concentration",
+          "param_units": "g/L"
+        }
+      }
+    ],
+    "now": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXP01",
+        "details": {
+          "ordered_panels": [
+            "FXP01"
+          ],
+          "first_panel_description": "Fake panel one",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "result_unrealistic_numeric",
+        "severity": "warn",
+        "message": "Numeric observation \"FXUN1\" has value 1.5092475085291999e-19 outside the plausible range. The source record likely holds an unset number here.",
+        "panel_code": "FXP01",
+        "observation_code": "FXUN1",
+        "details": {
+          "value": "1.5092475085291999e-19",
+          "numeric_value": 1.5092475085291999e-19,
+          "param_description": "Made up concentration",
+          "param_units": "g/L"
+        }
+      },
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
   }
 ]

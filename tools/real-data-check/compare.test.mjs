@@ -77,13 +77,14 @@ test('writeRunFile writes the clock, the options and the failed count', () => {
  * A made-up run. `requests` is a list of { key, ts, rs, births, reg } where `ts` and `rs` are the
  * payload stage and request stage values for that request, `births` the number of birth rows (or
  * the rows themselves) and
- * `reg` the registration record, a Buffer, or undefined for no registration row.
+ * `reg` the registration record, a Buffer, or undefined for no registration row. `req` and `pay`,
+ * when given, are the request and payload stages of both sides, under the compared stage.
  */
 function runOf(requests, { stage = 'payload' } = {}) {
   const d = temp();
   const base = { request: { a: 1 }, observations: { kept: [] }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } };
   const lines = (side) =>
-    requests.map((r) => JSON.stringify({ key: r.key, stages: { ...base, ...(r.req ? { request: r.req } : {}), [stage]: r[side] } }) + '\n').join('');
+    requests.map((r) => JSON.stringify({ key: r.key, stages: { ...base, ...(r.req ? { request: r.req } : {}), ...(r.pay ? { payload: r.pay } : {}), [stage]: r[side] } }) + '\n').join('');
   writeFileSync(join(d, 'ts.ndjson'), lines('ts'));
   writeFileSync(join(d, 'rs.ndjson'), lines('rs'));
   writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
@@ -1014,4 +1015,107 @@ test('I3 F: the data_quality block may go with its only finding, or come with it
   const came = one(none, block([afterSpecimen('03/10/2019', '03/04/2019')], 'error'), zero, 'payload', born, rqF);
   assert.equal(came.status, 0, came.stdout + came.stderr);
   assert.equal(one(none, block([afterSpecimen('03/10/2019', '03/04/2019', 'ANY WRONG TEXT')], 'error'), zero, 'payload', born, rqF).status, 1);
+});
+
+// ---- dates-out-of-order ----
+
+/** The four request dates, as the plugin's request stage holds them. */
+const datesReq = (taken, collected, received, registered) => ({ TakenDateTime: taken, CollectedDateTime: collected, ReceivedInLabDateTime: received, RegisteredDateTime: registered });
+/** A payload with one lab request per [code, analysis_at, authorised_at]. */
+const rows = (...list) => ({ lab_requests: list.map(([code, analysis, authorised]) => ({ panel_code: { concept_code: code }, analysis_at: analysis, authorised_at: authorised })) });
+const pairOf = (earlier, later, earlierValue, laterValue, code) => ({ earlier, later, earlier_value: earlierValue, later_value: laterValue, ...(code ? { test_code: code } : {}) });
+const datesFinding = (pairs, message = `${pairs.length} pair(s) of dates are out of order.`) => ({ class: 'dates_out_of_order', severity: 'warn', message, details: { pairs } });
+const OTHER_INFO = { class: 'orphan_ordered_panel', severity: 'info', message: 'Panel "FXP01" was ordered but has no observations.', panel_code: 'FXP01', details: { panel_description: 'Fake panel one' } };
+/** Received 03/05/2019 09:20, registered an hour before it; collected the day before; one order row analysed before the collected date. */
+const OUT_REQ = datesReq('03/04/2019 07:00', '03/04/2019 07:05', '03/05/2019 09:20', '03/05/2019 08:15');
+const OUT_PAY = rows(['FXP01', '2019-03-03T10:05:00', null]);
+const OUT_PAIRS = [
+  pairOf('received', 'registered', '03/05/2019 09:20', '03/05/2019 08:15'),
+  pairOf('specimen', 'analysed', '03/04/2019 07:05', '2019-03-03T10:05:00', 'FXP01'),
+  pairOf('received', 'analysed', '03/05/2019 09:20', '2019-03-03T10:05:00', 'FXP01'),
+  pairOf('registered', 'analysed', '03/05/2019 08:15', '2019-03-03T10:05:00', 'FXP01'),
+];
+const auditOf = (list, worst) => ({ anomalies: list, max_severity: worst });
+const datesRun = (ts, rs, { stage = 'audit', req = OUT_REQ, pay = OUT_PAY } = {}) =>
+  compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, req, pay }], { stage }), ownAllowed);
+
+test('dates-out-of-order: the finding the plugin\'s own dates give may appear, with the worst severity', () => {
+  const ok = datesRun(auditOf([], null), auditOf([datesFinding(OUT_PAIRS)], 'warn'));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed dates-out-of-order: requests 1, fields 25\n  findings that appear or go: 1 requests/);
+  // Beside another finding, which stays as it is and in its place.
+  const beside = datesRun(auditOf([OTHER_INFO], 'info'), auditOf([OTHER_INFO, datesFinding(OUT_PAIRS)], 'warn'));
+  assert.equal(beside.status, 0, beside.stdout + beside.stderr);
+  // A request date with no time, compared by day: the received date on the registered date's day is in order.
+  const byDay = datesReq(null, '03/04/2019 07:05', '03/05/2019', '03/05/2019 08:15');
+  const dayPay = rows(['FXP01', '2019-03-06T10:05:00', '2019-03-06T09:00:00']);
+  const dayPairs = [pairOf('analysed', 'authorised', '2019-03-06T10:05:00', '2019-03-06T09:00:00', 'FXP01')];
+  const day = datesRun(auditOf([], null), auditOf([datesFinding(dayPairs)], 'warn'), { req: byDay, pay: dayPay });
+  assert.equal(day.status, 0, day.stdout + day.stderr);
+});
+
+test('dates-out-of-order: a pair missing or extra, a wrong value, name or count fails the run', () => {
+  const run = (finding, worst = 'warn') => datesRun(auditOf([], null), auditOf([finding], worst)).status;
+  const pairs = (i, change) => OUT_PAIRS.map((p, j) => (j === i ? { ...p, ...change } : p));
+  assert.equal(run(datesFinding(OUT_PAIRS.slice(1))), 1, 'a pair missing');
+  assert.equal(run(datesFinding([...OUT_PAIRS, pairOf('specimen', 'registered', '03/04/2019 07:05', '03/05/2019 08:15')])), 1, 'an extra pair');
+  assert.equal(run(datesFinding(pairs(0, { earlier_value: '03/05/2019 09:21' }))), 1, 'a wrong earlier_value');
+  assert.equal(run(datesFinding(pairs(0, { later_value: '03/05/2019 08:16' }))), 1, 'a wrong later_value');
+  assert.equal(run(datesFinding(pairs(0, { earlier: 'specimen' }))), 1, 'a wrong earlier step');
+  assert.equal(run(datesFinding(pairs(1, { later: 'authorised' }))), 1, 'a wrong later step');
+  assert.equal(run(datesFinding(pairs(1, { test_code: 'FXP02' }))), 1, 'a wrong test code');
+  assert.equal(run(datesFinding(pairs(0, { test_code: 'FXP01' }))), 1, 'a test code on a request pair');
+  assert.equal(run(datesFinding(OUT_PAIRS, '3 pair(s) of dates are out of order.')), 1, 'a wrong count in the message');
+  assert.equal(run({ ...datesFinding(OUT_PAIRS), severity: 'error' }, 'error'), 1, 'another severity');
+  assert.equal(run({ ...datesFinding(OUT_PAIRS), class: 'dates_out_of_orderX' }), 1, 'another class');
+  assert.equal(run({ ...datesFinding(OUT_PAIRS), panel_code: 'FXP01' }), 1, 'another key on the finding');
+  assert.equal(run(datesFinding(OUT_PAIRS), 'error'), 1, 'a worst severity that is not the worst of the list');
+  // Two dates findings.
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(OUT_PAIRS), datesFinding(OUT_PAIRS)], 'warn')).status, 1, 'two findings');
+});
+
+test('dates-out-of-order: a finding on a request whose dates are in order fails the run', () => {
+  const inOrder = datesReq('03/04/2019 07:00', '03/04/2019 07:05', '03/05/2019 09:20', '03/05/2019 09:30');
+  const r = datesRun(auditOf([], null), auditOf([datesFinding(OUT_PAIRS)], 'warn'), { req: inOrder, pay: rows(['FXP01', '2019-03-06T10:05:00', null]) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  // The plugin's request or payload stage missing: nothing to work it out from.
+  assert.equal(datesRun(auditOf([], null), auditOf([datesFinding(OUT_PAIRS)], 'warn'), { pay: { p: 'x' } }).status, 1);
+});
+
+test('dates-out-of-order: the right finding with another finding\'s content changed fails the run', () => {
+  const changed = { ...OTHER_INFO, message: 'CHANGED' };
+  const r = datesRun(auditOf([OTHER_INFO], 'info'), auditOf([changed, datesFinding(OUT_PAIRS)], 'warn'));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  // The other finding moved after the new one.
+  assert.equal(datesRun(auditOf([OTHER_INFO], 'info'), auditOf([datesFinding(OUT_PAIRS), OTHER_INFO], 'warn')).status, 1);
+});
+
+test('dates-out-of-order: the payload\'s data quality block may come with the finding, or grow by it', () => {
+  const block = (list, worst, at = NOW) => ({ ...OUT_PAY, data_quality: { max_severity: worst, audited_at: at, anomalies: list } });
+  const run = (ts, rs) => datesRun(ts, rs, { stage: 'payload' }).status;
+  assert.equal(run(OUT_PAY, block([datesFinding(OUT_PAIRS)], 'warn')), 0, 'the block comes');
+  assert.equal(run(OUT_PAY, block([datesFinding(OUT_PAIRS)], 'warn', '2025-01-01T00:00:00.000Z')), 1, 'another clock');
+  assert.equal(run(OUT_PAY, block([datesFinding(OUT_PAIRS)], 'info')), 1, 'a worst severity that is not the worst');
+  assert.equal(run(block([OTHER_INFO], 'info'), block([OTHER_INFO, datesFinding(OUT_PAIRS)], 'warn')), 0, 'the block grows');
+  assert.equal(run(block([OTHER_INFO], 'info'), block([OTHER_INFO, datesFinding(OUT_PAIRS)], 'info')), 1, 'the worst severity does not rise');
+  assert.equal(run(block([OTHER_INFO], 'info', '2025-01-01T00:00:00.000Z'), block([OTHER_INFO, datesFinding(OUT_PAIRS)], 'warn')), 1, 'audited_at changed on a block that was there');
+  assert.equal(run(OUT_PAY, block([datesFinding(OUT_PAIRS.slice(1))], 'warn')), 1, 'a pair missing in the block');
+  const wrongValue = OUT_PAIRS.map((p, i) => (i === 1 ? { ...p, later_value: '2019-03-03T10:06:00' } : p));
+  assert.equal(run(OUT_PAY, block([datesFinding(wrongValue)], 'warn')), 1, 'a wrong value in the block');
+  assert.equal(run(OUT_PAY, block([{ ...datesFinding(OUT_PAIRS), message: 'ANY' }], 'warn')), 1, 'a wrong message in the block');
+});
+
+test('dates-out-of-order: the finding may appear where a date-of-birth finding goes, and must still be its own', () => {
+  const gone = afterSpecimen('03/04/2019', '03/04/2019 07:05');
+  const run = (ts, rs, stage = 'audit') => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg: NO_AGE, req: OUT_REQ, pay: OUT_PAY }], { stage }), ownAllowed);
+  const ok = run(auditOf([OTHER_INFO, gone], 'error'), auditOf([OTHER_INFO, datesFinding(OUT_PAIRS)], 'warn'));
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(run(auditOf([OTHER_INFO, gone], 'error'), auditOf([OTHER_INFO, datesFinding(OUT_PAIRS.slice(1))], 'warn')).status, 1, 'a pair missing');
+  assert.equal(run(auditOf([OTHER_INFO, gone], 'error'), auditOf([OTHER_INFO, datesFinding(OUT_PAIRS)], 'error')).status, 1, 'the worst severity');
+  // In the payload, where the block stays and the finding takes the place of the one that went.
+  const block = (list, worst) => ({ ...OUT_PAY, data_quality: { max_severity: worst, audited_at: NOW, anomalies: list } });
+  const pay = run(block([OTHER_INFO, gone], 'error'), block([OTHER_INFO, datesFinding(OUT_PAIRS)], 'warn'), 'payload');
+  assert.equal(pay.status, 0, pay.stdout + pay.stderr);
+  const wrong = OUT_PAIRS.map((p, i) => (i === 0 ? { ...p, earlier_value: '03/05/2019 09:21' } : p));
+  assert.equal(run(block([OTHER_INFO, gone], 'error'), block([OTHER_INFO, datesFinding(wrong)], 'warn'), 'payload').status, 1, 'a wrong value');
 });

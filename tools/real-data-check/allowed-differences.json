@@ -253,5 +253,40 @@
     "paths": [
       ".resources[].birthDate"
     ]
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "audit",
+    "paths": [
+      ".anomalies[#len]",
+      ".anomalies[].class",
+      ".anomalies[].details.pairs[#len]",
+      ".anomalies[].details.pairs[].earlier",
+      ".anomalies[].details.pairs[].earlier_value",
+      ".anomalies[].details.pairs[].later",
+      ".anomalies[].details.pairs[].later_value",
+      ".anomalies[].details.pairs[].test_code",
+      ".anomalies[].message",
+      ".anomalies[].severity",
+      ".max_severity"
+    ]
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "payload",
+    "paths": [
+      ".data_quality.anomalies[#len]",
+      ".data_quality.anomalies[].class",
+      ".data_quality.anomalies[].details.pairs[#len]",
+      ".data_quality.anomalies[].details.pairs[].earlier",
+      ".data_quality.anomalies[].details.pairs[].earlier_value",
+      ".data_quality.anomalies[].details.pairs[].later",
+      ".data_quality.anomalies[].details.pairs[].later_value",
+      ".data_quality.anomalies[].details.pairs[].test_code",
+      ".data_quality.anomalies[].message",
+      ".data_quality.anomalies[].severity",
+      ".data_quality.audited_at",
+      ".data_quality.max_severity"
+    ]
   }
 ]

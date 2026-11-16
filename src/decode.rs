@@ -163,7 +163,7 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
     let twin = twin_key(key, &options.prefix).and_then(|k| twins.find(&k));
     let verdict: Check = check(&SourceFields::from_request(&req), &kept, twin.as_ref(), options.poc_format);
     let check_json = verdict.to_json();
-    let report = audit(&req, &options.prefix, cb, options.site.doc_panels, *now_ms);
+    let report = audit(&req, &options.prefix, cb, options.site, *now_ms);
     let findings = report.to_json()["anomalies"].take();
     if report.held() || verdict.status() == "failed" {
         return json!({ "key": key, "held": true, "findings": findings, "check": check_json });
@@ -310,7 +310,7 @@ mod tests {
         let out = source_decode(&page(&[&name])).unwrap();
         let g = &groups(&out)[0];
         assert_eq!(g["held"], json!(true));
-        assert_eq!(g["findings"], f["expected"]["audit"]["anomalies"]);
+        assert_eq!(g["findings"], crate::fixture_overrides::expected(&name, "audit", &f)["anomalies"]);
         assert!(g.as_object().unwrap().get("resources").is_none(), "{name}");
         assert!(g.as_object().unwrap().get("error").is_none(), "{name}");
     }
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(g["held"], json!(false));
         assert_eq!(g["error"], json!("NO_LAB_REQUESTS"));
         assert!(g.as_object().unwrap().get("resources").is_none());
-        assert_eq!(g["findings"], f["expected"]["audit"]["anomalies"]);
+        assert_eq!(g["findings"], crate::fixture_overrides::expected("no-ordered-panels", "audit", &f)["anomalies"]);
         // The check ran before the FHIR step, so the group carries it.
         assert_eq!(g["check"], json!({ "status": "unchecked" }));
     }

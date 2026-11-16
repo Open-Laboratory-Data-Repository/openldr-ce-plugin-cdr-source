@@ -350,6 +350,7 @@ of 20,000 requests.
 - **Wrong:** a later step is dated before an earlier one. Any turnaround time worked out from the pair is negative.
 - **Signal:** for the chain collected, received, registered, analysed, authorised: a later date that is before an earlier one.
 - **Check:** for each pair (a before b in the chain) with both set: b < a. Report the pair and whether the two fall on the same day.
+  A date with no time (its text holds no `:`) is compared by calendar day: b's day < a's day. Two dates that both have a time are compared to the minute.
 - **Count:**
 
 | Earlier step | Later step | Both set | Out of order | Of which the same day |
@@ -367,7 +368,7 @@ of 20,000 requests.
 
 - **Cause of the 176:** not the source. A received date stored with no time was written as 00:00 (A1's open point), and a collection at 10:00 the same day then looked later. Fixed in the commit "fix: a date with no time of day leaves as a date only": such a date now leaves as a date only.
 - **Cause of the 250:** not yet looked at.
-- **State:** open. No audit rule of this kind exists yet.
+- **State:** an audit rule, class `dates_out_of_order`, severity warn, added in the commit "feat: a request whose dates are out of order carries a warning".
 
 ### F2. A date in the future, or before the system existed
 - **Check:** any date after the time of the check, or with a year outside a sane range.

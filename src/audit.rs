@@ -13,7 +13,9 @@ use crate::audit_vocab::{
 use crate::codebook::Codebook;
 use crate::dates::{date_parse, fixed_digits, time_value, DAY_MS};
 use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
+use crate::payload::{order_row_times, payload_time, OrderRowTimes};
 use crate::request::{js_number, Request};
+use crate::site::SiteProfile;
 use crate::text::js_trim;
 use serde_json::{Map, Value};
 
@@ -66,6 +68,9 @@ struct Inputs<'a> {
     taken_at_raw: Option<String>,
     collected_at_raw: Option<String>,
     received_at_raw: Option<String>,
+    registered_at_raw: Option<String>,
+    /// The order rows with their analysis and authorisation times, as the payload reads them.
+    order_rows: Vec<OrderRowTimes>,
     sex: Option<String>,
     rejected: bool,
     rejection_reason: Option<String>,
@@ -487,7 +492,101 @@ fn detect(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
     out.extend(superseded_iterations(input, cb));
     out.extend(result_formats(input, cb));
     out.extend(patient(input));
+    out.extend(dates_out_of_order(input));
     out
+}
+
+/// One step of a request's dates: its name, its value as the request or the payload holds it,
+/// and the instant it reads as. `timed` is false for a date with no time of day.
+struct DateStep {
+    name: &'static str,
+    value: String,
+    ms: i64,
+    timed: bool,
+}
+
+/// A request date, read by `parse_disa_date` as the other date rules read it. A text that does
+/// not read as a date is no step. It has a time when its text holds one: `MM/DD/YYYY HH:MM`, or
+/// an ISO text with `T` and a time; a date only (`MM/DD/YYYY`, `YYYY-MM-DD`) has none.
+fn text_step(name: &'static str, raw: Option<&str>) -> Option<DateStep> {
+    let value = raw?;
+    let ms = parse_disa_date(Some(value))?;
+    Some(DateStep { name, value: value.to_string(), ms, timed: value.contains(':') })
+}
+
+/// An order row's time, printed as the payload prints it. It always has a time of day.
+fn time_step(name: &'static str, at: Option<&crate::dates::Civil>) -> Option<DateStep> {
+    let c = at?;
+    let ms = time_value(c.year as i128, c.month0 as i128, c.day as i128, c.hour as i128, c.minute as i128, c.second as i128, 0)?;
+    Some(DateStep { name, value: payload_time(c), ms, timed: true })
+}
+
+/// The later step is before the earlier: to the minute when both have a time, by calendar day
+/// when either has none. Equal is in order.
+fn out_of_order(earlier: &DateStep, later: &DateStep) -> bool {
+    let unit = if earlier.timed && later.timed { 60_000 } else { DAY_MS };
+    later.ms.div_euclid(unit) < earlier.ms.div_euclid(unit)
+}
+
+/// The dates rule. Not in the toolchain. The steps, in order: the specimen (the collected date,
+/// else the taken date), received in lab, registered, then per order row its analysis time and
+/// its authorisation time. Every pair of steps that are both set is compared, the earlier step
+/// against the later, request pairs first, then each order row's in row order. One finding per
+/// request lists each pair that is out of order.
+fn dates_out_of_order(input: &Inputs) -> Vec<Anomaly> {
+    let specimen =
+        text_step("specimen", input.collected_at_raw.as_deref()).or_else(|| text_step("specimen", input.taken_at_raw.as_deref()));
+    let request: Vec<DateStep> = [
+        specimen,
+        text_step("received", input.received_at_raw.as_deref()),
+        text_step("registered", input.registered_at_raw.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut pairs = Vec::new();
+    let mut compare = |earlier: &DateStep, later: &DateStep, test_code: Option<&str>| {
+        if !out_of_order(earlier, later) {
+            return;
+        }
+        let mut p = Map::new();
+        p.insert("earlier".into(), Value::from(earlier.name));
+        p.insert("later".into(), Value::from(later.name));
+        p.insert("earlier_value".into(), Value::from(earlier.value.as_str()));
+        p.insert("later_value".into(), Value::from(later.value.as_str()));
+        if let Some(code) = test_code {
+            p.insert("test_code".into(), Value::from(code));
+        }
+        pairs.push(Value::Object(p));
+    };
+    for (i, earlier) in request.iter().enumerate() {
+        for later in &request[i + 1..] {
+            compare(earlier, later, None);
+        }
+    }
+    for row in &input.order_rows {
+        let steps: Vec<DateStep> =
+            [time_step("analysed", row.analysed.as_ref()), time_step("authorised", row.authorised.as_ref())].into_iter().flatten().collect();
+        let code = Some(row.test_code.as_str());
+        for earlier in &request {
+            for later in &steps {
+                compare(earlier, later, code);
+            }
+        }
+        if let [analysed, authorised] = &steps[..] {
+            compare(analysed, authorised, code);
+        }
+    }
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    vec![anomaly(
+        "dates_out_of_order",
+        Severity::Warn,
+        format!("{} pair(s) of dates are out of order.", pairs.len()),
+        details(vec![("pairs", Value::Array(pairs))]),
+    )]
 }
 
 // ---- dates ----
@@ -557,10 +656,12 @@ fn ordered_panels(req: &Request) -> Vec<String> {
     out
 }
 
-/// `auditFromSpecimen` at `detector.ts:559-603`. `doc_panels` are the site's documentation panels.
-/// `now_ms` is the clock, in milliseconds since 1970.
-pub fn audit(req: &Request, prefix: &str, cb: &Codebook, doc_panels: &[&str], now_ms: i64) -> AuditReport {
+/// `auditFromSpecimen` at `detector.ts:559-603`, with the dates rule added. The site gives its
+/// documentation panels and where a test record's header holds the analysis and authorisation
+/// times. `now_ms` is the clock, in milliseconds since 1970.
+pub fn audit(req: &Request, prefix: &str, cb: &Codebook, site: &SiteProfile, now_ms: i64) -> AuditReport {
     let (observations, superseded) = supersede(flatten(req, false));
+    let order_rows = order_row_times(req, &observations, site);
     let rejection = rejection(req);
     let lab_number = null_if_empty(Some(&req.lab_number)).unwrap_or_default();
     let input = Inputs {
@@ -572,10 +673,12 @@ pub fn audit(req: &Request, prefix: &str, cb: &Codebook, doc_panels: &[&str], no
         taken_at_raw: null_if_empty(req.taken.as_deref()),
         collected_at_raw: null_if_empty(req.collected.as_deref()),
         received_at_raw: null_if_empty(req.received_in_lab.as_deref()),
+        registered_at_raw: null_if_empty(req.registered.as_deref()),
+        order_rows,
         sex: null_if_empty(req.sex.as_deref()),
         rejected: rejection.rejected,
         rejection_reason: rejection.reason,
-        doc_panels,
+        doc_panels: site.doc_panels,
         now_ms,
     };
     let anomalies = detect(&input, cb);
@@ -740,6 +843,8 @@ mod tests {
             taken_at_raw: None,
             collected_at_raw: None,
             received_at_raw: None,
+            registered_at_raw: None,
+            order_rows: Vec::new(),
             sex: None,
             rejected: false,
             rejection_reason: None,
@@ -1221,7 +1326,8 @@ mod tests {
         i.dob_raw = Some("06/15/20160".into());
         i.collected_at_raw = Some("06/15/20190 10:30".into());
         i.received_at_raw = Some("01/05/2019 09:00".into());
-        assert_eq!(classes(&run(&i)), vec!["dob_future_dated", "dob_after_specimen_date"]);
+        // The collected year 20190 is after the received date, so the dates rule fires too.
+        assert_eq!(classes(&run(&i)), vec!["dob_future_dated", "dob_after_specimen_date", "dates_out_of_order"]);
 
         let mut i = clean();
         i.dob_raw = Some("11/10/65556".into());
@@ -1237,7 +1343,8 @@ mod tests {
         i.dob_raw = Some("05/05/1990".into());
         i.collected_at_raw = Some("06/15/2019 10:30".into());
         i.received_at_raw = Some("06/16/219 08:00".into());
-        assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date"]);
+        // The received year 219 is before the collected date, so the dates rule fires too.
+        assert_eq!(classes(&run(&i)), vec!["dob_after_specimen_date", "dates_out_of_order"]);
     }
 
     #[test]
@@ -1290,7 +1397,7 @@ mod tests {
             let now = input["now"].as_str().and_then(parse_now).unwrap_or_else(|| panic!("{name}: no clock"));
             let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).unwrap_or_else(|e| panic!("{name}: request: {e:?}"));
             fixtures += 1;
-            for a in audit(&req, &options.prefix, &cb, options.site.doc_panels, now).anomalies {
+            for a in audit(&req, &options.prefix, &cb, options.site, now).anomalies {
                 messages += 1;
                 classes.insert(a.class);
                 let lower = a.message.to_lowercase();
@@ -1301,8 +1408,277 @@ mod tests {
         }
         assert_eq!(fixtures, 51, "every fixture is checked");
         assert!(messages > 0, "no finding was checked");
-        for class in ["panel_specimen_mismatch", "result_format_invalid_decoded", "result_unrealistic_numeric"] {
+        for class in ["panel_specimen_mismatch", "result_format_invalid_decoded", "result_unrealistic_numeric", "dates_out_of_order"] {
             assert!(classes.contains(class), "no fixture produced {class}");
         }
+    }
+
+    // ---- the dates rule ----
+
+    /// A request with these four dates and these order rows, and nothing else any rule reads.
+    fn dated(taken: Option<&str>, collected: Option<&str>, received: Option<&str>, registered: Option<&str>) -> Inputs<'static> {
+        let mut i = clean();
+        i.taken_at_raw = taken.map(String::from);
+        i.collected_at_raw = collected.map(String::from);
+        i.received_at_raw = received.map(String::from);
+        i.registered_at_raw = registered.map(String::from);
+        i
+    }
+
+    /// A time from a test record's header, as `status_by_obr` gives it.
+    fn at(month: i64, day: i64, hour: i64, minute: i64) -> Option<crate::dates::Civil> {
+        Some(crate::dates::js_date(2019, month - 1, day, hour, minute, 0))
+    }
+
+    fn row(code: &str, analysed: Option<crate::dates::Civil>, authorised: Option<crate::dates::Civil>) -> OrderRowTimes {
+        OrderRowTimes { test_code: code.into(), analysed, authorised }
+    }
+
+    /// The pairs of the one dates finding, or none when there is no such finding.
+    fn pairs(input: &Inputs) -> Option<Value> {
+        let got = run(input);
+        let found: Vec<&Anomaly> = got.iter().filter(|a| a.class == "dates_out_of_order").collect();
+        assert!(found.len() <= 1, "one finding per request: {got:#?}");
+        found.first().map(|a| a.details["pairs"].clone())
+    }
+
+    fn pair(earlier: &str, later: &str, earlier_value: &str, later_value: &str) -> Value {
+        json!({ "earlier": earlier, "later": later, "earlier_value": earlier_value, "later_value": later_value })
+    }
+
+    fn row_pair(earlier: &str, later: &str, earlier_value: &str, later_value: &str, code: &str) -> Value {
+        json!({ "earlier": earlier, "later": later, "earlier_value": earlier_value, "later_value": later_value, "test_code": code })
+    }
+
+    #[test]
+    fn dates_in_order_give_no_finding() {
+        let mut i = dated(Some("03/04/2019 07:00"), Some("03/04/2019 07:05"), Some("03/05/2019 09:20"), Some("03/05/2019 09:30"));
+        i.order_rows = vec![row("FXP01", at(3, 6, 10, 5), at(3, 6, 14, 30))];
+        assert!(run(&i).is_empty(), "{:#?}", run(&i));
+        // Equal is in order: every step at the same minute.
+        let mut i = dated(None, Some("03/06/2019 10:05"), Some("03/06/2019 10:05"), Some("03/06/2019 10:05"));
+        i.order_rows = vec![row("FXP01", at(3, 6, 10, 5), at(3, 6, 10, 5))];
+        assert!(run(&i).is_empty(), "{:#?}", run(&i));
+    }
+
+    #[test]
+    fn every_pair_that_is_out_of_order_is_listed_once_with_both_values() {
+        let i = dated(None, Some("03/04/2019 10:00"), Some("03/03/2019 09:00"), Some("03/03/2019 08:00"));
+        let a = only(&i, "dates_out_of_order", Severity::Warn, NONE, &["pairs"]);
+        assert_eq!(a.message, "3 pair(s) of dates are out of order.");
+        assert_eq!(
+            a.details["pairs"],
+            json!([
+                pair("specimen", "received", "03/04/2019 10:00", "03/03/2019 09:00"),
+                pair("specimen", "registered", "03/04/2019 10:00", "03/03/2019 08:00"),
+                pair("received", "registered", "03/03/2019 09:00", "03/03/2019 08:00"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_order_row_pair_names_its_test_code() {
+        let mut i = dated(None, Some("03/04/2019 07:05"), Some("03/05/2019 09:20"), Some("03/05/2019 09:30"));
+        i.order_rows = vec![row("FXP02", at(3, 6, 10, 5), at(3, 6, 14, 30)), row("FXP01", at(3, 6, 10, 5), at(3, 6, 9, 0))];
+        let a = only(&i, "dates_out_of_order", Severity::Warn, NONE, &["pairs"]);
+        assert_eq!(a.message, "1 pair(s) of dates are out of order.");
+        assert_eq!(a.details["pairs"], json!([row_pair("analysed", "authorised", "2019-03-06T10:05:00", "2019-03-06T09:00:00", "FXP01")]));
+        // An analysis time before each request step: one pair per step, in step order, then the row's own pair.
+        i.order_rows = vec![row("FXP01", at(3, 1, 8, 0), at(3, 1, 7, 0))];
+        assert_eq!(
+            pairs(&i),
+            Some(json!([
+                row_pair("specimen", "analysed", "03/04/2019 07:05", "2019-03-01T08:00:00", "FXP01"),
+                row_pair("specimen", "authorised", "03/04/2019 07:05", "2019-03-01T07:00:00", "FXP01"),
+                row_pair("received", "analysed", "03/05/2019 09:20", "2019-03-01T08:00:00", "FXP01"),
+                row_pair("received", "authorised", "03/05/2019 09:20", "2019-03-01T07:00:00", "FXP01"),
+                row_pair("registered", "analysed", "03/05/2019 09:30", "2019-03-01T08:00:00", "FXP01"),
+                row_pair("registered", "authorised", "03/05/2019 09:30", "2019-03-01T07:00:00", "FXP01"),
+                row_pair("analysed", "authorised", "2019-03-01T08:00:00", "2019-03-01T07:00:00", "FXP01"),
+            ]))
+        );
+        assert_eq!(run(&i)[0].message, "7 pair(s) of dates are out of order.");
+    }
+
+    #[test]
+    fn two_order_rows_with_one_test_code_are_both_listed_in_row_order() {
+        let mut i = dated(None, Some("03/04/2019 07:05"), None, None);
+        i.order_rows = vec![row("FXP01", at(3, 3, 8, 0), None), row("FXP01", at(3, 2, 8, 0), None)];
+        assert_eq!(
+            pairs(&i),
+            Some(json!([
+                row_pair("specimen", "analysed", "03/04/2019 07:05", "2019-03-03T08:00:00", "FXP01"),
+                row_pair("specimen", "analysed", "03/04/2019 07:05", "2019-03-02T08:00:00", "FXP01"),
+            ]))
+        );
+    }
+
+    #[test]
+    fn request_pairs_come_before_order_row_pairs() {
+        let mut i = dated(None, Some("03/04/2019 07:05"), Some("03/03/2019 09:20"), None);
+        i.order_rows = vec![row("FXP01", None, at(3, 2, 8, 0))];
+        assert_eq!(
+            pairs(&i),
+            Some(json!([
+                pair("specimen", "received", "03/04/2019 07:05", "03/03/2019 09:20"),
+                row_pair("specimen", "authorised", "03/04/2019 07:05", "2019-03-02T08:00:00", "FXP01"),
+                row_pair("received", "authorised", "03/03/2019 09:20", "2019-03-02T08:00:00", "FXP01"),
+            ]))
+        );
+    }
+
+    #[test]
+    fn the_finding_is_a_warning_and_never_holds_the_request() {
+        // A fixture with no finding of its own and resources, with its three registration dates
+        // set: collected 03/04/2019 10:00, received in lab 03/03/2019 09:00, registered
+        // 03/05/2019 08:00. A long date is day, month, year low byte, year high byte; a long time
+        // is minute, then hour.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("organism-no-growth.json");
+        let f: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut input = f["input"].clone();
+        let field = &mut input["rows"]["registration"][0]["REGDAT4_STATUS"];
+        let mut bytes = crate::text::base64_decode(field.as_str().unwrap());
+        for (offset, piece) in [
+            (159, &[4u8, 3, 0xe3, 0x07][..]),
+            (163, &[0, 10][..]),
+            (666, &[3, 3, 0xe3, 0x07][..]),
+            (154, &[0, 9][..]),
+            (126, &[5, 3, 0xe3, 0x07][..]),
+            (132, &[0, 8][..]),
+        ] {
+            bytes[offset..offset + piece.len()].copy_from_slice(piece);
+        }
+        *field = json!(b64(&bytes));
+        let call = json!({
+            "options": input["options"], "now": input["now"], "dictionaries": input["dictionaries"],
+            "keys": [input["key"]], "rows": input["rows"], "twins": { "requests": [], "results": [] },
+        });
+        let out = crate::decode::source_decode(&call).unwrap();
+        let g = &out["groups"][0];
+        assert_eq!(g["held"], json!(false), "{g}");
+        assert!(g["resources"].as_array().is_some_and(|r| !r.is_empty()), "{g}");
+        assert!(g.get("error").is_none(), "{g}");
+        assert_eq!(
+            g["findings"],
+            json!([{
+                "class": "dates_out_of_order",
+                "severity": "warn",
+                "message": "1 pair(s) of dates are out of order.",
+                "details": { "pairs": [pair("specimen", "received", "03/04/2019 10:00", "03/03/2019 09:00")] },
+            }])
+        );
+    }
+
+    #[test]
+    fn the_specimen_step_is_the_collected_date_else_the_taken_date() {
+        // The taken date is after the received date, but the collected date is set and in order.
+        let i = dated(Some("03/06/2019 08:00"), Some("03/04/2019 07:05"), Some("03/05/2019 09:20"), None);
+        assert_eq!(pairs(&i), None);
+        // With no collected date, the taken date is the specimen's.
+        let i = dated(Some("03/06/2019 08:00"), None, Some("03/05/2019 09:20"), None);
+        assert_eq!(pairs(&i), Some(json!([pair("specimen", "received", "03/06/2019 08:00", "03/05/2019 09:20")])));
+        // A collected text that is not a date is no date: the taken date is used.
+        let i = dated(Some("03/06/2019 08:00"), Some("not a date"), Some("03/05/2019 09:20"), None);
+        assert_eq!(pairs(&i), Some(json!([pair("specimen", "received", "03/06/2019 08:00", "03/05/2019 09:20")])));
+        // A taken date read from the taken rows is `YYYY-MM-DD`, with no time: compared by day.
+        let i = dated(Some("2019-03-06"), None, Some("03/05/2019 09:20"), None);
+        assert_eq!(pairs(&i), Some(json!([pair("specimen", "received", "2019-03-06", "03/05/2019 09:20")])));
+        let i = dated(Some("2019-03-05"), None, Some("03/05/2019 09:20"), None);
+        assert_eq!(pairs(&i), None);
+    }
+
+    #[test]
+    fn a_date_with_no_time_beside_a_timed_date_compares_by_day() {
+        let i = dated(None, Some("03/04/2019 10:00"), Some("03/04/2019"), None);
+        assert_eq!(pairs(&i), None);
+        let i = dated(None, Some("03/04/2019 10:00"), Some("03/03/2019"), None);
+        assert_eq!(pairs(&i), Some(json!([pair("specimen", "received", "03/04/2019 10:00", "03/03/2019")])));
+        // With an order row: an analysis time on the same day as a registered date with no time.
+        let mut i = dated(None, None, None, Some("03/06/2019"));
+        i.order_rows = vec![row("FXP01", at(3, 6, 0, 1), None)];
+        assert_eq!(pairs(&i), None);
+        i.order_rows = vec![row("FXP01", at(3, 5, 23, 59), None)];
+        assert_eq!(pairs(&i), Some(json!([row_pair("registered", "analysed", "03/06/2019", "2019-03-05T23:59:00", "FXP01")])));
+    }
+
+    #[test]
+    fn two_timed_dates_one_minute_apart() {
+        let i = dated(None, None, Some("03/04/2019 10:00"), Some("03/04/2019 09:59"));
+        assert_eq!(pairs(&i), Some(json!([pair("received", "registered", "03/04/2019 10:00", "03/04/2019 09:59")])));
+        let i = dated(None, None, Some("03/04/2019 10:00"), Some("03/04/2019 10:00"));
+        assert_eq!(pairs(&i), None);
+        // Seconds inside one minute do not count: compared to the minute.
+        let i = dated(None, None, Some("03/04/2019 10:00:30"), Some("03/04/2019 10:00"));
+        assert_eq!(pairs(&i), None);
+    }
+
+    #[test]
+    fn a_request_with_one_date_or_none_gives_no_finding() {
+        assert_eq!(pairs(&dated(None, None, None, None)), None);
+        assert_eq!(pairs(&dated(None, None, Some("03/04/2019 10:00"), None)), None);
+        let mut i = dated(None, None, None, None);
+        i.order_rows = vec![row("FXP01", None, None), row("FXP02", at(3, 4, 10, 0), None)];
+        assert_eq!(pairs(&i), None);
+    }
+
+    #[test]
+    fn an_order_row_with_one_time_compares_only_what_is_set() {
+        let mut i = dated(None, Some("03/04/2019 10:00"), None, None);
+        i.order_rows = vec![row("FXP01", at(3, 4, 9, 0), None)];
+        assert_eq!(pairs(&i), Some(json!([row_pair("specimen", "analysed", "03/04/2019 10:00", "2019-03-04T09:00:00", "FXP01")])));
+        i.order_rows = vec![row("FXP01", None, at(3, 4, 9, 0))];
+        assert_eq!(pairs(&i), Some(json!([row_pair("specimen", "authorised", "03/04/2019 10:00", "2019-03-04T09:00:00", "FXP01")])));
+    }
+
+    #[test]
+    fn a_text_that_is_not_a_date_is_no_step() {
+        let i = dated(None, Some("03/04/2019 10:00"), Some("zzz"), Some("03/03/2019 08:00"));
+        assert_eq!(pairs(&i), Some(json!([pair("specimen", "registered", "03/04/2019 10:00", "03/03/2019 08:00")])));
+    }
+
+    #[test]
+    fn the_dates_finding_comes_after_every_other_finding() {
+        let mut i = dated(None, Some("03/04/2019 10:00"), Some("03/03/2019 09:00"), None);
+        i.sex = Some("X".into());
+        i.ordered_panels.push("PBL".into());
+        assert_eq!(classes(&run(&i)), vec!["orphan_ordered_panel", "sex_code_invalid", "dates_out_of_order"]);
+    }
+
+    #[test]
+    fn the_audit_reads_the_order_row_times_the_payload_prints() {
+        use crate::dict::Dictionaries;
+        use crate::options::parse_decode_options;
+        use crate::payload::PayloadCtx;
+        use crate::request::{decode_request, PageRows};
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+        let mut times = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let fixture: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let input = &fixture["input"];
+            let opts = parse_decode_options(&input["options"]).unwrap();
+            let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+            let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+            let req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+            let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: None, now_iso: input["now"].as_str().unwrap() };
+            let payload = crate::payload_results::to_payload(&req, &ctx);
+            let printed: Vec<(Value, Value, Value)> = payload["lab_requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| (r["panel_code"]["concept_code"].clone(), r["analysis_at"].clone(), r["authorised_at"].clone()))
+                .collect();
+            let (kept, _) = supersede(flatten(&req, false));
+            let read: Vec<(Value, Value, Value)> = order_row_times(&req, &kept, opts.site)
+                .iter()
+                .map(|r| {
+                    let t = |c: &Option<crate::dates::Civil>| c.as_ref().map_or(Value::Null, |c| Value::from(payload_time(c)));
+                    (Value::from(r.test_code.as_str()), t(&r.analysed), t(&r.authorised))
+                })
+                .collect();
+            assert_eq!(read, printed, "{}", path.display());
+            times += read.iter().filter(|r| !r.1.is_null() || !r.2.is_null()).count();
+        }
+        assert!(times > 0, "no fixture has an order row with a time");
     }
 }

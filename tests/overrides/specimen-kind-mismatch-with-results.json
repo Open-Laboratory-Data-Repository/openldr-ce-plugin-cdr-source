@@ -38,5 +38,129 @@
     "stage": "fhir",
     "path": ".resources[0].birthDate",
     "was": "2019-03-04"
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "audit",
+    "path": ".anomalies",
+    "was": [
+      {
+        "class": "panel_specimen_mismatch",
+        "severity": "warn",
+        "message": "Panel \"Made up blood culture\" implies blood but the recorded specimen \"Made up urine sample\" is urine; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.",
+        "panel_code": "FXPBL",
+        "details": {
+          "panel_description": "Made up blood culture",
+          "panel_kinds": [
+            "blood"
+          ],
+          "specimen_code": "FXSUR",
+          "specimen_description": "Made up urine sample",
+          "specimen_kinds": [
+            "urine"
+          ],
+          "corroborated": true,
+          "observation_count": 1
+        }
+      }
+    ],
+    "now": [
+      {
+        "class": "panel_specimen_mismatch",
+        "severity": "warn",
+        "message": "Panel \"Made up blood culture\" implies blood but the recorded specimen \"Made up urine sample\" is urine; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.",
+        "panel_code": "FXPBL",
+        "details": {
+          "panel_description": "Made up blood culture",
+          "panel_kinds": [
+            "blood"
+          ],
+          "specimen_code": "FXSUR",
+          "specimen_description": "Made up urine sample",
+          "specimen_kinds": [
+            "urine"
+          ],
+          "corroborated": true,
+          "observation_count": 1
+        }
+      },
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "payload",
+    "path": ".data_quality.anomalies",
+    "was": [
+      {
+        "class": "panel_specimen_mismatch",
+        "severity": "warn",
+        "message": "Panel \"Made up blood culture\" implies blood but the recorded specimen \"Made up urine sample\" is urine; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.",
+        "panel_code": "FXPBL",
+        "details": {
+          "panel_description": "Made up blood culture",
+          "panel_kinds": [
+            "blood"
+          ],
+          "specimen_code": "FXSUR",
+          "specimen_description": "Made up urine sample",
+          "specimen_kinds": [
+            "urine"
+          ],
+          "corroborated": true,
+          "observation_count": 1
+        }
+      }
+    ],
+    "now": [
+      {
+        "class": "panel_specimen_mismatch",
+        "severity": "warn",
+        "message": "Panel \"Made up blood culture\" implies blood but the recorded specimen \"Made up urine sample\" is urine; the panel has 1 resulted observation(s), so the test was performed. The source system records one specimen per request. Migrating with the recorded specimen.",
+        "panel_code": "FXPBL",
+        "details": {
+          "panel_description": "Made up blood culture",
+          "panel_kinds": [
+            "blood"
+          ],
+          "specimen_code": "FXSUR",
+          "specimen_description": "Made up urine sample",
+          "specimen_kinds": [
+            "urine"
+          ],
+          "corroborated": true,
+          "observation_count": 1
+        }
+      },
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
   }
 ]

@@ -17,7 +17,8 @@ the rule of that entry's fault, in RULES below, holds for the field's two values
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
 rule reads <dir>/dict.json, and exits with 2 when that file cannot be read. The date-with-no-time
-and no-age-no-birth-date rules read each request's registration record in <dir>/raw.ndjson.
+and no-age-no-birth-date rules read each request's registration record in <dir>/raw.ndjson. The
+dates-out-of-order rule reads the plugin's own request and payload stages of the same request.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -845,8 +846,13 @@ def finding_lists_hold(f, fault, base):
     differ in which of those there are. The other findings are equal and in order. Per class: a
     finding on both sides passes `same_finding`; one that appears passes `appeared_holds`, and
     only under `date-with-no-time`; one that goes passes `gone_holds`, and only under
-    `no-age-no-birth-date`."""
+    `no-age-no-birth-date`. A `dates_out_of_order` finding at the end of the plugin's list is left
+    out when it is exactly `own_dates_finding`, and fails the lists when it is not."""
     tool, plugin = findings(f.tool, base), findings(f.plugin, base)
+    if plugin and plugin[-1].get('.class') == DATES_CLASS and not any(x.get('.class') == DATES_CLASS for x in tool):
+        if plugin[-1] != own_dates_finding(f):
+            return False
+        plugin = plugin[:-1]
     rest = lambda items: [x for x in items if x.get('.class') not in DOB_FINDINGS]
     dob = lambda items: [x.get('.class') for x in items if x.get('.class') in DOB_FINDINGS]
     if rest(tool) != rest(plugin) or dob(tool) == dob(plugin):
@@ -943,6 +949,122 @@ def no_age_no_birth_date(f):
     return block_moves(f, fault) or findings_appear_or_go(f, fault)
 
 
+# ---- dates-out-of-order ----
+#
+# The plugin's audit adds one finding the tool has no rule for: `dates_out_of_order`
+# (`dates_out_of_order` in `src/audit.rs`). It may appear only as the plugin's own dates give it.
+# The tool works the finding out again from the plugin's own values for that request: the four
+# request dates from the plugin's request stage, each order row's analysis and authorisation time
+# and test code from the plugin's payload stage (`lab_requests[]`: `analysis_at`, `authorised_at`,
+# `panel_code.concept_code`, as the audit reads them through `order_row_times` in
+# `src/payload.rs`). It needs no gate on the raw rows: it recomputes from the plugin's own
+# values, and the other rules already vouch for those values against the tool's.
+
+DATES_CLASS = 'dates_out_of_order'
+REQUEST_DATES = [('specimen', ('CollectedDateTime', 'TakenDateTime')), ('received', ('ReceivedInLabDateTime',)), ('registered', ('RegisteredDateTime',))]
+ROW_TIMES = [('analysed', 'analysis_at'), ('authorised', 'authorised_at')]
+
+
+def date_step(name, raw):
+    """(name, value, milliseconds, timed) of a request date as `text_step` in `src/audit.rs` reads
+    it, else None. It has a time when its text holds a `:`."""
+    value = null_if_empty(raw)
+    ms = parse_disa_date(value)
+    return None if ms is None else (name, value, ms, ':' in value)
+
+
+def dates_out_of_order_pair(earlier, later):
+    """The later step is before the earlier: to the minute when both have a time, else by day."""
+    unit = 60_000 if earlier[3] and later[3] else DAY_MS
+    return later[2] // unit < earlier[2] // unit
+
+
+def own_dates_finding(f):
+    """The `dates_out_of_order` finding the plugin's own dates give, as {path: value} in the shape
+    `findings` gives, or None when they give none or are not there to work it out."""
+    req, pay = f.request, f.payload
+    if not isinstance(req, dict) or not isinstance(pay, dict) or not isinstance(pay.get('lab_requests'), list):
+        return None
+    steps = []
+    for name, keys in REQUEST_DATES:
+        step = next((s for s in (date_step(name, req.get(k)) for k in keys) if s is not None), None)
+        if step is not None:
+            steps.append(step)
+    rows = []
+    for lr in pay['lab_requests']:
+        code = lr.get('panel_code', {}).get('concept_code') if isinstance(lr, dict) and isinstance(lr.get('panel_code'), dict) else None
+        if not isinstance(code, str):
+            return None
+        times = []
+        for name, key in ROW_TIMES:
+            v = lr.get(key)
+            if v is None:
+                continue
+            ms = date_ms(v)
+            if ms is None:
+                return None
+            times.append((name, v, ms, True))
+        rows.append((code, times))
+    pairs = []
+    for i, earlier in enumerate(steps):
+        for later in steps[i + 1:]:
+            if dates_out_of_order_pair(earlier, later):
+                pairs.append((earlier, later, None))
+    for code, times in rows:
+        for earlier in steps:
+            for later in times:
+                if dates_out_of_order_pair(earlier, later):
+                    pairs.append((earlier, later, code))
+        if len(times) == 2 and dates_out_of_order_pair(times[0], times[1]):
+            pairs.append((times[0], times[1], code))
+    if not pairs:
+        return None
+    out = {'.class': DATES_CLASS, '.severity': 'warn', '.message': f'{len(pairs)} pair(s) of dates are out of order.', '.details.pairs[#len]': len(pairs)}
+    for i, (earlier, later, code) in enumerate(pairs):
+        at = f'.details.pairs[{i}].'
+        out.update({at + 'earlier': earlier[0], at + 'later': later[0], at + 'earlier_value': earlier[1], at + 'later_value': later[1]})
+        if code is not None:
+            out[at + 'test_code'] = code
+    return out
+
+
+def dates_out_of_order(f):
+    """The plugin's finding list ends with one `dates_out_of_order` finding, the tool's has none,
+    and that finding is exactly `own_dates_finding`. The field is a path of that finding the tool
+    has no value at, the list's length when the plugin's list is the tool's plus that finding, the
+    worst severity, which must be the worst of each side's own list, or the payload's
+    `audited_at` when the data quality block comes with this finding and holds the run's `now`.
+    The plugin's worst severity must be the worst of its list even where it did not change. Any
+    other change to the list, a finding of the date of birth that appears or goes for one, is left
+    to the rule of its own fault, which takes this finding out when it is the plugin's own."""
+    base = FINDING_LISTS.get(f.stage)
+    if base is None:
+        return False
+    tool, plugin = findings(f.tool, base), findings(f.plugin, base)
+    if not plugin or any(x.get('.class') == DATES_CLASS for x in tool + plugin[:-1]):
+        return False
+    if plugin[-1].get('.class') != DATES_CLASS or plugin[-1] != own_dates_finding(f):
+        return False
+    # The plugin's worst severity is the worst of its own list, also where it equals the tool's
+    # and so is no differing field.
+    shown = f.plugin.get(SEVERITY_PATHS[f.stage], MISSING)
+    if (None if absent(shown) else shown) != worst(plugin):
+        return False
+    if f.path.startswith(f'{base}[{len(plugin) - 1}].'):
+        holds = f.a is MISSING
+    elif f.generic == base + '[#len]':
+        holds = len(plugin) == len(tool) + 1
+    elif f.generic == SEVERITY_PATHS[f.stage]:
+        a, b = (None if absent(v) else v for v in (f.a, f.b))
+        holds = a == worst(tool) and b == worst(plugin)
+    elif f.stage == 'payload' and f.generic == '.data_quality.audited_at':
+        holds = not has_block(f.tool) and absent(f.a) and isinstance(f.b, str) and f.b == f.now
+    else:
+        holds = False
+    f.finding_change = holds
+    return holds
+
+
 # The four clauses the fix rewrote, old then new: the plan's Task 6 table.
 CLAUSES = [
     (
@@ -1027,10 +1149,11 @@ RULES = {
     'context-9-to-13': context_9_to_13,
     'date-with-no-time': date_with_no_time,
     'no-age-no-birth-date': no_age_no_birth_date,
+    'dates-out-of-order': dates_out_of_order,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
-FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date'}
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order'}
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}
@@ -1056,7 +1179,7 @@ def context_codes(path):
 class Field:
     """One differing field, as a rule sees it."""
 
-    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None):
+    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None, payload=None):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
@@ -1064,6 +1187,8 @@ class Field:
         self.run = run or {}
         # The plugin's own request stage for this request, as it is (None when it has none).
         self.request = request
+        # The plugin's own payload stage for this request, as it is (None when it has none).
+        self.payload = payload
         # The clock and the site's zone from run.json: what the plugin stamps and the offset FHIR
         # puts after a local time. None when run.json does not give them.
         self.now = self.run.get('now')
@@ -1072,7 +1197,7 @@ class Field:
 
     def at(self, path):
         """The same request's field at another path of the same stage."""
-        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request)
+        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload)
 
 
 def load_allowed(path):
@@ -1273,7 +1398,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         fault_of = {}
         finding_faults = set()
         for p in differing:
-            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'))
+            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'))
             for e in here:
                 if field.generic in e['paths'] and RULES[e['fault']](field):
                     fault_of[p] = e['fault']

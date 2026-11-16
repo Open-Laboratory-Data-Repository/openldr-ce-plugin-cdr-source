@@ -553,15 +553,17 @@ fn rejections(req: &Request, linker: &Linker) -> Vec<(u32, String, String)> {
     out
 }
 
-/// One lab request per ordered panel: steps 3 to 11 of `toV2` (`v2-transform.ts:765-861`) and
-/// `buildLabRequest` (`:259-418`). `kept_all` is the kept observation set before the
-/// documentation split, which the count per OBR needs. The age fallback (step 16) is Task 7's.
-pub fn lab_requests(req: &Request, ctx: &PayloadCtx, kept_all: &[Obs]) -> Vec<Value> {
-    let opts = ctx.opts;
-    let site = opts.site;
-    let cb = ctx.cb;
-    let specimen_anomalous = ctx.audit.is_some_and(AuditReport::specimen_mismatch_with_results);
+/// The ordered panels of a request, the coded rejection of each rejected one, and the status of
+/// each, as `lab_requests` works them out: steps 4 to 10 of `toV2` (`v2-transform.ts:765-846`).
+struct OrderRows {
+    sets: Vec<ObrSet>,
+    rejected: Vec<(u32, String, String)>,
+    status: Vec<(u32, ObrStatus)>,
+}
 
+/// `kept_all` is the kept observation set before the documentation split, which the count per
+/// OBR needs.
+fn order_rows(req: &Request, kept_all: &[Obs], site: &SiteProfile) -> OrderRows {
     let sets = obr_sets(&req.test_orders);
     let runs: Vec<(String, f64)> = req.test_runs.iter().map(run_key).collect();
     let linker = Linker::new(&sets, &runs);
@@ -575,8 +577,52 @@ pub fn lab_requests(req: &Request, ctx: &PayloadCtx, kept_all: &[Obs]) -> Vec<Va
     }
     let rejected = rejections(req, &linker);
     let rejected_ids: Vec<u32> = rejected.iter().map(|r| r.0).collect();
-    let registration = registration_facts(&req.registration_blob, site);
     let status = status_by_obr(req, &linker, &counts, &rejected_ids, site);
+    OrderRows { sets, rejected, status }
+}
+
+/// One order row's test code with its analysis and authorisation times, as the payload's lab
+/// request for that row holds them (`analysis_at`, `authorised_at`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderRowTimes {
+    pub test_code: String,
+    pub analysed: Option<Civil>,
+    pub authorised: Option<Civil>,
+}
+
+/// The order rows in order, each with its two times, read from the same header bytes and by the
+/// same steps as `lab_requests`. `kept_all` is as for `lab_requests`.
+pub fn order_row_times(req: &Request, kept_all: &[Obs], site: &SiteProfile) -> Vec<OrderRowTimes> {
+    let rows = order_rows(req, kept_all, site);
+    rows.sets
+        .iter()
+        .map(|obr| {
+            let st = rows.status.iter().find(|(id, _)| *id == obr.id).map(|(_, s)| s);
+            OrderRowTimes {
+                test_code: obr.panel_code.clone(),
+                analysed: st.and_then(|s| s.analysis_at),
+                authorised: st.and_then(|s| s.authorised_at),
+            }
+        })
+        .collect()
+}
+
+/// A time as the payload prints `analysis_at` and `authorised_at`.
+pub fn payload_time(c: &Civil) -> String {
+    local_iso(c)
+}
+
+/// One lab request per ordered panel: steps 3 to 11 of `toV2` (`v2-transform.ts:765-861`) and
+/// `buildLabRequest` (`:259-418`). `kept_all` is the kept observation set before the
+/// documentation split, which the count per OBR needs. The age fallback (step 16) is Task 7's.
+pub fn lab_requests(req: &Request, ctx: &PayloadCtx, kept_all: &[Obs]) -> Vec<Value> {
+    let opts = ctx.opts;
+    let site = opts.site;
+    let cb = ctx.cb;
+    let specimen_anomalous = ctx.audit.is_some_and(AuditReport::specimen_mismatch_with_results);
+
+    let OrderRows { sets, rejected, status } = order_rows(req, kept_all, site);
+    let registration = registration_facts(&req.registration_blob, site);
 
     // Fields that are the same on every OBR.
     let request_id = format!("{}{}", opts.prefix, js_trim(&req.lab_number));
@@ -844,7 +890,7 @@ mod tests {
         let key = input["key"].as_str().unwrap();
         let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).unwrap();
         let now = input["now"].as_str().unwrap().to_string();
-        let report = audit(&req, &opts.prefix, &cb, opts.site.doc_panels, iso_ms(&now).unwrap());
+        let report = audit(&req, &opts.prefix, &cb, opts.site, iso_ms(&now).unwrap());
         Decoded { opts, cb, req, report, now }
     }
 
