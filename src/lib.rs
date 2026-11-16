@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod audit_vocab;
+pub mod check_cmp;
 pub mod codebook;
 pub mod collate;
 pub mod dates;
