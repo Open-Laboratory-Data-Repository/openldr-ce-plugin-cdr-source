@@ -376,6 +376,12 @@ def js_trim(text):
     return text.strip(JS_SPACE)
 
 
+def sql_key(text):
+    """`sql_key` in `src/sqlcmp.rs:5-7`: trailing spaces dropped, upper-cased, as SQL Server
+    compares two keys."""
+    return text.rstrip(' ').upper()
+
+
 def registration_orders(record):
     """The registration's test orders, as `registration` in `src/records.rs` reads them and
     `obr_sets` in `src/payload.rs` counts them: 20 slots of 7 bytes from byte 187, the code the
@@ -1791,24 +1797,31 @@ def dictionary_facts(path):
     A parameter's description is bytes 12 to 41 and its units bytes 126 to 135, read as its code
     is (`parameter_from_bytes` in `src/dict.rs`). An organism is a comment row of context 50, its
     code and description trimmed, the first row of a code winning (`Codebook::from_rows`).
+    As the decoder looks a coded result up (`Dictionaries::from_rows` in `src/dict.rs:120-135`), a
+    parameter's context is keyed by its `CODE` column (`sql_key`), the first row winning, and a
+    comment's description, as it is, by its context and its `CODE` with spaces trimmed (`sql_key`),
+    the first row winning; a comment with no number as its context is never found.
     Returns { questionnaire: codes, antibiotic: codes, users: code -> name, params: code ->
-    (description, units), organisms: code -> description }: the parameters whose context is a
-    questionnaire context or an antibiotic one (79, 60), the users, every parameter and every
-    organism. A dictionary with no users or comments holds none. None when the file cannot be
+    (description, units), organisms: code -> description, contexts: key -> context, comments:
+    (context, key) -> description }: the parameters whose context is a questionnaire context or an
+    antibiotic one (79, 60), the users, every parameter and every organism, and the decoder's two
+    lookups. A dictionary with no users or comments holds none. None when the file cannot be
     read."""
     try:
         with open(path, encoding='utf-8') as f:
             dicts = json.load(f)
-        seen, questionnaire, antibiotic, params = set(), set(), set(), {}
+        seen, questionnaire, antibiotic, params, contexts = set(), set(), set(), {}, {}
+        column = lambda row, k: row.get(k) if isinstance(row.get(k), str) else str(row[k]) if kind(row.get(k)) == 'number' else ''
         for row in dicts['parameters']:
             record = base64.b64decode(row['PARMDICT_STATUS'])
             field = lambda start, end: js_trim(''.join(' ' if b <= 0x1f or b == 0x7f else chr(b) for b in record[start:end]))
+            context = record[121] if len(record) > 121 and record[121] not in (0, 32) else -1
+            contexts.setdefault(sql_key(column(row, 'CODE')), context)
             code = field(4, 11)
             if not code or code in seen:
                 continue
             seen.add(code)
             params[code] = (field(12, 42), field(126, 136))
-            context = record[121] if len(record) > 121 and record[121] not in (0, 32) else -1
             if context in QUESTIONNAIRE_CONTEXTS:
                 questionnaire.add(code)
             if context in ANTIBIOTIC_CONTEXTS:
@@ -1819,11 +1832,15 @@ def dictionary_facts(path):
             code = js_trim(text(row, 'CODE'))
             if code and code not in users:
                 users[code] = js_trim(text(row, 'DESCRIPTION')) or code
+        comments = {}
         for row in dicts.get('comments') or []:
             code = js_trim(text(row, 'CODE'))
             if row.get('CONTEXT') == 50 and code and code not in organisms:
                 organisms[code] = js_trim(text(row, 'DESCRIPTION'))
-        return {'questionnaire': questionnaire, 'antibiotic': antibiotic, 'users': users, 'params': params, 'organisms': organisms}
+            if kind(row.get('CONTEXT')) == 'number':
+                comments.setdefault((int(row['CONTEXT']), sql_key(column(row, 'CODE').strip(' '))), column(row, 'DESCRIPTION'))
+        return {'questionnaire': questionnaire, 'antibiotic': antibiotic, 'users': users, 'params': params, 'organisms': organisms,
+                'contexts': contexts, 'comments': comments}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -1978,9 +1995,68 @@ def older_rules_allow(f, rebuilt, inside):
             continue
         field = Field(f.stage, p, rebuilt, f.plugin, f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
                       f.tool_stages, f.own_stages)
-        if not any(field.generic in e['paths'] and RULES[e['fault']](field) for e in entries):
+        if not any(field.generic in e['paths'] and RULES[e['fault']](field) and (e['fault'] != CONTEXT_FAULT or context_value_holds(field))
+                   for e in entries):
             return False
     return True
+
+
+CONTEXT_FAULT = 'context-9-to-13'
+
+
+def decoded(f, code, raw):
+    """What the decoder writes for a coded result of parameter `code` whose raw text is `raw`
+    (`result_item` in `src/request.rs:414-437`): the description of the comment of the parameter's
+    context and the trimmed raw text, when the dictionary holds one that is not blank, trimmed;
+    else the raw text, trimmed. None when the dictionary gives the parameter no context."""
+    d = f.run.get('dictionary') or {}
+    context = (d.get('contexts') or {}).get(sql_key(code), -1)
+    if context == -1:
+        return None
+    text = js_trim(raw.replace('\0', ''))
+    found = (d.get('comments') or {}).get((context, sql_key(js_trim(raw).replace('\0', ''))))
+    return js_trim(found.replace('\0', '')) if found is not None and js_trim(found) else text
+
+
+def context_value_holds(f):
+    """Inside the runs gate a difference `context-9-to-13` allows must be the decoder's own: the
+    tool's side, rebuilt, holds the result's raw code undecoded, and the plugin's the text
+    `decoded` gives for it from the dictionary, or where the dictionary holds no comment for the
+    code, the raw code itself, which is then no difference. Only a coded result's value text
+    passes: in the observations its `value` and `valueStr`; in the payload its `result_value`, its
+    `raw_result.raw_value` (the raw code, kept now that the value text differs) and its
+    `numeric_value` (the number each text reads as); in FHIR the coded value's `display` and
+    `text`. A result of a numeric type, and any other path the context rule lists, is refused."""
+    spec = RESULT_ITEM.get(f.stage)
+    m = spec[0].match(f.path) if spec else None
+    code = code_of(f)
+    if m is None or code is None:
+        return False
+    item, rest = m[0], f.path[len(m[0]):]
+    at = lambda k: f.tool.get(item + k, MISSING)
+    if f.stage == 'observations':
+        raw, numeric = at('.rawValue'), isinstance(at('.type'), str) and len(at('.type')) == 1 and ord(at('.type')) in NUMERIC_TYPES
+        want = decoded(f, code, raw) if isinstance(raw, str) and not numeric else None
+        return rest in ('.value', '.valueStr') and want is not None and f.a == js_trim(raw) and f.b == want
+    if f.stage == 'payload':
+        raw = at('.result_value')
+        if at('.raw_result.raw_value') is not MISSING or not isinstance(raw, str) or at('.raw_result.disa_type_code') in NUMERIC_TYPES:
+            return False
+        want = decoded(f, code, raw)
+        if want is None or want == raw:
+            return False
+        if rest == '.result_value':
+            return f.b == want
+        if rest == '.raw_result.raw_value':
+            return f.a is MISSING and isinstance(f.b, str) and js_trim(f.b) == raw
+        if rest == '.numeric_value':
+            return same(f.a, parse_number(raw)) and same(f.b, parse_number(want))
+        return False
+    if f.stage == 'fhir':
+        raw = at('.valueCodeableConcept.coding[0].code')
+        want = decoded(f, code, raw) if isinstance(raw, str) else None
+        return rest in ('.valueCodeableConcept.coding[0].display', '.valueCodeableConcept.text') and want is not None and f.a == raw and f.b == want
+    return False
 
 
 def parse_number(text):
@@ -2217,28 +2293,45 @@ def sir(o):
     return s if s in ('S', 'I', 'R') else None
 
 
-# The tool's organism classes (`classify` in the toolchain's `codebook.ts:46-91`), which the plugin
-# reads differently on purpose (`organism-stems`). A stem must end a word here.
+# The organism classes of a description, in order, the first that matches winning, else
+# bacteria: the tool's (`classify` in the toolchain's `codebook.ts:46-91`), where a fungus or
+# parasite stem must end a word, and the plugin's (`classify` in `src/codebook.rs:146-182`), where
+# it need not (`organism-stems`). A space is JavaScript's `\s`, the set `js_trim` strips.
 TOOL_FUNGUS = ('candida|cryptoc|aspergillus|fusarium|trichoph|microsporum|histoplasm|mucor|yeast|fungi|mould|mold|absidia|acremonium|'
                'alternaria|bipolaris|curvularia|exophiala|geotrichum|hansenula|madurella|malassezia|phialophora|pichia|rhizopus|'
                'rhodotorula|sporothrix|torulopsis')
 TOOL_PARASITE = 'plasmodi|trypanos|leishman|schistos|filari|giardia|entamoeba|cryptosporid|toxoplasm|trichomon|ascaris|strongyl|hookworm|hymenolep|taenia|necator|enterobi'
-TOOL_CLASSES = [
-    (re.compile(r'^no\b|^nogrowth\b|\b(?:normal\s*flora|sterile)\b', re.I | re.ASCII), 'none'),
-    (re.compile(r'\bgram\s*(?:positive|negative)\b', re.I | re.ASCII), 'bacteria'),
-    (re.compile(r'\bnegative\b', re.I | re.ASCII), 'none'),
-    (re.compile(rf'\b(?:{TOOL_FUNGUS})\b', re.I | re.ASCII), 'fungus'),
-    (re.compile(rf'\b(?:{TOOL_PARASITE})\b', re.I | re.ASCII), 'parasite'),
-]
+
+
+def organism_classes(stem_end):
+    """The class patterns, a stem followed by `stem_end`."""
+    space = f'[{JS_SPACE}]*'
+    flags = re.I | re.ASCII
+    return [
+        (re.compile(rf'^no\b|^nogrowth\b|\b(?:normal{space}flora|sterile)\b', flags), 'none'),
+        (re.compile(rf'\bgram{space}(?:positive|negative)\b', flags), 'bacteria'),
+        (re.compile(r'\bnegative\b', flags), 'none'),
+        (re.compile(rf'\b(?:{TOOL_FUNGUS}){stem_end}', flags), 'fungus'),
+        (re.compile(rf'\b(?:{TOOL_PARASITE}){stem_end}', flags), 'parasite'),
+    ]
+
+
+TOOL_CLASSES, PLUGIN_CLASSES = organism_classes(r'\b'), organism_classes('')
 NO_GROWTH_CODES = {'NBG', 'NF', 'NG', 'NFLO', 'NORGS', 'NOR'}
 
 
-def tool_organism_type(code, organisms):
-    """The tool's `organismCategory` of an organism code: the class of its description, and a
-    no-growth code where that says bacteria (`codebook.ts:290-301`)."""
+def organism_type(code, organisms, classes):
+    """`organismCategory` of an organism code under `classes`: the class of its description in
+    the dictionary, none when that is empty being bacteria, and a no-growth code where that says
+    bacteria (`codebook.ts:290-301`, `organism_category` in `src/codebook.rs:329-339`)."""
     d = js_trim(organisms.get(code) or '')
-    found = next((cls for pattern, cls in TOOL_CLASSES if pattern.search(d)), 'bacteria') if d else 'bacteria'
+    found = next((cls for pattern, cls in classes if pattern.search(d)), 'bacteria') if d else 'bacteria'
     return 'none' if found == 'bacteria' and code.upper() in NO_GROWTH_CODES else found
+
+
+def tool_organism_type(code, organisms):
+    """The tool's class of an organism code."""
+    return organism_type(code, organisms, TOOL_CLASSES)
 
 
 def isolates_of(f, links, kept, named):
@@ -2566,7 +2659,8 @@ def runs_results_hold(f, r, o):
     the tool's, in order, but for `isolate_index`; one of an order that moved is the plugin's with
     the raw text and value text of its kept observation, the tool's values (a result a limit
     censored keeps its limit). The isolates are the plugin's rule's (`isolates_of`), with the
-    request's sex and ward and one age on all, and the susceptibility tests the plugin's rule's
+    request's sex and ward, one age on all, and the plugin's own class of each organism (which
+    the plugin's isolate must hold exactly), and the susceptibility tests the plugin's rule's
     (`tests_of`). Where the plugin differs from the rebuilt results, isolates or tests, the rule of
     another fault must allow it (`older_rules_allow`)."""
     preq, treq = findings(f.plugin, '.lab_requests'), findings(f.tool, '.lab_requests')
@@ -2622,11 +2716,17 @@ def runs_results_hold(f, r, o):
         return False
     plugin_isolates = findings(f.plugin, '.isolates')
     isolates = request_isolates(o.isolates, f.plugin)
-    # The age is left to the rules of the date of birth, and is one value on every isolate.
+    organisms = f.run['dictionary']['organisms']
     for i, x in enumerate(isolates):
+        # The age is left to the rules of the date of birth, and is one value on every isolate.
         x.pop('.patient_age_days', None)
         if i < len(plugin_isolates) and '.patient_age_days' in plugin_isolates[i]:
             x['.patient_age_days'] = plugin_isolates[i]['.patient_age_days']
+        # The class is the plugin's own of the organism's description (`PLUGIN_CLASSES`), not left
+        # to `organism-stems`, which lets any bacterium become a fungus or a parasite.
+        x['.organism_type'] = organism_type(x.get('.organism_code.concept_code') or '', organisms, PLUGIN_CLASSES)
+    if any(not same(p.get('.organism_type', MISSING), x['.organism_type']) for p, x in zip(plugin_isolates, isolates)):
+        return False
     if not older_rules_allow(f, replaced(f.tool, '.isolates', isolates, holds_list(f.plugin, '.isolates')), lambda p: under(p, '.isolates')):
         return False
     if len({json.dumps(x.get('.patient_age_days', MISSING), default=str) for x in plugin_isolates}) > 1:

@@ -2438,11 +2438,27 @@ test('runs-per-order: the isolates are worked out again', () => {
   failsAt(runsRun(ISOLATES, (p) => {
     p.payload.isolates[0].obr_set_id = 2;
   }), 'payload');
-  // A type the tool never wrote for a bacterium: bacteria to fungus or parasite is the change of
-  // organism-stems, which that rule decides.
+  // Inside the gate the class is the plugin's own of the description: a bacterium shown as a
+  // fungus or as no growth fails, though organism-stems lets bacteria become a fungus.
+  failsAt(runsRun(ISOLATES, (p) => {
+    p.payload.isolates[0].organism_type = 'fungus';
+  }), 'payload');
   failsAt(runsRun(ISOLATES, (p) => {
     p.payload.isolates[0].organism_type = 'none';
   }), 'payload');
+  // A description the tool read as a bacterium and the plugin, whose stem need not end a word, as
+  // a fungus: the plugin's fungus passes, and a parasite fails.
+  const stem = { params: [{ code: 'FXN01', context: 0 }], comments: [[50, 'FXECO', 'Made up candidas']] };
+  const fungus = (p) => p.payload.isolates.forEach((x) => {
+    x.organism_type = 'fungus';
+  });
+  const right = runsRun(ISOLATES, fungus, { dict: stem });
+  assert.equal(right.status, 0, right.stdout + right.stderr);
+  assert.match(stageBlock(right.stdout, 'payload'), runsNotHeld(0));
+  failsAt(runsRun(ISOLATES, (p) => {
+    fungus(p);
+    p.payload.isolates[1].organism_type = 'parasite';
+  }, { dict: stem }), 'payload');
   failsAt(runsRun(ISOLATES, (p) => {
     p.fhir.resources[7].basedOn = [{ reference: 'ServiceRequest/R-obr2' }];
   }), 'fhir');
@@ -2604,7 +2620,7 @@ const RUNS_DICT = {
     { code: 'FXQ01', context: 77, description: 'Made up question' }, { code: 'FXAB1', context: 79, description: 'Made up antibiotic disk', units: 'mm' },
     { code: 'ORGS', context: 50, description: 'Made up organism' },
   ],
-  comments: [[50, 'FXECO', 'Made up rod bacterium']],
+  comments: [[50, 'FXECO', 'Made up rod bacterium'], [10, 'POS', 'Made up ten positive']],
 };
 const SEVERITIES = ['info', 'warn', 'error'];
 /** `side` with `extra` findings after its own, or before them with `first`, in the audit and the payload's block. */
@@ -2858,9 +2874,14 @@ test('runs-per-order: an isolate of a code the tool showed none of is worked out
   failsAt(runsRun(NEW_CODE, (p) => {
     p.payload.isolates = [];
   }), 'payload');
-  // The type is the tool's class of the dictionary's description: a yeast is a fungus, and the
-  // plugin's bacterium is then not the change organism-stems allows.
-  failsAt(runsRun({ ...NEW_CODE, dict: { ...RUNS_DICT, comments: [[50, 'FXECO', 'Made up yeast']] } }), 'payload');
+  // The type is the plugin's class of the dictionary's description: a yeast is a fungus, so a
+  // bacterium fails and a fungus passes.
+  const yeast = { ...NEW_CODE, dict: { ...RUNS_DICT, comments: [[50, 'FXECO', 'Made up yeast']] } };
+  failsAt(runsRun(yeast), 'payload');
+  const right = runsRun(yeast, (p) => {
+    p.payload.isolates[0].organism_type = 'fungus';
+  });
+  assert.equal(right.status, 0, right.stdout + right.stderr);
 });
 
 // ---- the request-stage guards of the three date probes ----
@@ -2929,13 +2950,19 @@ function sameAsPlain({ plain, r }) {
   assert.equal(r.status, plain.status);
 }
 
-/** One folder of `runs` cases, each { key, c, reg, tests, request }, as runsRun writes one. */
+/**
+ * One folder of `runs` cases, each { key, c, reg, tests, request }, as runsRun writes one. The
+ * dictionary is the first case's `c.dict` where it has one.
+ */
 function runsFolder(cases) {
   const requests = cases.map(({ key, c, reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows([1, 2]), request }) => ({
     key, ts: c.tool.observations, rs: c.plugin.observations, reg, tests,
     also: { ...Object.fromEntries(RUNS_STAGES.slice(1).map((s) => [s, { ts: c.tool[s], rs: c.plugin[s] }])), ...(request ? { request } : {}) },
   }));
-  return runWithDict(requests, { stage: 'observations' });
+  const d = runWithDict(requests, { stage: 'observations' });
+  const dict = cases[0]?.c.dict;
+  if (dict) writeDict(d, dict.params, dict.comments);
+  return d;
 }
 
 const SECRET_KEY = 'ZQXV-LAB-77';
@@ -3104,8 +3131,9 @@ const decodedAs = (side, value, code = 'FXC10') => {
   }
   return s;
 };
-const STILL_DECODED = { tool: decodedAs(STILL.tool, 'POS'), plugin: decodedAs(STILL.plugin, 'Made up ten positive') };
-const TWICE_DECODED = { tool: decodedAs(TWICE.tool, 'POS'), plugin: decodedAs(TWICE.plugin, 'Made up ten positive') };
+// The dictionary holds the comment POS of context 10, so the decoder writes its description.
+const STILL_DECODED = { tool: decodedAs(STILL.tool, 'POS'), plugin: decodedAs(STILL.plugin, 'Made up ten positive'), dict: RUNS_DICT };
+const TWICE_DECODED = { tool: decodedAs(TWICE.tool, 'POS'), plugin: decodedAs(TWICE.plugin, 'Made up ten positive'), dict: RUNS_DICT };
 
 test('runs-per-order: a context fix on a request in the runs gate is decided by the context rule', () => {
   // Outside the gate (one order number) and inside it, the same change is allowed.
@@ -3136,6 +3164,28 @@ test('runs-per-order: a context fix on a request in the runs gate is decided by 
   failsAt(runsRun(STILL_DECODED, (p) => {
     p.observations.kept[0].paramCode = 'FXN01';
   }), 'observations');
+  // Inside the gate the decoded value is worked out again from the dictionary: a value that is
+  // not the comment's description fails in each stage, on a run that moved or not.
+  const coded = (p) => p.fhir.resources.find((x) => x.resourceType === 'Observation' && x.code.coding[0].code === 'FXC10');
+  for (const c of [STILL_DECODED, TWICE_DECODED]) {
+    failsAt(runsRun(c, (p) => {
+      p.observations.kept.find((o) => o.paramCode === 'FXC10').valueStr = 'Made up wrong';
+    }), 'observations');
+    failsAt(runsRun(c, (p) => {
+      p.payload.lab_results.find((x) => x.observation_code.concept_code === 'FXC10').result_value = 'Made up wrong';
+    }), 'payload');
+  }
+  failsAt(runsRun(STILL_DECODED, (p) => {
+    coded(p).valueCodeableConcept.coding[0].display = 'Made up wrong';
+  }), 'fhir');
+  failsAt(runsRun(STILL_DECODED, (p) => {
+    coded(p).valueCodeableConcept.text = 'Made up wrong';
+  }), 'fhir');
+  failsAt(runsRun(STILL_DECODED, (p) => {
+    p.payload.lab_results[0].raw_result.raw_value = 'NEG';
+  }), 'payload');
+  // With no comment for the code in the dictionary, the decoder keeps the code: a description fails.
+  for (const stage of ['observations', 'payload', 'fhir']) failsAt(runsRun({ ...STILL_DECODED, dict: { ...RUNS_DICT, comments: [] } }), stage);
 });
 
 test('explain: a request that fails at a difference no rule lists is counted, with its paths and no rule', () => {

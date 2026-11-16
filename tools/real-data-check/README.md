@@ -363,6 +363,24 @@ file for the stage lists the path, and that fault's rule holds with the rebuilt 
 tool's. A context code the plugin decodes in a kept result (`context-9-to-13`), a message in the
 neutral wording (`neutral-messages`), a date with no time (`date-with-no-time`) and the other
 rules are so decided on the rebuilt value, never let through. Anything else that differs fails.
+
+Two older rules are looser than this gate allows, so here the value is worked out again on top
+of them. A difference `context-9-to-13` allows (that rule checks only that the parameter is at
+context 9 to 13) must be the decoder's own (`result_item` in `src/request.rs:414-437`): the tool's
+rebuilt value is the result's raw code, and the plugin's is the description of the comment of the
+parameter's context and that code in `<dir>/dict.json` (the parameter found by its `CODE`, the
+comment by its context and `CODE`, each as SQL Server compares keys, the first row winning),
+trimmed. Where `dict.json` holds no such comment, or a blank one, the decoder keeps the code, so
+the plugin's value must be the code and no difference is allowed. Only a coded result's value
+text passes: `value` and `valueStr` in the observations, `result_value`, the kept raw code at
+`raw_result.raw_value` and the `numeric_value` each text reads as in the payload, and the coded
+value's `display` and `text` in FHIR. A result of a numeric type, a FHIR code or quantity, and
+any other path that rule lists are refused here. An isolate's `organism_type` must be the
+plugin's own class of the organism's description (`classify` in `src/codebook.rs`, a fungus or
+parasite stem needing no end of word, with the no-growth codes); `organism-stems`, which lets any
+bacterium become a fungus or a parasite, does not decide it here. Outside this gate both older
+rules are as they were.
+
 Then:
 
 - Observations: `kept` and `superseded` are the plugin's rule's, with the tool's values.
@@ -396,8 +414,8 @@ Then:
   display the value text, and its display and type otherwise those of the tool's own isolate of
   that code. A code no tool isolate shows takes the description of its organism row (context 50
   of the comments in `<dir>/dict.json`) and the type the tool's own classes give that description
-  (`classify` in the toolchain's `codebook.ts`, with the no-growth codes); `organism-stems` then
-  decides the plugin's type. The susceptibility tests are worked out the same way too: one per
+  (`classify` in the toolchain's `codebook.ts`, with the no-growth codes); the plugin's own isolate
+  must then hold the plugin's class, as above. The susceptibility tests are worked out the same way too: one per
   kept antibiotic observation (context 79 or 60) read S, I or R, linked to an order and not
   documentation, in observation order, with the nearest isolate, and the parameter's description
   and units from `<dir>/dict.json` (bytes 12 to 41 and 126 to 135 of its record). The tool's rule
