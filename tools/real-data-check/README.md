@@ -673,6 +673,28 @@ payload, the marks rule rebuilds the tool's side from the number rule's rebuild,
 touched or not against the rebuild of both. A request in the `runs-per-order` gate too is decided
 by that rule asking each of the two about its own rebuilt leaves.
 
+Every rule that adds, removes or moves a finding, or the payload's `data_quality` block, sees the
+others' changes. There are three kinds:
+
+- `number-not-comment` and `format-marks` rebuild the tool's finding list from the raw rows, the
+  marks rebuild starting from the number rebuild. A field either rebuild touches must hold the
+  rebuilt value, or be a change another fault's rule allows on the rebuilt side.
+- `runs-per-order` rebuilds the whole list and asks every other fault about each leaf of its
+  rebuild that differs.
+- The six date rules, `date-with-no-time`, `no-age-no-birth-date`, `dates-out-of-order`,
+  `age-in-days`, `birth-date-by-age` and `taken-date-by-collected`, rebuild nothing: each holds the
+  plugin's list against the tool's, with only its own findings allowed to appear, go or change.
+  Their findings come after the marks finding. So a date finding at a place the marks rebuild did
+  not touch saw the marks finding as a difference, and the request failed (one request of the
+  20,000 and two of the 326 at 50a6a8b, each with the marks finding and a `birth_dates_disagree`
+  finding the tool lacks). Now each date rule, where it does not hold against the tool's side, is
+  tried once more against the tool's side as `number-not-comment` and `format-marks` rebuild it
+  (`finding_start`), in the finding list, the worst severity and the payload's block, at a field
+  whose rebuilt value the plugin does not hold (`composed`). Only a rule whose own gate holds on
+  the request is in that rebuild, each working its part out from the raw rows, and the date rule
+  still works out its own finding. The marks finding itself is still held by the marks rule and
+  its probe: a wrong count of lines, or the finding missing, fails the run.
+
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an
 entry that matched nothing shows `requests 0`. A check block prints only the faults the file

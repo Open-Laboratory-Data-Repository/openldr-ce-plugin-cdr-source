@@ -4390,6 +4390,115 @@ test('format-marks: beside the plugin\'s dates finding, which comes after it, ea
   }
 });
 
+/**
+ * One request in the gate of `format-marks` (MARKS_TESTS, two marked lines) and of another rule,
+ * its audit compared with the observations and the payload beside it. `rows` adds that rule's
+ * raw rows and request stage. `edit` changes the plugin's side.
+ */
+function marksBesideRun(tool, plugin, rows, edit = () => {}, { explain = false } = {}) {
+  const p = structuredClone(plugin);
+  edit(p);
+  const also = { observations: { ts: tool.observations, rs: p.observations }, payload: { ts: tool.payload, rs: p.payload } };
+  const d = runOf([{ key: 'ZZFIX00001', ts: tool.audit, rs: p.audit, tests: MARKS_TESTS, texts: MARKS_TEXTS, also, ...rows }], { stage: 'audit' });
+  writeDict(d, MARKS_DICT);
+  return explain ? explained(d) : compareWith(d, ownAllowed);
+}
+/** `edit` applied to the finding list `change` names, in the audit or the payload only. */
+const inStage = (stage, plugin, change) => (p) => {
+  change(stage === 'audit' ? p.audit.anomalies : p.payload.data_quality.anomalies);
+  const other = stage === 'audit' ? 'payload' : 'audit';
+  p[other] = structuredClone(plugin[other]);
+};
+
+test('format-marks: beside the plugin\'s birth dates finding, each rule sees the other\'s rebuild', () => {
+  // UNSETTLED birth rows (1 January 2017, 1 June 2018) and 300 stored days, which confirm neither:
+  // the plugin's date of birth is the earliest and its list ends with `birth_dates_disagree`
+  // (birth-date-by-age), after the marks finding. Worked out by hand, as in the tests of each rule.
+  // The marks rebuild touches no place of the birth dates finding, and the birth dates rule saw
+  // the marks finding as a difference: so the request failed before (rr-red-marks-births.txt).
+  const births = disagree(['2017-01-01', '2018-06-01'], 300);
+  const rows = { reg: BIRTHS_REG, births: UNSETTLED, req: asked('01/01/2017', null, '03/04/2019 07:05') };
+  const cases = [
+    // A result finding before both, the worst severity warn on both sides.
+    [marksSide(MARKS_KEPT, [CONTROL]), marksSide(MARKS_KEPT, [CONTROL, TWO_LINES, births])],
+    // No finding before: the worst severity goes from none to warn (the marks finding alone gives
+    // info), and the payload's block comes with the two.
+    [marksSide(MARKS_KEPT, []), marksSide(MARKS_KEPT, [TWO_LINES, births])],
+    // A patient finding the marks finding comes before, and the birth dates finding after.
+    [marksSide(MARKS_KEPT, [CONTROL, SEX]), marksSide(MARKS_KEPT, [CONTROL, TWO_LINES, SEX, births])],
+  ];
+  for (const [tool, plugin] of cases) {
+    const r = marksBesideRun(tool, plugin, rows);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (const stage of ['audit', 'payload']) {
+      const block = stageBlock(r.stdout, stage);
+      assert.match(block, marksAllowed(1), stage);
+      assert.match(block, /allowed birth-date-by-age: requests 1,/, stage);
+      assert.match(block, marksNotHeld(0), stage);
+      assert.match(block, birthsNotHeld(0), stage);
+      assert.match(block, /fields different: 0\n/, stage);
+    }
+  }
+  // A wrong count of lines, a wrong birth dates detail, or the marks finding missing: the run fails
+  // in that stage, each in the audit and in the payload apart.
+  const [tool, plugin] = cases[1];
+  for (const [what, change, probe] of [
+    ['lines', (l) => (l[0].details.lines = 3), marksNotHeld],
+    ['age_days', (l) => (l[1].details.age_days = 301), birthsNotHeld],
+    ['dates', (l) => (l[1].details.dates = ['2017-01-01', '2018-06-02']), birthsNotHeld],
+    ['marks missing', (l) => l.splice(0, 1), marksNotHeld],
+  ]) {
+    for (const stage of ['audit', 'payload']) {
+      const bad = marksBesideRun(tool, plugin, rows, inStage(stage, plugin, change));
+      assert.equal(bad.status, 1, `${what} ${stage} ${bad.stdout}`);
+      assert.match(stageBlock(bad.stdout, stage), probe(1), `${what} ${stage}`);
+    }
+  }
+  // --explain on a failing case names the rules and holds no value: no line, mark, date or day count.
+  const out = marksBesideRun(tool, plugin, rows, inStage('audit', plugin, (l) => (l[1].details.age_days = 301)), { explain: true });
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  assert.doesNotMatch(out.text, /Smear|Diagnosis|\^B|\^S|2017|2018|301/);
+  assert.ok(out.rows.some((l) => l.stage === 'audit' && l.rule === 'birth-date-by-age'), out.text);
+});
+
+test('format-marks: beside the plugin\'s dates finding, a wrong value in either finding or the marks finding missing fails', () => {
+  // OUT_REQ and OUT_PAY give the plugin's own `dates_out_of_order` finding (dates-out-of-order),
+  // last. The tool has no finding: the worst severity goes from none to warn and the payload's
+  // block comes with the two.
+  const dates = datesFinding(OUT_PAIRS);
+  const side = (findings) => {
+    const s = marksSide(MARKS_KEPT, findings);
+    return { ...s, payload: { ...OUT_PAY, ...(s.payload.data_quality ? { data_quality: s.payload.data_quality } : {}) } };
+  };
+  const tool = side([]);
+  const plugin = side([TWO_LINES, dates]);
+  const rows = { req: OUT_REQ, reg: regRecord([]) };
+  const r = marksBesideRun(tool, plugin, rows);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) {
+    const block = stageBlock(r.stdout, stage);
+    assert.match(block, marksAllowed(1), stage);
+    assert.match(block, /allowed dates-out-of-order: requests 1,/, stage);
+    assert.match(block, marksNotHeld(0), stage);
+    assert.match(block, /dates_out_of_order missing: 0 requests/, stage);
+    assert.match(block, /fields different: 0\n/, stage);
+  }
+  // A wrong count of lines, or the marks finding missing: the marks probe fails. A wrong pair value:
+  // no rule allows it, and the request is different in that stage.
+  for (const [what, change, says] of [
+    ['lines', (l) => (l[0].details.lines = 3), marksNotHeld(1)],
+    ['a pair value', (l) => (l[1].details.pairs[0].later_value = '03/05/2019 08:16'), /requests identical: 0\n[\s\S]*allowed dates-out-of-order: requests 0, fields 0[\s\S]*fields different: [1-9]/],
+    ['marks missing', (l) => l.splice(0, 1), marksNotHeld(1)],
+  ]) {
+    for (const stage of ['audit', 'payload']) {
+      const bad = marksBesideRun(tool, plugin, rows, inStage(stage, plugin, change));
+      assert.equal(bad.status, 1, `${what} ${stage} ${bad.stdout}`);
+      assert.match(stageBlock(bad.stdout, stage), says, `${what} ${stage}`);
+    }
+  }
+});
+
 test('format-marks: beside runs-per-order on one request, the runs rule asks this one about the finding', () => {
   // TWICE (FXP01 ordered twice, runs 1 and 2) and one more run, FXP02 run 1, not ordered, whose
   // text line FXT01 holds two marks. The tool's audit has the dropped-run finding; the plugin's

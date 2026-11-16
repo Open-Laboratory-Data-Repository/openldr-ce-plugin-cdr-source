@@ -5133,6 +5133,82 @@ def marks_wrong(f):
     return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not marks_leaf_holds(f, rebuilt, p) for p in set(rebuilt) | set(f.tool))
 
 
+# ---- the rules that add or remove a finding, composed ----
+#
+# Three kinds of rule move the audit's finding list and the payload's `data_quality` block:
+# - `number-not-comment` and `format-marks` rebuild the tool's side from the raw rows
+#   (`number_rebuilt`, `marks_rebuilt`). The marks rebuild starts from the number rebuild
+#   (`marks_start`). A field a rebuild touches holds the rebuilt value, or a change another fault's
+#   rule allows on the rebuilt side (`number_leaf_holds`, `marks_leaf_holds`).
+# - `runs-per-order` rebuilds the whole list and asks every other fault about each leaf of its
+#   rebuild that differs (`older_rules_allow`); `format-marks` then takes its leaves as that rule
+#   left them (`marks_runs_vouch`).
+# - The date rules, `date-with-no-time`, `no-age-no-birth-date`, `dates-out-of-order`,
+#   `age-in-days`, `birth-date-by-age` and `taken-date-by-collected`, rebuild nothing. Each holds
+#   the plugin's list against the tool's: its own findings may appear, go or change, every other
+#   finding must be the tool's, in order. Their findings come last or read the date of birth, so
+#   they stand after the marks finding (AFTER_MARKS).
+# So a date rule's finding at a place no rebuild touches, a place past the marks finding say, saw
+# the rebuilt finding as a difference no rule of its own allows, and the rebuild did not touch the
+# place to ask it. Now each date rule is also tried on the tool's side as the rebuilding rules
+# rebuild it (`finding_start`), at a field of the list, the worst severity or the block where the
+# plugin does not hold that rebuilt value (`composed`). Only rules whose own gate holds on the
+# request are in that rebuild, and each works its part out from the raw rows. The rebuilding rules
+# already ask the date rules on their rebuild, so each sees the other's.
+
+# The faults whose rule holds a finding list against the tool's and rebuilds nothing.
+LIST_FAULTS = ('date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, TAKEN_FAULT)
+
+
+def finding_start(f):
+    """The tool's side of the audit or the payload as the rules that rebuild the finding list
+    rebuild it, where their gates hold on the request: `number-not-comment` where the allowed file
+    names it for the stage and the request holds a slot in its gate (`marks_start`), then
+    `format-marks` where the allowed file names it and the request is in its gate with its lines
+    worked out (`marks_wanted`, `marks_rebuilt`). None when neither gate holds or a rebuild cannot
+    be made. `runs-per-order` is not in it: on a request in its gate it rebuilds the whole list and
+    asks the other rules itself."""
+    if f.stage not in FINDING_LISTS:
+        return None
+    named = {e['fault'] for e in f.run.get('allowed') or () if e['stage'] == f.stage}
+    want = marks_wanted(f) if MARKS_FAULT in named else None
+    if want is not None and want is not MARKS_UNKNOWN:
+        return marks_rebuilt(f, want)
+    if NUMBER_FAULT in named and number_slots(f):
+        return marks_start(f)
+    return None
+
+
+def finding_part(f):
+    """The field is in the finding list of its stage, is the worst severity, or is in the payload's
+    `data_quality` block."""
+    base = FINDING_LISTS.get(f.stage)
+    return base is not None and (under(f.path, base) or f.generic == SEVERITY_PATHS[f.stage]
+                                 or (f.stage == 'payload' and under(f.path, '.data_quality')))
+
+
+def composed(rule):
+    """`rule`, a rule of LIST_FAULTS, which also holds where it holds on a field whose tool side is
+    `finding_start`: in the finding part of the stage (`finding_part`), where that side differs from
+    the tool's and the plugin does not hold its value at the field. A field whose value the plugin
+    holds as rebuilt is the rebuilding rule's own."""
+    def holds(f):
+        if rule(f):
+            return True
+        if not finding_part(f):
+            return False
+        start = finding_start(f)
+        if start is None or start == f.tool or pairs_holds(start.get(f.path, MISSING), f.b):
+            return False
+        g = f.on(start)
+        if not rule(g):
+            return False
+        f.finding_change = g.finding_change
+        return True
+    holds.__doc__ = rule.__doc__
+    return holds
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -5140,13 +5216,13 @@ RULES = {
     'middle-name': middle_name,
     'organism-stems': organism_stems,
     'context-9-to-13': context_9_to_13,
-    'date-with-no-time': date_with_no_time,
-    'no-age-no-birth-date': no_age_no_birth_date,
-    'dates-out-of-order': dates_out_of_order,
-    AGE_FAULT: age_in_days,
+    'date-with-no-time': composed(date_with_no_time),
+    'no-age-no-birth-date': composed(no_age_no_birth_date),
+    'dates-out-of-order': composed(dates_out_of_order),
+    AGE_FAULT: composed(age_in_days),
     MARK_FAULT: birth_date_estimated,
-    BIRTHS_FAULT: birth_date_by_age,
-    TAKEN_FAULT: taken_date_by_collected,
+    BIRTHS_FAULT: composed(birth_date_by_age),
+    TAKEN_FAULT: composed(taken_date_by_collected),
     RUNS_FAULT: runs_per_order,
     FRAME11_FAULT: frame_11_clinical_info,
     NUMBER_FAULT: number_not_comment,
@@ -5209,6 +5285,11 @@ class Field:
     def at(self, path):
         """The same request's field at another path of the same stage."""
         return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload, self.check,
+                     self.tool_stages, self.own_stages, self.rs_stage, self.check_input)
+
+    def on(self, tool):
+        """The same field with `tool` as the tool's side of the stage, a rebuild of it."""
+        return Field(self.stage, self.path, tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload, self.check,
                      self.tool_stages, self.own_stages, self.rs_stage, self.check_input)
 
 
