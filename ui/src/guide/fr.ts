@@ -4,7 +4,7 @@ import type { Guide } from './types';
 // ordre. Chaque citation `ui` est le texte de la page pour ce contrôle (i18n.ts).
 
 export const fr: Guide = {
-  title: 'CDR source',
+  title: 'Ce que fait cette page',
   summary: 'Cette page copie une base de données source de laboratoire sur ce serveur, vérifie chaque demande de la copie et liste les demandes que la vérification a retenues. Un administrateur de laboratoire s’en sert pour faire entrer dans OpenLDR les demandes passées d’un laboratoire. Le serveur fait le travail : vous pouvez quitter la page pendant une copie ou une vérification.',
   tasksLabel: 'Tâches',
   resultLabel: 'Résultat attendu :',
@@ -14,6 +14,7 @@ export const fr: Guide = {
       title: 'Avant de commencer',
       lead: 'Un administrateur prépare ceci une fois dans le studio. Il vous faut le rôle lab_admin pour ouvrir cette page.',
       blocks: [
+        { para: ['Ce plugin lit un seul type de base de données source de laboratoire, et il ne décode que les sites pour lesquels il a un profil. Il en a un aujourd’hui : ', { ui: 'check.site.tanzania' }, '. Un site sans profil ne peut pas être vérifié tant qu’un profil n’a pas été ajouté au plugin.'] },
         { steps: [
           ['Ajoutez un connecteur SQL Server pour la base du système du laboratoire. La copie du système du laboratoire le lit.'],
           ['Si le site a un ancien entrepôt, ajoutez aussi un connecteur SQL Server pour lui. La copie OpenLDR v1 le lit.'],
@@ -68,7 +69,7 @@ export const fr: Guide = {
           ['Ouvrez l’onglet ', { ui: 'tab.check' }, '.'],
           ['Sous ', { ui: 'check.source' }, ', choisissez la copie du système du laboratoire. Seules les copies terminées sont proposées.'],
           ['Sous ', { ui: 'check.reference' }, ', choisissez la copie OpenLDR v1, ou ', { ui: 'check.noReference' }, '.'],
-          ['Sous ', { ui: 'check.opt.site' }, ', choisissez votre site.'],
+          ['Sous ', { ui: 'check.opt.site' }, ', choisissez le profil de votre site. La page ne propose que les profils que le plugin connaît.'],
           ['Saisissez le ', { ui: 'check.opt.labCode' }, '. Le ', { ui: 'check.opt.labName' }, ' est facultatif.'],
           ['Dans ', { ui: 'check.opt.tz' }, ', saisissez le décalage du laboratoire par rapport à UTC, par exemple ', { code: '+03:00' }, '.'],
           ['Vérifiez que ', { ui: 'check.opt.requestIdPrefix' }, ' est le préfixe avec lequel la copie OpenLDR v1 a été faite. La page le remplit quand vous choisissez cette copie.'],
@@ -129,7 +130,7 @@ export const fr: Guide = {
           { term: [{ ui: 'export.summary' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.check' }, '. Les quatre compteurs, la répartition, le statut, les heures de début et de fin, les deux copies et les options de la vérification.'] },
           { term: [{ ui: 'export.list' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. Une ligne par demande retenue pour le motif choisi : l’identifiant, le motif, le code d’erreur et le moment où elle a été retenue.'] },
           { term: [{ ui: 'export.page' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. Les constats des demandes de la page affichée, avec seulement les champs et les résultats qui diffèrent.'] },
-          { term: [{ ui: 'export.all' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. La même chose pour toutes les demandes retenues du motif choisi. Au-delà de 50 000 demandes, la page demande d’abord. Choisissez ', { ui: 'export.bigYes' }, ' pour continuer. Pour arrêter, choisissez ', { ui: 'export.cancel' }, '. Rien n’est alors enregistré.'] },
+          { term: [{ ui: 'export.all' }], text: ['Dans le menu de l’onglet ', { ui: 'tab.held' }, '. La même chose pour toutes les demandes retenues du motif choisi. Au-delà de 50 000 demandes, la page demande d’abord. Choisissez ', { ui: 'export.bigYes' }, ' pour continuer, ou ', { ui: 'copy.cancel' }, ' pour arrêter. Pendant la lecture, le menu à trois points propose ', { ui: 'export.cancel' }, '. Choisissez-le pour arrêter. Rien n’est alors enregistré.'] },
           { term: [{ ui: 'export.request' }], text: ['Dans le menu à trois points d’une demande ouverte. Ses constats, et tous ses champs et résultats, y compris les identiques.'] },
         ] },
         { para: ['Ces fichiers contiennent des données de patients. Gardez-les comme tout dossier de patient, et ne les partagez qu’avec les personnes autorisées à les voir.'] },
@@ -143,8 +144,8 @@ export const fr: Guide = {
       blocks: [
         { terms: [
           { term: [{ ui: 'copy.status.waiting' }], text: ['La copie a perdu sa connexion à la source. Elle attend et réessaie d’elle-même, et la ligne affiche le nombre d’essais. Si l’attente dure, demandez à un administrateur de lancer ', { studio: 'Diagnostiquer' }, ' sur le connecteur.'] },
-          { term: [{ ui: 'copy.status.failed' }], text: ['La ligne affiche la dernière erreur. Corrigez la cause, puis ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.readAgain' }, '.'] },
-          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Certaines clés n’ont pas pu être lues. Elles sont réessayées à la fin de chaque passage et à chaque lancement de la copie. Pour les réessayer tout de suite, choisissez ', { ui: 'copy.readAgain' }, ' dans le menu de la ligne.'] },
+          { term: [{ ui: 'copy.status.failed' }], text: ['La ligne affiche la dernière erreur. Corrigez la cause, puis ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.readAgain' }, '. La copie relit alors la source, ce qui peut prendre des heures, voire des jours, pour une grande base.'] },
+          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Certaines clés n’ont pas pu être lues. Elles sont réessayées à la fin de chaque passage et à chaque lancement de la copie. Pour les réessayer tout de suite, choisissez ', { ui: 'copy.readAgain' }, ' dans le menu de la ligne. La copie retourne alors à la source, ce qui peut prendre des heures, voire des jours, pour une grande base.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['Le serveur a eu une erreur de base de données. La vérification attend et relit la même page, jusqu’à 5 fois. Vous n’avez rien à faire.'] },
           { term: [{ ui: 'check.status.failed' }], text: ['L’erreur a persisté après 5 essais, et la vérification s’est arrêtée. La ligne d’état affiche la dernière erreur. Corrigez la cause, puis choisissez ', { ui: 'check.restart' }, '.'] },
           { term: ['Le serveur a redémarré'], text: ['Vous n’avez rien à faire. Une copie reprend d’elle-même, et une vérification repart après deux minutes environ.'] },
@@ -158,7 +159,7 @@ export const fr: Guide = {
     {
       id: 'after-fix',
       title: 'Après une correction du plugin',
-      lead: 'Quand une nouvelle version du plugin change le décodage des demandes, relancez la vérification. La copie reste sur ce serveur : la source n’est pas relue.',
+      lead: 'Quand une nouvelle version du plugin corrige le décodage des demandes ou les règles qui les retiennent, relancez la vérification sur la même copie. La source n’est pas relue. Une nouvelle version qui change ce que copie le plugin, c’est autre chose : une vérification refuse la copie tant qu’elle n’a pas été relue depuis la source.',
       blocks: [
         { steps: [
           ['Demandez à un administrateur d’installer la nouvelle version du plugin.'],
@@ -167,7 +168,7 @@ export const fr: Guide = {
           ['Ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['la vérification repasse sur la même copie. Une demande qui passe maintenant est enregistrée.'] },
-        { para: ['Si le lancement est refusé parce que la copie doit être relue, ouvrez l’onglet ', { ui: 'tab.copy' }, '. Dans le menu à trois points de la ligne, choisissez ', { ui: 'copy.readAgain' }, '. Si la page demande ', { ui: 'copy.rereadTitle' }, ', choisissez ', { ui: 'copy.rereadYes' }, '. Quand la copie affiche ', { ui: 'copy.status.completed' }, ', relancez la vérification.'] },
+        { para: ['Si le lancement est refusé parce que la copie doit être relue, ouvrez l’onglet ', { ui: 'tab.copy' }, '. Dans le menu à trois points de la ligne, choisissez ', { ui: 'copy.readAgain' }, '. Cela supprime les lignes copiées que le changement touche et les relit depuis la source. Pour une grande base, cela peut prendre des heures, voire des jours. Si la page demande ', { ui: 'copy.rereadTitle' }, ', choisissez ', { ui: 'copy.rereadYes' }, '. Quand la copie affiche ', { ui: 'copy.status.completed' }, ', relancez la vérification.'] },
       ],
     },
   ],

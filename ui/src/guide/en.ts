@@ -4,7 +4,7 @@ import type { Guide } from './types';
 // order. Each `ui` quote is the page's own string for that control (i18n.ts).
 
 export const en: Guide = {
-  title: 'CDR source',
+  title: 'What this page does',
   summary: 'This page copies a laboratory source database to this server, checks each request in the copy, and lists the requests the check held back. A lab administrator uses it to bring a laboratory’s past requests into OpenLDR. The server does the work, so you can leave the page while a copy or a check runs.',
   tasksLabel: 'Tasks',
   resultLabel: 'Expected result:',
@@ -14,6 +14,7 @@ export const en: Guide = {
       title: 'Before you start',
       lead: 'An admin sets these up in the studio once. You need the lab_admin role to open this page.',
       blocks: [
+        { para: ['This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: ', { ui: 'check.site.tanzania' }, '. A site with no profile cannot be checked until one is added to the plugin.'] },
         { steps: [
           ['Add a SQL Server connector for the lab system’s database. The lab system copy reads it.'],
           ['If the site has an old repository, add a SQL Server connector for it too. The OpenLDR v1 copy reads it.'],
@@ -68,7 +69,7 @@ export const en: Guide = {
           ['Open the ', { ui: 'tab.check' }, ' tab.'],
           ['Under ', { ui: 'check.source' }, ', choose the lab system copy. Only finished copies are offered.'],
           ['Under ', { ui: 'check.reference' }, ', choose the OpenLDR v1 copy, or ', { ui: 'check.noReference' }, '.'],
-          ['Under ', { ui: 'check.opt.site' }, ', choose your site.'],
+          ['Under ', { ui: 'check.opt.site' }, ', choose your site’s profile. The page offers only the profiles the plugin has.'],
           ['Type the ', { ui: 'check.opt.labCode' }, '. The ', { ui: 'check.opt.labName' }, ' is optional.'],
           ['In ', { ui: 'check.opt.tz' }, ', type the laboratory’s offset from UTC, such as ', { code: '+03:00' }, '.'],
           ['Check that ', { ui: 'check.opt.requestIdPrefix' }, ' is the prefix the OpenLDR v1 copy was made with. The page fills it in when you choose that copy.'],
@@ -129,7 +130,7 @@ export const en: Guide = {
           { term: [{ ui: 'export.summary' }], text: ['In the ', { ui: 'tab.check' }, ' tab’s menu. The four counts, the breakdown, the status, the start and finish times, the two copies and the check options.'] },
           { term: [{ ui: 'export.list' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. One row per held request under the reason you chose: the request id, why, the error code and when it was held.'] },
           { term: [{ ui: 'export.page' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. The findings of the requests on the page you see, with only the fields and results that differ.'] },
-          { term: [{ ui: 'export.all' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. The same, for every held request under the reason you chose. Above 50,000 requests the page asks first. Select ', { ui: 'export.bigYes' }, ' to go on. To stop, select ', { ui: 'export.cancel' }, '. Nothing is saved then.'] },
+          { term: [{ ui: 'export.all' }], text: ['In the ', { ui: 'tab.held' }, ' tab’s menu. The same, for every held request under the reason you chose. Above 50,000 requests the page asks first. Select ', { ui: 'export.bigYes' }, ' to go on, or ', { ui: 'copy.cancel' }, ' to stop. While the export reads, the dots menu offers ', { ui: 'export.cancel' }, '. Select it to stop. Nothing is saved then.'] },
           { term: [{ ui: 'export.request' }], text: ['In the dots menu of an open request. Its findings and every field and result, the same ones included.'] },
         ] },
         { para: ['These files hold patient values. Keep them as you keep any patient record, and share them only with people allowed to see them.'] },
@@ -143,8 +144,8 @@ export const en: Guide = {
       blocks: [
         { terms: [
           { term: [{ ui: 'copy.status.waiting' }], text: ['The copy lost its link to the source. It waits and tries again by itself, and the row shows the tries so far. If it waits a long time, ask an admin to run ', { studio: 'Diagnose' }, ' on the connector.'] },
-          { term: [{ ui: 'copy.status.failed' }], text: ['The row shows the last error. Fix the cause, then open the row’s dots menu and select ', { ui: 'copy.readAgain' }, '.'] },
-          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Some keys could not be read. They are tried again at the end of each pass and each time the copy starts. To try them now, select ', { ui: 'copy.readAgain' }, ' in the row’s menu.'] },
+          { term: [{ ui: 'copy.status.failed' }], text: ['The row shows the last error. Fix the cause, then open the row’s dots menu and select ', { ui: 'copy.readAgain' }, '. It reads from the source again, which for a large database can take hours or days.'] },
+          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Some keys could not be read. They are tried again at the end of each pass and each time the copy starts. To try them now, select ', { ui: 'copy.readAgain' }, ' in the row’s menu. It goes back to the source, which for a large database can take hours or days.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['The server had a database fault. The check waits and tries the same page again, up to 5 times. You need do nothing.'] },
           { term: [{ ui: 'check.status.failed' }], text: ['The fault did not clear after 5 tries, and the check stopped. The status line shows the last error. Fix the cause, then select ', { ui: 'check.restart' }, '.'] },
           { term: ['The server restarted'], text: ['You need do nothing. A copy carries on by itself, and a check picks up again after about two minutes.'] },
@@ -158,7 +159,7 @@ export const en: Guide = {
     {
       id: 'after-fix',
       title: 'After a fix to the plugin',
-      lead: 'When a new version of the plugin changes how requests are decoded, run the check again. The copy stays on this server, so the source is not read again.',
+      lead: 'When a new version of the plugin fixes how requests are decoded or which rules hold them, run the check again over the same copy. The source is not read again. A new version that changes what the plugin copies is different: a check refuses the copy until it is read again from the source.',
       blocks: [
         { steps: [
           ['Ask an admin to install the new version of the plugin.'],
@@ -167,7 +168,7 @@ export const en: Guide = {
           ['Open the dots menu on the tab line and select ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['the check runs again over the same copy. A request that passes now is saved.'] },
-        { para: ['If the start is refused because the copy must be read again, open the ', { ui: 'tab.copy' }, ' tab. In the row’s dots menu, select ', { ui: 'copy.readAgain' }, '. If the page asks ', { ui: 'copy.rereadTitle' }, ', select ', { ui: 'copy.rereadYes' }, '. When the copy shows ', { ui: 'copy.status.completed' }, ', start the check again.'] },
+        { para: ['If the start is refused because the copy must be read again, open the ', { ui: 'tab.copy' }, ' tab. In the row’s dots menu, select ', { ui: 'copy.readAgain' }, '. This deletes the copied rows the change affects and reads them from the source again. For a large database that can take hours or days. If the page asks ', { ui: 'copy.rereadTitle' }, ', select ', { ui: 'copy.rereadYes' }, '. When the copy shows ', { ui: 'copy.status.completed' }, ', start the check again.'] },
       ],
     },
   ],

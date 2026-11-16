@@ -1,6 +1,7 @@
 import { bundles, type Locale } from '../i18n';
 import { guides, quote } from './index';
 import type { Block, Guide, Line, Part } from './types';
+import { SITES } from '../options';
 
 // Layer proven here: the guide's words, as data. Not proven: how they read on screen.
 
@@ -117,5 +118,56 @@ describe('quote', () => {
       expect(text).toMatch(named[l]);
       expect(text).toMatch(/OpenLDR v1/);
     }
+  });
+});
+
+describe('fix round 1', () => {
+  const quotes = (line: Line) => line.flatMap((p) => (typeof p !== 'string' && 'ui' in p ? [p.ui] : []));
+  const words = (line: Line) => line.map((p) => (typeof p === 'string' ? p : 'see' in p ? p.text : 'code' in p ? p.code : '')).join('');
+  const allLines = (g: Guide, id?: string) => g.sections.filter((s) => !id || s.id === id).flatMap((s) => s.blocks.flatMap(lines));
+  // The warning that reading a copy again reads the source again and can take long.
+  const WARN: Record<Locale, RegExp> = { en: /hours or days/, fr: /des heures, voire des jours/, pt: /horas ou dias/ };
+
+  it('opens with what the guide is, not the plugin name a second time', () => {
+    for (const l of LOCALES) expect(guides[l].title).not.toMatch(/CDR/);
+  });
+
+  it('names Cancel on the 50,000 question and Cancel export in the menu while reading (I1)', () => {
+    for (const l of LOCALES) {
+      const terms = guides[l].sections.find((s) => s.id === 'share')!.blocks.flatMap((b) => ('terms' in b ? b.terms : []));
+      const all = terms.find((x) => quotes(x.term).includes('export.all'))!.text;
+      expect(quotes(all)).toContain('copy.cancel');
+      expect(quotes(all)).toContain('export.bigYes');
+      expect(quotes(all)).toContain('export.cancel');
+      // Cancel comes with Read them all, before Cancel export.
+      expect(quotes(all).indexOf('copy.cancel')).toBeLessThan(quotes(all).indexOf('export.cancel'));
+    }
+  });
+
+  it('warns wherever Read again is named that it reads the source again (I2)', () => {
+    for (const l of LOCALES) {
+      const withReadAgain = allLines(guides[l]).filter((x) => quotes(x).includes('copy.readAgain'));
+      expect(withReadAgain.length).toBeGreaterThan(0);
+      for (const x of withReadAgain) expect(words(x), `${l}: ${words(x)}`).toMatch(WARN[l]);
+      // After a fix: both cases, Start again over the same copy, and Read again when the copy changed.
+      const after = guides[l].sections.find((s) => s.id === 'after-fix')!;
+      const keys = after.blocks.flatMap(lines).flatMap(quotes);
+      expect(keys).toContain('check.restart');
+      expect(keys).toContain('copy.readAgain');
+    }
+  });
+
+  it('says how narrow the plugin is, and names each site profile it has (I3)', () => {
+    for (const l of LOCALES) {
+      const before = guides[l].sections.find((s) => s.id === 'before')!;
+      const keys = before.blocks.flatMap(lines).flatMap(quotes);
+      for (const site of SITES) expect(keys).toContain(`check.site.${site}`);
+      const run = allLines(guides[l], 'run-check').flatMap(quotes);
+      expect(run).toContain('check.opt.site');
+    }
+  });
+
+  it('says in Portuguese that the check stops, not "for after" (I4)', () => {
+    expect(plain(guides.pt).join('\n')).not.toMatch(/(^|\. )Para depois/m);
   });
 });

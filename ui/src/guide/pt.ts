@@ -4,7 +4,7 @@ import type { Guide } from './types';
 // citação `ui` é o texto da página para esse controlo (i18n.ts).
 
 export const pt: Guide = {
-  title: 'CDR source',
+  title: 'O que esta página faz',
   summary: 'Esta página copia uma base de dados de origem de um laboratório para este servidor, verifica cada pedido da cópia e lista os pedidos que a verificação reteve. Um administrador de laboratório usa-a para trazer para o OpenLDR os pedidos antigos de um laboratório. O servidor faz o trabalho, por isso pode sair da página enquanto uma cópia ou uma verificação decorre.',
   tasksLabel: 'Tarefas',
   resultLabel: 'Resultado esperado:',
@@ -14,6 +14,7 @@ export const pt: Guide = {
       title: 'Antes de começar',
       lead: 'Um administrador prepara isto uma vez no estúdio. Precisa da função lab_admin para abrir esta página.',
       blocks: [
+        { para: ['Este plugin lê um único tipo de base de dados de origem de laboratório, e só descodifica os locais para os quais tem um perfil. Hoje tem um perfil: ', { ui: 'check.site.tanzania' }, '. Um local sem perfil não pode ser verificado até ser acrescentado um perfil ao plugin.'] },
         { steps: [
           ['Adicione um conector SQL Server para a base de dados do sistema do laboratório. A cópia do sistema do laboratório lê-o.'],
           ['Se o local tiver um repositório antigo, adicione também um conector SQL Server para ele. A cópia OpenLDR v1 lê-o.'],
@@ -68,7 +69,7 @@ export const pt: Guide = {
           ['Abra o separador ', { ui: 'tab.check' }, '.'],
           ['Em ', { ui: 'check.source' }, ', escolha a cópia do sistema do laboratório. Só aparecem as cópias terminadas.'],
           ['Em ', { ui: 'check.reference' }, ', escolha a cópia OpenLDR v1, ou ', { ui: 'check.noReference' }, '.'],
-          ['Em ', { ui: 'check.opt.site' }, ', escolha o seu local.'],
+          ['Em ', { ui: 'check.opt.site' }, ', escolha o perfil do seu local. A página só mostra os perfis que o plugin tem.'],
           ['Escreva o ', { ui: 'check.opt.labCode' }, '. O ', { ui: 'check.opt.labName' }, ' é opcional.'],
           ['Em ', { ui: 'check.opt.tz' }, ', escreva a diferença do laboratório em relação a UTC, por exemplo ', { code: '+03:00' }, '.'],
           ['Confirme que ', { ui: 'check.opt.requestIdPrefix' }, ' é o prefixo com que a cópia OpenLDR v1 foi feita. A página preenche-o quando escolhe essa cópia.'],
@@ -76,7 +77,7 @@ export const pt: Guide = {
         ] },
         { result: ['a linha de estado mostra ', { ui: 'check.status.running' }, ' e quantos pedidos foram lidos, e depois ', { ui: 'check.status.completed' }, '.'] },
         { para: ['Se o repositório antigo escrever o local de atendimento a começar pelo distrito, escolha ', { ui: 'check.poc.district_facility_ward' }, ' em ', { ui: 'check.opt.pocFormat' }, ' antes de iniciar.'] },
-        { para: ['Para parar uma verificação, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.stop' }, '. Para depois da página de pedidos que está a ler.'] },
+        { para: ['Para parar uma verificação, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.stop' }, '. A verificação acaba a página de pedidos em curso e depois fica parada.'] },
         { para: ['Quando uma verificação parou, terminou ou falhou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma cópia do sistema do laboratório, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },
       ],
     },
@@ -129,7 +130,7 @@ export const pt: Guide = {
           { term: [{ ui: 'export.summary' }], text: ['No menu do separador ', { ui: 'tab.check' }, '. As quatro contagens, a distribuição, o estado, as horas de início e de fim, as duas cópias e as opções da verificação.'] },
           { term: [{ ui: 'export.list' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. Uma linha por pedido retido no motivo escolhido: o identificador, o motivo, o código de erro e quando ficou retido.'] },
           { term: [{ ui: 'export.page' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. As constatações dos pedidos da página que está a ver, só com os campos e resultados diferentes.'] },
-          { term: [{ ui: 'export.all' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. O mesmo, para todos os pedidos retidos no motivo escolhido. Acima de 50 000 pedidos, a página pergunta primeiro. Escolha ', { ui: 'export.bigYes' }, ' para continuar. Para parar, escolha ', { ui: 'export.cancel' }, '. Nesse caso nada é guardado.'] },
+          { term: [{ ui: 'export.all' }], text: ['No menu do separador ', { ui: 'tab.held' }, '. O mesmo, para todos os pedidos retidos no motivo escolhido. Acima de 50 000 pedidos, a página pergunta primeiro. Escolha ', { ui: 'export.bigYes' }, ' para continuar, ou ', { ui: 'copy.cancel' }, ' para parar. Enquanto a exportação lê, o menu de três pontos mostra ', { ui: 'export.cancel' }, '. Escolha-o para parar. Nesse caso nada é guardado.'] },
           { term: [{ ui: 'export.request' }], text: ['No menu de três pontos de um pedido aberto. As suas constatações e todos os campos e resultados, incluindo os iguais.'] },
         ] },
         { para: ['Estes ficheiros contêm dados de doentes. Guarde-os como guarda qualquer processo clínico, e partilhe-os só com quem tem autorização para os ver.'] },
@@ -143,8 +144,8 @@ export const pt: Guide = {
       blocks: [
         { terms: [
           { term: [{ ui: 'copy.status.waiting' }], text: ['A cópia perdeu a ligação à origem. Espera e volta a tentar sozinha, e a linha mostra as tentativas até agora. Se a espera for longa, peça a um administrador para executar ', { studio: 'Diagnosticar' }, ' no conector.'] },
-          { term: [{ ui: 'copy.status.failed' }], text: ['A linha mostra o último erro. Corrija a causa, abra o menu de três pontos da linha e escolha ', { ui: 'copy.readAgain' }, '.'] },
-          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Algumas chaves não puderam ser lidas. São tentadas de novo no fim de cada passagem e sempre que a cópia é iniciada. Para as tentar já, escolha ', { ui: 'copy.readAgain' }, ' no menu da linha.'] },
+          { term: [{ ui: 'copy.status.failed' }], text: ['A linha mostra o último erro. Corrija a causa, abra o menu de três pontos da linha e escolha ', { ui: 'copy.readAgain' }, '. A cópia volta a ler a origem, o que numa base de dados grande pode levar horas ou dias.'] },
+          { term: [{ ui: 'copy.status.completedSkipped' }], text: ['Algumas chaves não puderam ser lidas. São tentadas de novo no fim de cada passagem e sempre que a cópia é iniciada. Para as tentar já, escolha ', { ui: 'copy.readAgain' }, ' no menu da linha. A cópia volta à origem, o que numa base de dados grande pode levar horas ou dias.'] },
           { term: [{ ui: 'check.status.waiting' }], text: ['O servidor teve uma falha na base de dados. A verificação espera e lê de novo a mesma página, até 5 vezes. Não precisa de fazer nada.'] },
           { term: [{ ui: 'check.status.failed' }], text: ['A falha continuou depois de 5 tentativas e a verificação parou. A linha de estado mostra o último erro. Corrija a causa e escolha ', { ui: 'check.restart' }, '.'] },
           { term: ['O servidor reiniciou'], text: ['Não precisa de fazer nada. Uma cópia continua sozinha, e uma verificação retoma após cerca de dois minutos.'] },
@@ -158,7 +159,7 @@ export const pt: Guide = {
     {
       id: 'after-fix',
       title: 'Depois de uma correção do plugin',
-      lead: 'Quando uma nova versão do plugin muda a forma como os pedidos são descodificados, execute a verificação de novo. A cópia fica neste servidor, por isso a origem não é lida de novo.',
+      lead: 'Quando uma nova versão do plugin corrige a forma como os pedidos são descodificados ou as regras que os retêm, execute a verificação de novo sobre a mesma cópia. A origem não é lida de novo. Uma nova versão que muda o que o plugin copia é outro caso: uma verificação recusa a cópia até ela ser lida de novo a partir da origem.',
       blocks: [
         { steps: [
           ['Peça a um administrador para instalar a nova versão do plugin.'],
@@ -167,7 +168,7 @@ export const pt: Guide = {
           ['Abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['a verificação corre de novo sobre a mesma cópia. Um pedido que passa agora é guardado.'] },
-        { para: ['Se o início for recusado porque a cópia tem de ser lida de novo, abra o separador ', { ui: 'tab.copy' }, '. No menu de três pontos da linha, escolha ', { ui: 'copy.readAgain' }, '. Se a página perguntar ', { ui: 'copy.rereadTitle' }, ', escolha ', { ui: 'copy.rereadYes' }, '. Quando a cópia mostrar ', { ui: 'copy.status.completed' }, ', inicie a verificação de novo.'] },
+        { para: ['Se o início for recusado porque a cópia tem de ser lida de novo, abra o separador ', { ui: 'tab.copy' }, '. No menu de três pontos da linha, escolha ', { ui: 'copy.readAgain' }, '. Isto elimina as linhas copiadas que a mudança afeta e lê-as de novo a partir da origem. Numa base de dados grande, pode levar horas ou dias. Se a página perguntar ', { ui: 'copy.rereadTitle' }, ', escolha ', { ui: 'copy.rereadYes' }, '. Quando a cópia mostrar ', { ui: 'copy.status.completed' }, ', inicie a verificação de novo.'] },
       ],
     },
   ],
