@@ -87,6 +87,11 @@ There is one group per key, in the order of `keys`.
 
 - `findings` are the audit's anomalies. They can hold values from the request.
 - `held` is true when the worst finding is an error or the check failed.
+- A request whose dates are out of order carries one `dates_out_of_order` warning. It lists each
+  pair: the two steps, both dates, and the test code when an order row is one of the two. It
+  never holds the request. Two steps that both have a time are out of order only when the later
+  is more than 10 minutes before the earlier. A step with no time is compared by day. An order row
+  on a form panel or a collection information panel gives no pair.
 - A held request carries its findings and no `resources`. No FHIR is built for it.
 - A request that is not held carries `resources`.
 - A request that cannot be decoded, or that gives no FHIR, carries `error` and no `resources`.

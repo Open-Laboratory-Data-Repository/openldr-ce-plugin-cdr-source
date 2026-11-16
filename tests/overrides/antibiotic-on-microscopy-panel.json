@@ -24,5 +24,205 @@
     "stage": "fhir",
     "path": ".resources[0].birthDate",
     "was": "2019-03-04"
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "audit",
+    "path": ".anomalies",
+    "was": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXPMI",
+        "details": {
+          "ordered_panels": [
+            "FXPMI"
+          ],
+          "first_panel_description": "Made up microscopy",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "observation_wrong_panel",
+        "severity": "error",
+        "message": "Microscopy panel \"Made up microscopy\" contains antibiotic-susceptibility observations.",
+        "panel_code": "FXPMI",
+        "details": {
+          "panel_description": "Made up microscopy",
+          "ast_param_codes": [
+            "FXAB1",
+            "FXTB1"
+          ]
+        }
+      },
+      {
+        "class": "result_format_microscopy_count",
+        "severity": "warn",
+        "message": "Microscopy count \"Made up leucocytes\" has unexpected value \"lots\".",
+        "panel_code": "FXPMI",
+        "observation_code": "FXWBC",
+        "details": {
+          "param_description": "Made up leucocytes",
+          "value": "lots",
+          "param_units": "zzunits"
+        }
+      }
+    ],
+    "now": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXPMI",
+        "details": {
+          "ordered_panels": [
+            "FXPMI"
+          ],
+          "first_panel_description": "Made up microscopy",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "observation_wrong_panel",
+        "severity": "error",
+        "message": "Microscopy panel \"Made up microscopy\" contains antibiotic-susceptibility observations.",
+        "panel_code": "FXPMI",
+        "details": {
+          "panel_description": "Made up microscopy",
+          "ast_param_codes": [
+            "FXAB1",
+            "FXTB1"
+          ]
+        }
+      },
+      {
+        "class": "result_format_microscopy_count",
+        "severity": "warn",
+        "message": "Microscopy count \"Made up leucocytes\" has unexpected value \"lots\".",
+        "panel_code": "FXPMI",
+        "observation_code": "FXWBC",
+        "details": {
+          "param_description": "Made up leucocytes",
+          "value": "lots",
+          "param_units": "zzunits"
+        }
+      },
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "fault": "dates-out-of-order",
+    "stage": "payload",
+    "path": ".data_quality.anomalies",
+    "was": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXPMI",
+        "details": {
+          "ordered_panels": [
+            "FXPMI"
+          ],
+          "first_panel_description": "Made up microscopy",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "observation_wrong_panel",
+        "severity": "error",
+        "message": "Microscopy panel \"Made up microscopy\" contains antibiotic-susceptibility observations.",
+        "panel_code": "FXPMI",
+        "details": {
+          "panel_description": "Made up microscopy",
+          "ast_param_codes": [
+            "FXAB1",
+            "FXTB1"
+          ]
+        }
+      },
+      {
+        "class": "result_format_microscopy_count",
+        "severity": "warn",
+        "message": "Microscopy count \"Made up leucocytes\" has unexpected value \"lots\".",
+        "panel_code": "FXPMI",
+        "observation_code": "FXWBC",
+        "details": {
+          "param_description": "Made up leucocytes",
+          "value": "lots",
+          "param_units": "zzunits"
+        }
+      }
+    ],
+    "now": [
+      {
+        "class": "specimen_missing",
+        "severity": "error",
+        "message": "Lab has 1 ordered test panel(s) but no specimen recorded. Quarantined: v2 storage rejects this, but OpenLDR CE would silently accept it — its Specimen schema requires only resourceType. On the CE path this gate is the only thing catching it. Fix the source data before re-attempting.",
+        "panel_code": "FXPMI",
+        "details": {
+          "ordered_panels": [
+            "FXPMI"
+          ],
+          "first_panel_description": "Made up microscopy",
+          "specimen_code": "FXS01"
+        }
+      },
+      {
+        "class": "observation_wrong_panel",
+        "severity": "error",
+        "message": "Microscopy panel \"Made up microscopy\" contains antibiotic-susceptibility observations.",
+        "panel_code": "FXPMI",
+        "details": {
+          "panel_description": "Made up microscopy",
+          "ast_param_codes": [
+            "FXAB1",
+            "FXTB1"
+          ]
+        }
+      },
+      {
+        "class": "result_format_microscopy_count",
+        "severity": "warn",
+        "message": "Microscopy count \"Made up leucocytes\" has unexpected value \"lots\".",
+        "panel_code": "FXPMI",
+        "observation_code": "FXWBC",
+        "details": {
+          "param_description": "Made up leucocytes",
+          "value": "lots",
+          "param_units": "zzunits"
+        }
+      },
+      {
+        "class": "dates_out_of_order",
+        "severity": "warn",
+        "message": "1 pair(s) of dates are out of order.",
+        "details": {
+          "pairs": [
+            {
+              "earlier": "received",
+              "later": "registered",
+              "earlier_value": "03/05/2019 09:20",
+              "later_value": "03/05/2019 08:15"
+            }
+          ]
+        }
+      }
+    ]
   }
 ]

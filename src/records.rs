@@ -103,16 +103,19 @@ pub fn registration(bytes: &[u8]) -> Registration {
     }
 }
 
-/// A long date and a long time read from raw bytes, with NUL kept.
+/// A long date and a long time read from raw bytes, with NUL kept. `MM/DD/YYYY HH:MM` when a time
+/// was recorded, `MM/DD/YYYY` when both time bytes are zero. A time recorded as exactly 00:00 is
+/// also two zero bytes, so it prints with no time too.
 fn datetime_value(raw: &[char], ds: usize, de: usize, ts: usize, te: usize) -> Option<String> {
     let mut v = substring(raw, ds, de).to_vec();
     v.extend_from_slice(substring(raw, ts, te));
-    long_datetime(&v).map(|c| mmddyyyy_hhmm(&c))
+    long_datetime(&v).map(|(c, timed)| if timed { mmddyyyy_hhmm(&c) } else { mmddyyyy(&c) })
 }
 
 /// `DisaDateOfBirthOrAgeValue`: the collected time minus the age stored at 414, 416 and 418.
 /// A byte the record is too short to hold counts as 0, as `charCodeAt` giving NaN does.
-/// With no age stored there is no date of birth.
+/// With no age stored there is no date of birth. With no time recorded the hours are not taken
+/// off: taken off a midnight nobody recorded, they land on the day before.
 fn dob_or_age(raw: &[char]) -> String {
     let byte = |i: usize| raw.get(i).map(|&c| c as i64).unwrap_or(0);
     let (years, days, hours) = (byte(414), byte(416), byte(418));
@@ -123,7 +126,7 @@ fn dob_or_age(raw: &[char]) -> String {
     }
     let mut v = substring(raw, 159, 163).to_vec();
     v.extend_from_slice(substring(raw, 163, 165));
-    let Some(mut c) = long_datetime(&v) else {
+    let Some((mut c, timed)) = long_datetime(&v) else {
         return String::new();
     };
     if years > 0 {
@@ -132,7 +135,7 @@ fn dob_or_age(raw: &[char]) -> String {
     if days > 0 {
         c = js_set(c.year, c.month0, c.day.saturating_sub(days), c.hour, c.minute, c.second);
     }
-    if hours > 0 {
+    if hours > 0 && timed {
         c = js_set(c.year, c.month0, c.day, c.hour.saturating_sub(hours), c.minute, c.second);
     }
     mmddyyyy(&c)
@@ -454,19 +457,57 @@ mod tests {
         // time at 154..156, registered at 126..130 with its time at 132..134. Every time is 0, 0.
         let b = rec(670, &[(159, &[20, 11, 0xE2, 0x07]), (666, &[1, 2, 0xE2, 0x07]), (126, &D_2018_09_13)]);
         let r = registration(&b);
-        assert_eq!(r.collected.as_deref(), Some("11/20/2018 00:00"));
-        assert_eq!(r.received_in_lab.as_deref(), Some("02/01/2018 00:00"));
-        assert_eq!(r.registered.as_deref(), Some("09/13/2018 00:00"));
+        assert_eq!(r.collected.as_deref(), Some("11/20/2018"));
+        assert_eq!(r.received_in_lab.as_deref(), Some("02/01/2018"));
+        assert_eq!(r.registered.as_deref(), Some("09/13/2018"));
         // Each field on its own, so one field cannot borrow another's bytes.
         let r = registration(&rec(670, &[(159, &[20, 11, 0xE2, 0x07])]));
-        assert_eq!(r.collected.as_deref(), Some("11/20/2018 00:00"));
+        assert_eq!(r.collected.as_deref(), Some("11/20/2018"));
         assert!(r.received_in_lab.is_none() && r.registered.is_none());
         let r = registration(&rec(670, &[(666, &[1, 2, 0xE2, 0x07])]));
-        assert_eq!(r.received_in_lab.as_deref(), Some("02/01/2018 00:00"));
+        assert_eq!(r.received_in_lab.as_deref(), Some("02/01/2018"));
         assert!(r.collected.is_none() && r.registered.is_none());
         let r = registration(&rec(670, &[(126, &D_2018_09_13)]));
-        assert_eq!(r.registered.as_deref(), Some("09/13/2018 00:00"));
+        assert_eq!(r.registered.as_deref(), Some("09/13/2018"));
         assert!(r.collected.is_none() && r.received_in_lab.is_none());
+    }
+
+    const D_2019_03_04: [u8; 4] = [4, 3, 0xE3, 0x07];
+
+    #[test]
+    fn a_registration_date_with_a_zero_time_prints_with_no_time() {
+        // Collected at 159..163 with its time at 163..165, received in lab at 666..670 with its
+        // time at 154..156, registered at 126..130 with its time at 132..134.
+        let fields = |r: &Registration| (r.collected.clone(), r.received_in_lab.clone(), r.registered.clone());
+        let some = |s: &str| Some(s.to_string());
+        let zero = registration(&rec(670, &[(159, &D_2019_03_04), (666, &D_2019_03_04), (126, &D_2019_03_04)]));
+        assert_eq!(fields(&zero), (some("03/04/2019"), some("03/04/2019"), some("03/04/2019")));
+        // The same date with the time 10:05: minute 5, hour 10.
+        let timed = registration(&rec(670, &[
+            (159, &D_2019_03_04), (163, &[5, 10]),
+            (666, &D_2019_03_04), (154, &[5, 10]),
+            (126, &D_2019_03_04), (132, &[5, 10]),
+        ]));
+        assert_eq!(fields(&timed), (some("03/04/2019 10:05"), some("03/04/2019 10:05"), some("03/04/2019 10:05")));
+        // A minute set and the hour zero is a recorded time: 00:05.
+        let r = registration(&rec(670, &[(159, &D_2019_03_04), (163, &[5, 0])]));
+        assert_eq!(r.collected.as_deref(), Some("03/04/2019 00:05"));
+    }
+
+    #[test]
+    fn an_age_in_hours_is_ignored_when_the_collected_date_has_no_time() {
+        let dob = |parts: &[(usize, &[u8])]| registration(&rec(670, parts)).dob_age;
+        // Collected 03/04/2019 with a zero time and an age of 5 hours: the hours are not taken off
+        // a midnight nobody recorded, so the date of birth is the collected day.
+        assert_eq!(dob(&[(159, &D_2019_03_04), (418, &[5])]), "03/04/2019");
+        // The same with the time 10:00: five hours before 10:00 is 05:00 the same day.
+        assert_eq!(dob(&[(159, &D_2019_03_04), (163, &[0, 10]), (418, &[5])]), "03/04/2019");
+        // With the time 03:00, five hours back crosses into the day before.
+        assert_eq!(dob(&[(159, &D_2019_03_04), (163, &[0, 3]), (418, &[5])]), "03/03/2019");
+        // A zero time with 30 years and 5 hours: the years only.
+        assert_eq!(dob(&[(159, &D_2019_03_04), (414, &[30]), (418, &[5])]), "03/04/1989");
+        // Days still count with a zero time: 4 March less 10 days is 22 February.
+        assert_eq!(dob(&[(159, &D_2019_03_04), (414, &[30]), (416, &[10]), (418, &[12])]), "02/22/1989");
     }
 
     #[test]
@@ -486,7 +527,7 @@ mod tests {
         assert_eq!(registration(&rec(670, &parts)).dob_age, "");
         // A zero-time collected date with no age gives none either.
         let r = registration(&rec(670, &[(159, &[4, 3, 0xE3, 0x07])]));
-        assert_eq!(r.collected.as_deref(), Some("03/04/2019 00:00"));
+        assert_eq!(r.collected.as_deref(), Some("03/04/2019"));
         assert_eq!(r.dob_age, "");
     }
 

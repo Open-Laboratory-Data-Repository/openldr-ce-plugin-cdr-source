@@ -462,6 +462,26 @@ mod tests {
     }
 
     #[test]
+    fn a_collected_date_with_no_time_matches_v1_midnight_of_the_same_day_only() {
+        let mut s = base_source();
+        s.collected = Some("03/04/2019".to_string());
+        let mut row = base_row();
+        row["SpecimenDateTime"] = json!("2019-03-04T00:00:00.000");
+        let d = run(&s, &["A"], &row);
+        assert_eq!(field(&d, "collected_at"), json!({"field":"collected_at","status":"match","disa":"03/04/2019","openldr_v1":"2019-03-04T00:00:00.000Z"}));
+        // The verdict is the one the same date at 00:00 gave before.
+        s.collected = Some("03/04/2019 00:00".to_string());
+        assert_eq!(field(&run(&s, &["A"], &row), "collected_at")["status"], json!("match"));
+        s.collected = Some("03/04/2019".to_string());
+        row["SpecimenDateTime"] = json!("2019-03-05T00:00:00.000");
+        let d = run(&s, &["A"], &row);
+        assert_eq!(
+            field(&d, "collected_at"),
+            json!({"field":"collected_at","status":"mismatch","disa":"03/04/2019","openldr_v1":"2019-03-05T00:00:00.000Z","reason":"wall clock differs: DISA=2019-03-04 00:00 v1=2019-03-05 00:00"})
+        );
+    }
+
+    #[test]
     fn a_number_in_a_v1_column_prints_as_a_number() {
         let mut s = base_source();
         s.facility_code = Some("5".to_string());

@@ -92,16 +92,19 @@ pub fn long_time(s: &[char]) -> Option<(i64, i64)> {
     Some(((s[1] as i64) % 24, (s[0] as i64) % 60))
 }
 
-/// Six bytes: `long_date` then `long_time`. Seconds are always 0. Two zero time bytes are 00:00.
-pub fn long_datetime(s: &[char]) -> Option<Civil> {
+/// Six bytes: `long_date` then `long_time`. Seconds are always 0. Returns the date and time, and
+/// whether a time was recorded. Two zero time bytes give the date at 00:00 and `false`.
+pub fn long_datetime(s: &[char]) -> Option<(Civil, bool)> {
     if s.len() != 6 || all_nul(s) {
         return None;
     }
     let date = long_date(&s[0..4])?;
     // The toolchain's `FromDisaDatetime` (packages/disalab/src/lib/core.ts:101) drops the date
-    // when both time bytes are zero; this keeps it at 00:00 on purpose.
-    let (hour, minute) = if s[4] == '\0' && s[5] == '\0' { (0, 0) } else { long_time(&s[4..6])? };
-    Some(js_date(date.year, date.month0, date.day, hour, minute, 0))
+    // when both time bytes are zero; this keeps it, with no time, on purpose. A time recorded as
+    // exactly 00:00 is also two zero bytes, so it cannot be told apart and reads as no time.
+    let timed = !(s[4] == '\0' && s[5] == '\0');
+    let (hour, minute) = if timed { long_time(&s[4..6])? } else { (0, 0) };
+    Some((js_date(date.year, date.month0, date.day, hour, minute, 0), timed))
 }
 
 /// Four bytes of MS-DOS packed time then date, both little-endian.
@@ -408,16 +411,21 @@ mod tests {
         }
     }
     #[test]
-    fn a_date_with_no_time_of_day_is_that_date_at_midnight() {
-        let c = long_datetime(&l(&[4, 3, 0xE3, 0x07, 0, 0])).unwrap();
+    fn a_date_with_no_time_of_day_is_that_date_at_midnight_with_no_time_recorded() {
+        let (c, timed) = long_datetime(&l(&[4, 3, 0xE3, 0x07, 0, 0])).unwrap();
         assert_eq!(mmddyyyy_hhmm(&c), "03/04/2019 00:00");
+        assert!(!timed);
         assert!(long_datetime(&l(&[0, 0, 0, 0, 0, 0])).is_none());
         assert!(long_datetime(&l(&[0, 0, 0, 0, 30, 14])).is_none());
+        // A minute or an hour on its own is a recorded time.
+        assert!(long_datetime(&l(&[4, 3, 0xE3, 0x07, 5, 0])).unwrap().1);
+        assert!(long_datetime(&l(&[4, 3, 0xE3, 0x07, 0, 10])).unwrap().1);
     }
     #[test] fn long_datetime_takes_time_from_long_time() {
-        let c = long_datetime(&l(&[1, 2, 0xE2, 0x07, 30, 14])).unwrap();
+        let (c, timed) = long_datetime(&l(&[1, 2, 0xE2, 0x07, 30, 14])).unwrap();
         assert_eq!(mmddyyyy_hhmm(&c), "02/01/2018 14:30");
         assert_eq!(c.second, 0);
+        assert!(timed);
     }
     // ---- date_parse ----
 

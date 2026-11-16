@@ -133,7 +133,7 @@ fn audit(input: &Value) -> Option<Value> {
     let key = input["key"].as_str()?;
     let now_ms = parse_now(input["now"].as_str()?)?;
     let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
-    Some(audit_request(&req, &options.prefix, &cb, options.site.doc_panels, now_ms).to_json())
+    Some(audit_request(&req, &options.prefix, &cb, options.site, now_ms).to_json())
 }
 
 /// The toolchain's `V2Payload`, with the toolchain's audit of the same request and the clock
@@ -145,7 +145,7 @@ fn payload(input: &Value) -> Option<Value> {
     let key = input["key"].as_str()?;
     let now = input["now"].as_str()?;
     let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
-    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, parse_now(now)?);
+    let report = audit_request(&req, &opts.prefix, &cb, opts.site, parse_now(now)?);
     let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: Some(&report), now_iso: now };
     Some(to_payload(&req, &ctx))
 }
@@ -159,7 +159,7 @@ fn fhir(input: &Value) -> Option<Value> {
     let key = input["key"].as_str()?;
     let now = input["now"].as_str()?;
     let req = decode_request(key, &PageRows::new(&input["rows"]), &dict).ok()?;
-    let report = audit_request(&req, &opts.prefix, &cb, opts.site.doc_panels, parse_now(now)?);
+    let report = audit_request(&req, &opts.prefix, &cb, opts.site, parse_now(now)?);
     let ctx = PayloadCtx { opts: &opts, cb: &cb, audit: Some(&report), now_iso: now };
     let payload = to_payload(&req, &ctx);
     Some(match resources(&req, &payload, &ctx) {
@@ -676,6 +676,47 @@ fn allowed_paths(fault: &str) -> BTreeSet<(String, String)> {
 const LONG_DATES: [(&str, &str, usize, usize); 3] =
     [("collected", "CollectedDateTime", 159, 163), ("received in lab", "ReceivedInLabDateTime", 666, 154), ("registered", "RegisteredDateTime", 126, 132)];
 
+/// The paths that hold one of the three long dates, as a stage writes it.
+const DATE_LEAVES: [(&str, &str); 15] = [
+    ("request", ".CollectedDateTime"),
+    ("request", ".ReceivedInLabDateTime"),
+    ("request", ".RegisteredDateTime"),
+    ("audit", ".anomalies[].details.collected_at_raw"),
+    ("audit", ".anomalies[].details.received_at_raw"),
+    ("payload", ".data_quality.anomalies[].details.collected_at_raw"),
+    ("payload", ".data_quality.anomalies[].details.received_at_raw"),
+    ("payload", ".lab_requests[].collected_datetime"),
+    ("payload", ".lab_requests[].received_at"),
+    ("payload", ".lab_requests[].registered_at"),
+    ("fhir", ".resources[].collection.collectedDateTime"),
+    ("fhir", ".resources[].receivedTime"),
+    ("fhir", ".resources[].authoredOn"),
+    ("fhir", ".resources[].effectiveDateTime"),
+    ("fhir", ".resources[].authored"),
+];
+
+/// The finding detail that holds a long date field, by the field's name in `LONG_DATES`.
+fn detail_of(label: &str) -> &'static str {
+    match label {
+        "collected" => "collected_at_raw",
+        "received in lab" => "received_at_raw",
+        _ => "none",
+    }
+}
+
+/// A date with no time, `MM/DD/YYYY`, as a stage writes it: as it is in the request and in a
+/// finding's details, `YYYY-MM-DD` in the payload and in FHIR when the year has four digits. The
+/// payload passes any other text through, and FHIR then has none.
+fn date_only(stage: &str, path: &str, mdy: &str) -> Option<String> {
+    let iso = (mdy.len() == 10).then(|| format!("{}-{}-{}", &mdy[6..10], &mdy[0..2], &mdy[3..5]));
+    match stage {
+        "request" => Some(mdy.to_string()),
+        _ if path.contains(".anomalies[") => Some(mdy.to_string()),
+        "payload" => Some(iso.unwrap_or_else(|| mdy.to_string())),
+        _ => iso,
+    }
+}
+
 /// Every fixture with a registration row, with one long date's time set to zero, against the same
 /// record with the whole date set to zero. The toolchain reads the two alike, as no date, and
 /// the golden tests prove the Rust reads six zero bytes as the toolchain does. So the first is the
@@ -684,17 +725,20 @@ const LONG_DATES: [(&str, &str, usize, usize); 3] =
 ///
 /// Returns (stage, generic path) -> the fixtures it moved in. The request's `RegistrationBlob`
 /// is left out: it is the record itself, and the two records differ in their date bytes, where
-/// the real tool and plugin read the same record.
-fn moved_by_a_zero_time(years: u8) -> BTreeMap<(String, String), BTreeSet<String>> {
+/// the real tool and plugin read the same record. A path inside a `dates_out_of_order` finding
+/// goes to `dates` instead: the tool has no such finding, so on real data that finding is the
+/// dates-out-of-order fault's, which works it out again from the plugin's own dates.
+fn moved_by_a_zero_time(years: u8, dates: &mut BTreeSet<(String, String)>) -> BTreeMap<(String, String), BTreeSet<String>> {
     let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut fields_seen = 0;
+    let mut checked = BTreeSet::new();
     for (name, f) in fixtures() {
         let input = &f["input"];
         if input["rows"]["registration"].as_array().is_none_or(|r| r.is_empty()) {
             continue;
         }
         let tool_request = expected_request(&name, &f);
-        for (_, field, date_at, time_at) in LONG_DATES {
+        for (label, field, date_at, time_at) in LONG_DATES {
             // Only a field the fixture holds as a date with a time of day.
             let Some(timed) = tool_request[field].as_str() else { continue };
             fields_seen += 1;
@@ -703,22 +747,61 @@ fn moved_by_a_zero_time(years: u8) -> BTreeMap<(String, String), BTreeSet<String
             let age_part: &[(usize, &[u8])] = if years > 0 { &[(414, age)] } else { &[] };
             let no_date = with_registration(input, &[&[(date_at, &[0u8; 4][..]), (time_at, &[0u8; 2][..])][..], age_part].concat());
             let zero_time = with_registration(input, &[&[(time_at, &[0u8; 2][..])][..], age_part].concat());
-            // The fixed reader gives the fixture's own date at 00:00: the tool's text with the
-            // time of day cut and 00:00 put in its place.
+            // The fixed reader gives the fixture's own date with no time: the tool's text with
+            // the time of day cut.
             let got = request(&zero_time).unwrap();
-            assert_eq!(got[field].as_str(), Some(format!("{} 00:00", &timed[..timed.len() - 6]).as_str()), "{name} {field}");
+            assert_eq!(got[field].as_str(), Some(&timed[..timed.len() - 6]), "{name} {field}");
+            let date = &timed[..timed.len() - 6];
             for (stage, build) in BUILDS {
-                for p in moved(&build(&no_date).unwrap(), &build(&zero_time).unwrap()) {
+                let built = build(&zero_time).unwrap();
+                let before = build(&no_date).unwrap();
+                let mut leaves = BTreeMap::new();
+                flat(&built, String::new(), &mut leaves);
+                for p in moved(&before, &built) {
                     if stage == "request" && p == ".RegistrationBlob" {
                         continue;
                     }
-                    out.entry((stage.to_string(), generic(&p))).or_default().insert(name.clone());
+                    if in_dates_finding(&p, &before, &built) {
+                        dates.insert((stage.to_string(), generic(&p)));
+                        continue;
+                    }
+                    let g = generic(&p);
+                    // A finding that appears also holds the other fields' dates as they were.
+                    let detail = g.rsplit('.').next().unwrap_or_default();
+                    let other_detail = g.contains(".details.") && detail != detail_of(label);
+                    if DATE_LEAVES.contains(&(stage, g.as_str())) && !other_detail {
+                        assert_eq!(leaves.get(&p), date_only(stage, &g, date).map(Value::from).as_ref(), "{name} {field} {stage} {p}");
+                        checked.insert((stage, g.clone()));
+                    }
+                    out.entry((stage.to_string(), g)).or_default().insert(name.clone());
                 }
             }
         }
     }
     assert!(fields_seen >= 100, "only {fields_seen} timed dates in the fixtures");
+    // Every date path is reached and checked, so none of the checks above is idle.
+    let unreached: Vec<_> = DATE_LEAVES.iter().filter(|(st, p)| !checked.contains(&(*st, p.to_string()))).collect();
+    assert!(unreached.is_empty(), "date paths no zero time reached: {unreached:?}");
     out
+}
+
+/// True when a path that moved between two audits or two payloads belongs to a finding of class
+/// `dates_out_of_order`: it is a pair of one, or the finding at its index is one on one side and
+/// one or none on the other. Where the other side holds another finding at that index, the list
+/// shifted, and the other finding's own paths stay with it.
+fn in_dates_finding(path: &str, before: &Value, after: &Value) -> bool {
+    if path.contains(".details.pairs") {
+        return true;
+    }
+    for (base, key) in [(".anomalies[", None), (".data_quality.anomalies[", Some("data_quality"))] {
+        let Some(rest) = path.strip_prefix(base) else { continue };
+        let Some(i) = rest.split(']').next().and_then(|n| n.parse::<usize>().ok()) else { continue };
+        let class = |v: &Value| key.map_or(v, |k| &v[k])["anomalies"][i]["class"].clone();
+        let (a, b) = (class(before), class(after));
+        let dates = |c: &Value| c == "dates_out_of_order";
+        return (dates(&a) || dates(&b)) && (dates(&a) || a.is_null()) && (dates(&b) || b.is_null());
+    }
+    false
 }
 
 /// The fixture's `expected.request` with its override file applied.
@@ -747,10 +830,17 @@ fn real_data_only() -> BTreeSet<(String, String)> {
 
 #[test]
 fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
-    let mut moved = moved_by_a_zero_time(0);
-    for (k, v) in moved_by_a_zero_time(30) {
+    let mut dates = BTreeSet::new();
+    let mut moved = moved_by_a_zero_time(0, &mut dates);
+    for (k, v) in moved_by_a_zero_time(30, &mut dates) {
         moved.entry(k).or_default().extend(v);
     }
+    // A zero time also moves the values and pairs of a dates finding. Those paths are the
+    // dates-out-of-order fault's, and that fault lists every one.
+    assert!(!dates.is_empty(), "no zero time moved a dates finding");
+    let dates_allowed = allowed_paths("dates-out-of-order");
+    let unlisted: Vec<_> = dates.difference(&dates_allowed).collect();
+    assert!(unlisted.is_empty(), "dates finding paths not listed for dates-out-of-order: {unlisted:?}");
     let allowed = allowed_paths("date-with-no-time");
     assert!(!allowed.is_empty(), "allowed-differences.json lists nothing for date-with-no-time");
     let shown: BTreeSet<(String, String)> = moved.keys().cloned().collect();
@@ -780,11 +870,13 @@ fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
             continue;
         }
         moved_fixtures += 1;
-        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != fault).collect();
+        // The dates-out-of-order operations replace whole finding lists, so they hold only after
+        // this fault's operations. They are left out, and the dates finding taken off the build.
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != fault && op["fault"] != DATES_FAULT).collect();
         for (stage, build) in BUILDS {
             let mut e = f["expected"][stage].clone();
             apply_overrides(&mut e, &others, stage).unwrap();
-            for p in moved(&e, &build(&f["input"]).unwrap()) {
+            for p in moved(&e, &without_dates_finding(build(&f["input"]).unwrap())) {
                 shown.insert((stage.to_string(), generic(&p)));
             }
         }
@@ -792,4 +884,76 @@ fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
     assert_eq!(moved_fixtures, 44, "fixtures this fix moves");
     let listed: BTreeSet<(String, String)> = allowed_paths(fault).difference(&real_data_only()).cloned().collect();
     assert_eq!(listed, shown);
+}
+
+const DATES_FAULT: &str = "dates-out-of-order";
+
+/// An audit or a payload as it was before the dates rule: its last finding taken off when it is
+/// of class `dates_out_of_order`, the worst severity worked out again from the rest, and the
+/// payload's data quality block gone when no finding is left. Any other value is as it is.
+fn without_dates_finding(mut v: Value) -> Value {
+    let order = ["info", "warn", "error"];
+    let worst = |list: &Value| {
+        list.as_array().unwrap().iter().filter_map(|a| order.iter().position(|s| a["severity"] == *s)).max().map(|i| json!(order[i])).unwrap_or(Value::Null)
+    };
+    let take = |holder: &mut Value| -> bool {
+        let list = holder["anomalies"].as_array_mut().unwrap();
+        if list.last().is_some_and(|a| a["class"] == "dates_out_of_order") {
+            list.pop();
+            let w = worst(&holder["anomalies"]);
+            holder["max_severity"] = w;
+            return true;
+        }
+        false
+    };
+    if v.get("anomalies").is_some_and(Value::is_array) {
+        take(&mut v);
+    } else if v.get("data_quality").is_some_and(Value::is_object) && take(&mut v["data_quality"]) && v["data_quality"]["anomalies"].as_array().unwrap().is_empty() {
+        v.as_object_mut().unwrap().remove("data_quality");
+    }
+    v
+}
+
+/// The paths dates-out-of-order lists for the real data that no fixture moves: no fixture has
+/// an order row whose times are out of order, so no pair names a test code.
+const DATES_REAL_DATA_ONLY: [(&str, &str); 2] =
+    [("audit", ".anomalies[].details.pairs[].test_code"), ("payload", ".data_quality.anomalies[].details.pairs[].test_code")];
+
+#[test]
+fn the_dates_finding_moves_the_paths_the_real_data_check_allows() {
+    // Each fixture with a dates-out-of-order operation, against its expected value with only the
+    // other faults' operations applied: every path that differs from the plugin's value.
+    let mut shown = BTreeSet::new();
+    let mut moved_fixtures = 0;
+    let mut appeared = 0;
+    for (name, f) in fixtures() {
+        let ops = overrides_for(&name).unwrap();
+        if !ops.iter().any(|op| op["fault"] == DATES_FAULT) {
+            continue;
+        }
+        moved_fixtures += 1;
+        // The operations of this fault come after every other in the file.
+        let first = ops.iter().position(|op| op["fault"] == DATES_FAULT).unwrap();
+        assert!(ops[first..].iter().all(|op| op["fault"] == DATES_FAULT), "{name}");
+        let others = &ops[..first];
+        for (stage, build) in BUILDS {
+            let mut e = f["expected"][stage].clone();
+            apply_overrides(&mut e, others, stage).unwrap();
+            let built = build(&f["input"]).unwrap();
+            // Without the dates finding the build is the expected value: the rule moves nothing else.
+            assert!(diff(&name, &e, &without_dates_finding(built.clone())).is_none(), "{name} {stage}");
+            if stage == "payload" && e.get("data_quality").is_none() {
+                appeared += 1;
+            }
+            for p in moved(&e, &built) {
+                shown.insert((stage.to_string(), generic(&p)));
+            }
+        }
+    }
+    assert_eq!(moved_fixtures, 50, "fixtures the dates rule moves");
+    assert_eq!(appeared, 3, "fixtures whose data quality block comes with the dates finding");
+    let real: BTreeSet<(String, String)> = DATES_REAL_DATA_ONLY.iter().map(|(s, p)| (s.to_string(), p.to_string())).collect();
+    let listed: BTreeSet<(String, String)> = allowed_paths(DATES_FAULT).difference(&real).cloned().collect();
+    assert_eq!(listed, shown);
+    assert!(real.is_subset(&allowed_paths(DATES_FAULT)));
 }
