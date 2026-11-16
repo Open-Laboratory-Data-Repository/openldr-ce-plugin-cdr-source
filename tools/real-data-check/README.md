@@ -285,8 +285,8 @@ all its differing fields are listed under `fields different`.
 | `middle-name` | `a` null or absent, `b` a text that is not blank. A `given[#len]`: `b` is `a` plus 1, with no list counted as 0 |
 | `organism-stems` | `a` is `bacteria` and `b` is `fungus` or `parasite` |
 | `context-9-to-13` | The result's parameter has a record in `<dir>/dict.json` whose byte 121 is 9 to 13 or 160 |
-| `date-with-no-time` | The request's registration record holds a long date with two zero time bytes. A date field: `b` is a date at 00:00, and `a` is null, absent or a text of the same shape. `.DobAge`, a date of birth or an age: `a` is null or absent. `patient_data{#len}`: `a` is 0 and `b` absent |
-| `no-age-no-birth-date` | The request has no `births` row and its registration record holds 0 at bytes 414, 416 and 418. `.DobAge`: `a` is the date of the tool's `.CollectedDateTime` and `b` null or absent. A date of birth, an age or `dob_or_age_raw`: `a` has a value and `b` is null or absent. `patient_data{#len}`: `a` absent and `b` 0. A finding list: the tool's list without its `dob_future_dated` and `dob_after_specimen_date` findings, at least one of them, is the plugin's list |
+| `date-with-no-time` | The record holds a long date with a zero time. A date field: `b` is one of those dates at 00:00, from a record field that can reach the path (table below), and `a` is null or absent, or another text where the field replaces a fallback. A date of birth: `a` is null or absent, the collected date has a zero time, no birth row holds a date, the age is not all 0, and `b` is the collected date minus the age. An age: `b` a number or null, and on the same request a date of birth gained as above or a date field that moved as above. `patient_data{#len}`: `a` 0, `b` absent, and a date of birth gained. A finding: see below |
+| `no-age-no-birth-date` | No birth row holds a date and the record holds 0 at bytes 414, 416 and 418. A date of birth (`.DobAge`, `date_of_birth`, `dob_or_age_raw`, `birthDate`): `a` is the same calendar date as the tool's own collected date in that stage, and `b` is null or absent. An age: `b` null or absent, and the date of birth on the same request passed. `patient_data{#len}`: `a` absent, `b` 0, and the date of birth passed. A finding: see below |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -294,12 +294,42 @@ the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, wh
 writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
 exit code 2.
 
-The `date-with-no-time` and `no-age-no-birth-date` rules read the request's first registration
-row in `<dir>/raw.ndjson`, which the dump writes. The age is the years, days and hours at bytes
-414, 416 and 418; a byte the record is too short to hold counts as 0. A long date is the collected date (bytes 159 to 162, time 163 to 164), the
-received-in-lab date (666 to 669, time 154 to 155) or the registered date (126 to 129, time 132
-to 133). It holds a date with a zero time when its four date bytes are not all NUL or space and
-its two time bytes are both NUL. A request with no readable record never passes the rule.
+The `date-with-no-time` and `no-age-no-birth-date` rules read the request's own rows in
+`<dir>/raw.ndjson`, which the dump writes: the first registration row and the birth rows. A long
+date is day, month, year low byte, year high byte, read with JavaScript's date rollover. It has a
+zero time when its four date bytes are not all NUL or space and its two time bytes are both NUL.
+The age is the years, days and hours at bytes 414, 416 and 418; a byte past the record's end
+counts as 0. A birth row holds a date when the first one's `DOBDATE` starts with `YYYY-MM-DD`,
+month 1 to 12 and day 1 to 31, as the decoder reads it. The date of birth from the age is the
+collected date at 00:00, less the years off the year, then the days off the day, then the hours
+off the hour, as `dob_or_age` in `src/records.rs` does. A request with no readable record never
+passes either rule.
+
+The record field each date path can come from, in the stage code:
+
+| Stage | Path | From | `a` may be another text |
+|---|---|---|---|
+| request | `.CollectedDateTime` | collected | no |
+| request | `.ReceivedInLabDateTime` | received in lab | no |
+| request | `.RegisteredDateTime` | registered | no |
+| audit, payload `data_quality` | `anomalies[].details.collected_at_raw` | collected | no |
+| audit, payload `data_quality` | `anomalies[].details.received_at_raw` | received in lab | no |
+| payload | `.lab_requests[].collected_datetime` | collected | no |
+| payload | `.lab_requests[].received_at` | received in lab, else registered | yes |
+| payload | `.lab_requests[].registered_at` | registered | no |
+| fhir | `.resources[].collection.collectedDateTime` | collected | no |
+| fhir | `.resources[].receivedTime` | the payload's `received_at` | yes |
+| fhir | `.resources[].authoredOn` | registered | no |
+| fhir | `.resources[].effectiveDateTime` | collected, else the taken time, which is not a long date | yes |
+| fhir | `.resources[].authored` | the payload's `received_at`, else collected | yes |
+
+A finding that appears or goes. In the audit stage and the payload's `data_quality`, a path of the
+finding list, or the worst severity, is allowed under either fault when that fault's gate holds,
+the two lists are the same once the `dob_future_dated` and `dob_after_specimen_date` findings are
+taken out, and the two sides hold a different list of those. The worst severity on each side must
+be the worst of that side's own list. Each such request is counted on the line
+`findings that appear or go: N requests` under the fault's `allowed` line. Any other change in the
+findings fails.
 
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an

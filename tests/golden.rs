@@ -728,25 +728,20 @@ fn expected_request(name: &str, f: &Value) -> Value {
     e
 }
 
-/// Paths a zero time moves that `allowed-differences.json` does not list. Each comes from a whole
-/// finding that appears: a collected date too damaged to be real (year 65556 or 219) is now read,
-/// so the date of birth worked out from it is in the future or after the specimen date. The real
-/// data check reports such a request as a difference, for a person to look at.
-const NOT_ALLOWED_DATE_WITH_NO_TIME: [(&str, &str); 13] = [
-    ("audit", ".anomalies[#len]"),
-    ("audit", ".anomalies[].class"),
-    ("audit", ".anomalies[].details.dob_raw"),
-    ("audit", ".anomalies[].details.taken_at_raw"),
-    ("audit", ".anomalies[].message"),
-    ("audit", ".anomalies[].severity"),
-    ("payload", ".data_quality.anomalies[#len]"),
-    ("payload", ".data_quality.anomalies[].class"),
-    ("payload", ".data_quality.anomalies[].details.dob_raw"),
-    ("payload", ".data_quality.anomalies[].details.taken_at_raw"),
-    ("payload", ".data_quality.anomalies[].message"),
-    ("payload", ".data_quality.anomalies[].severity"),
-    ("payload", ".patient.patient_data.dob_or_age_raw"),
+/// Paths both date faults list for the real data that no fixture moves. A finding of class
+/// `sex_code_invalid` comes after the two date-of-birth findings, so it moves up a place when one
+/// goes (`sex_raw`), and the worst severity changes when such a finding was the only error. The
+/// rules in `compare.py` check both against the whole finding list.
+const LISTED_FOR_REAL_DATA_ONLY: [(&str, &str); 4] = [
+    ("audit", ".anomalies[].details.sex_raw"),
+    ("audit", ".max_severity"),
+    ("payload", ".data_quality.anomalies[].details.sex_raw"),
+    ("payload", ".data_quality.max_severity"),
 ];
+
+fn real_data_only() -> BTreeSet<(String, String)> {
+    LISTED_FOR_REAL_DATA_ONLY.iter().map(|(s, p)| (s.to_string(), p.to_string())).collect()
+}
 
 #[test]
 fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
@@ -757,16 +752,16 @@ fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
     let allowed = allowed_paths("date-with-no-time");
     assert!(!allowed.is_empty(), "allowed-differences.json lists nothing for date-with-no-time");
     let shown: BTreeSet<(String, String)> = moved.keys().cloned().collect();
-    let unshown: Vec<_> = allowed.difference(&shown).collect();
-    assert!(unshown.is_empty(), "listed but never moved by a zero time: {unshown:?}");
-    let rest: BTreeSet<(String, String)> = shown.difference(&allowed).cloned().collect();
-    let named: BTreeSet<(String, String)> = NOT_ALLOWED_DATE_WITH_NO_TIME.iter().map(|(s, p)| (s.to_string(), p.to_string())).collect();
-    assert_eq!(rest, named, "moved and not listed");
-    // The findings that appear come only from the two fixtures with a damaged collected date.
+    let unshown: BTreeSet<(String, String)> = allowed.difference(&shown).cloned().collect();
+    assert_eq!(unshown, real_data_only(), "listed but never moved by a zero time");
+    let rest: Vec<_> = shown.difference(&allowed).collect();
+    assert!(rest.is_empty(), "moved and not listed: {rest:?}");
+    // Whole findings appear only on the two fixtures with a damaged collected date.
     let damaged: BTreeSet<String> = ["collected-date-all-ff", "collected-year-219"].iter().map(|s| s.to_string()).collect();
-    for (stage, path) in NOT_ALLOWED_DATE_WITH_NO_TIME.iter().filter(|(_, p)| p.contains("anomalies")) {
-        let from = &moved[&(stage.to_string(), path.to_string())];
-        assert!(from.is_subset(&damaged), "{stage} {path} moved in {from:?}");
+    for stage in ["audit", "payload"] {
+        let len = if stage == "audit" { ".anomalies[#len]" } else { ".data_quality.anomalies[#len]" };
+        let from = &moved[&(stage.to_string(), len.to_string())];
+        assert!(from.is_subset(&damaged), "{stage} {len} moved in {from:?}");
     }
 }
 
@@ -793,5 +788,6 @@ fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
         }
     }
     assert_eq!(moved_fixtures, 44, "fixtures this fix moves");
-    assert_eq!(allowed_paths(fault), shown);
+    let listed: BTreeSet<(String, String)> = allowed_paths(fault).difference(&real_data_only()).cloned().collect();
+    assert_eq!(listed, shown);
 }

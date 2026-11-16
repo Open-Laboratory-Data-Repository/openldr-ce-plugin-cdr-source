@@ -114,29 +114,125 @@ def birth_counts(path):
     return out
 
 
-# The registration record's three long date and time fields: the date's offset, then the time's.
-LONG_DATES = [(159, 163), (666, 154), (126, 132)]
+# ---- what the request's own registration record holds ----
+#
+# The registration record's three long date and time fields: name, the date's offset, the
+# time's offset (`src/records.rs`). A long date is day, month, year low byte, year high byte; a
+# long time is minute, then hour.
+LONG_DATES = [('collected', 159, 163), ('received', 666, 154), ('registered', 126, 132)]
 
 
-def has_zero_time_date(record):
-    """True when one of the three long dates has a date (four bytes, not all NUL or space) and a
-    time of two NUL bytes: the dates the toolchain drops and the plugin reads at 00:00."""
-    for date_at, time_at in LONG_DATES:
-        date, time = record[date_at:date_at + 4], record[time_at:time_at + 2]
-        if len(date) == 4 and any(b not in (0, 0x20) for b in date) and time == b'\0\0':
-            return True
-    return False
+def days_from_civil(y, m, d):
+    """Days since 1970-01-01 of a proleptic Gregorian date, month 1 to 12, any whole year."""
+    y = y - 1 if m <= 2 else y
+    era = y // 400
+    yoe = y - era * 400
+    doy = (153 * (m - 3 if m > 2 else m + 9) + 2) // 5 + d - 1
+    return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
 
 
-def has_no_stored_age(record):
-    """True when the years, days and hours of the age (bytes 414, 416 and 418) are all 0. A byte
-    the record is too short to hold counts as 0, as it does in the decoder."""
-    return all(i >= len(record) or record[i] == 0 for i in (414, 416, 418))
+def civil_from_days(z):
+    z += 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return (yoe + era * 400 + (1 if m <= 2 else 0), m, d)
+
+
+def js_build(year, month0, day, hour, minute):
+    """JavaScript's `new Date` arithmetic with no zone: every field rolls into the next. Returns
+    (year, month0, day, hour, minute)."""
+    days = days_from_civil(year + month0 // 12, month0 % 12 + 1, 1) + day - 1
+    total = days * 1440 + hour * 60 + minute
+    y, m, d = civil_from_days(total // 1440)
+    rest = total % 1440
+    return (y, m - 1, d, rest // 60, rest % 60)
+
+
+def long_date_of(record, at):
+    """The long date at `at` as (year, month0, day, 0, 0), as `long_date` reads it, else None."""
+    b = record[at:at + 4]
+    if len(b) != 4 or all(x in (0, 0x20) for x in b):
+        return None
+    year = b[2] + b[3] * 256
+    if 0 <= year <= 99:
+        year += 1900
+    return js_build(year, b[1] - 1, b[0], 0, 0)
+
+
+def zero_time_dates(record):
+    """name -> (year, month, day) of each long date that holds a date and a time of two NUL bytes:
+    the dates the toolchain drops and the plugin reads at 00:00."""
+    out = {}
+    for name, date_at, time_at in LONG_DATES:
+        c = long_date_of(record, date_at)
+        if c is not None and record[time_at:time_at + 2] == b'\0\0':
+            out[name] = (c[0], c[1] + 1, c[2])
+    return out
+
+
+def age_of(record):
+    """(years, days, hours) at bytes 414, 416 and 418. A byte past the record's end counts as 0."""
+    return tuple(record[i] if i < len(record) else 0 for i in (414, 416, 418))
+
+
+def dob_from_age(collected, age):
+    """`dob_or_age` in `src/records.rs`: the collected date at 00:00 minus the years off the year,
+    then the days off the day, then the hours off the hour. Returns (year, month, day)."""
+    years, days, hours = age
+    c = (collected[0], collected[1] - 1, collected[2], 0, 0)
+    if years > 0:
+        c = js_build(c[0] - years, c[1], c[2], c[3], c[4])
+    if days > 0:
+        c = js_build(c[0], c[1], c[2] - days, c[3], c[4])
+    if hours > 0:
+        c = js_build(c[0], c[1], c[2], c[3] - hours, c[4])
+    return (c[0], c[1] + 1, c[2])
+
+
+def dated_birth(rows):
+    """True when the request's first birth row holds a date: a `DOBDATE` text that starts with
+    YYYY-MM-DD, month 1 to 12 and day 1 to 31. Only that row reaches the date of birth
+    (`request.rs:470-475`); a row without such a date leaves the record's own value."""
+    births = rows.get('births') if isinstance(rows, dict) else None
+    if not isinstance(births, list) or not births or not isinstance(births[0], dict):
+        return False
+    text = births[0].get('DOBDATE')
+    m = re.match(r'(\d{4})-(\d{2})-(\d{2})', text) if isinstance(text, str) else None
+    return m is not None and 1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31
+
+
+class Facts:
+    """What the request's own registration record and birth rows hold."""
+
+    def __init__(self, zero_time=None, age=(1, 0, 0), dated=True, readable=False):
+        self.zero_time = zero_time or {}
+        self.age, self.dated_birth, self.readable = age, dated, readable
+
+    @property
+    def no_age(self):
+        return self.readable and self.age == (0, 0, 0) and not self.dated_birth
+
+    @property
+    def gained_dob(self):
+        """The date of birth the plugin now works out from a zero-time collected date, else None."""
+        c = self.zero_time.get('collected')
+        if not self.readable or c is None or self.dated_birth or self.age == (0, 0, 0):
+            return None
+        return dob_from_age(c, self.age)
+
+
+# A request with no readable record: neither gate holds.
+NO_FACTS = Facts()
 
 
 def registration_facts(path):
-    """key -> (has_zero_time_date, has_no_stored_age) of the request's first registration row in
-    <dir>/raw.ndjson. A request with no readable record is left out. Empty when there is no raw file."""
+    """key -> Facts of the request's first registration row in <dir>/raw.ndjson. A request with
+    no readable record is left out. Empty when there is no raw file."""
     out = {}
     try:
         f = open(path, encoding='utf-8')
@@ -146,8 +242,9 @@ def registration_facts(path):
         for line in f:
             try:
                 obj = json.loads(line)
-                record = base64.b64decode(obj['rows']['registration'][0]['REGDAT4_STATUS'])
-                out[obj['key']] = (has_zero_time_date(record), has_no_stored_age(record))
+                rows = obj['rows']
+                record = base64.b64decode(rows['registration'][0]['REGDAT4_STATUS'])
+                out[obj['key']] = Facts(zero_time_dates(record), age_of(record), dated_birth(rows), True)
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
     return out
@@ -207,8 +304,8 @@ def generic(path):
 # makes. `f.a` is the tool's value and `f.b` the plugin's, MISSING when that side has no such
 # field. `f.path` is the field's path, `f.generic` the same with every [n] written [], `f.births`
 # the request's count of `births` rows, `f.tool` and `f.plugin` the two sides' flat fields.
-# `f.zero_time` and `f.no_age` say what the request's own registration record holds
-# (`registration_facts`), both False when it cannot be read.
+# `f.facts` is what the request's own registration record and birth rows hold
+# (`registration_facts`); with no readable record, neither date gate holds.
 
 MISSING = object()
 
@@ -260,40 +357,141 @@ def birth_index_date(f):
     return False
 
 
-# The date fields that read a long date, in every stage. The plugin's value is the date at 00:00.
-LONG_DATE_FIELDS = {
-    'CollectedDateTime', 'ReceivedInLabDateTime', 'RegisteredDateTime', 'collected_at_raw', 'received_at_raw',
-    'collected_datetime', 'received_at', 'registered_at', 'authored', 'authoredOn', 'collectedDateTime',
-    'effectiveDateTime', 'receivedTime',
+# ---- the two date fixes ----
+
+# Each date field the zero-time fix moves: (stage, generic path) -> the record fields that can
+# reach it, and whether the tool may hold another text there (a fallback the field now replaces).
+DATE_PATHS = {
+    ('request', '.CollectedDateTime'): (('collected',), False),
+    ('request', '.ReceivedInLabDateTime'): (('received',), False),
+    ('request', '.RegisteredDateTime'): (('registered',), False),
+    ('audit', '.anomalies[].details.collected_at_raw'): (('collected',), False),
+    ('audit', '.anomalies[].details.received_at_raw'): (('received',), False),
+    ('payload', '.data_quality.anomalies[].details.collected_at_raw'): (('collected',), False),
+    ('payload', '.data_quality.anomalies[].details.received_at_raw'): (('received',), False),
+    ('payload', '.lab_requests[].collected_datetime'): (('collected',), False),
+    ('payload', '.lab_requests[].received_at'): (('received', 'registered'), True),
+    ('payload', '.lab_requests[].registered_at'): (('registered',), False),
+    ('fhir', '.resources[].collection.collectedDateTime'): (('collected',), False),
+    ('fhir', '.resources[].receivedTime'): (('received', 'registered'), True),
+    ('fhir', '.resources[].authoredOn'): (('registered',), False),
+    ('fhir', '.resources[].effectiveDateTime'): (('collected',), True),
+    ('fhir', '.resources[].authored'): (('received', 'registered', 'collected'), True),
 }
-MIDNIGHT = re.compile(r'\d{2}/\d{2}/\d{4,} 00:00|\d{4,}-\d{2}-\d{2}T00:00:00(?:[+-]\d{2}:\d{2})?')
+
+# The date of birth, per stage: a date text (`.DobAge`, `date_of_birth`, `birthDate`), or the raw
+# text the payload keeps when the date does not parse (`dob_or_age_raw`).
+DOB_PATHS = {
+    ('request', '.DobAge'),
+    ('payload', '.patient.date_of_birth'),
+    ('payload', '.patient.patient_data.dob_or_age_raw'),
+    ('fhir', '.resources[].birthDate'),
+}
+# Ages worked out from the date of birth and a reference date.
+AGE_PATHS = {('payload', '.patient.patient_data.age_years_at_received'), ('payload', '.isolates[].patient_age_days')}
+EMPTY_PATIENT_DATA = ('payload', '.patient.patient_data{#len}')
+
+# Where each stage keeps its own collected date, for `no-age-no-birth-date`.
+COLLECTED_AT = {
+    'request': re.compile(r'\.CollectedDateTime'),
+    'payload': re.compile(r'\.lab_requests\[\d+\]\.collected_datetime'),
+    'fhir': re.compile(r'\.resources\[\d+\]\.collection\.collectedDateTime'),
+}
+
+MIDNIGHT = re.compile(r'(\d{2})/(\d{2})/(\d+) 00:00|(\d{4,})-(\d{2})-(\d{2})T00:00:00(?:[+-]\d{2}:\d{2}|Z)?')
+YMD = re.compile(r'\s*(?:(\d{2})/(\d{2})/(\d+)|(\d{4,})-(\d{2})-(\d{2}))')
 
 
-def digits_as_zero(text):
-    return re.sub(r'\d', '0', text)
+def midnight_date(value):
+    """(year, month, day) of a text at 00:00 in either form, else None."""
+    m = MIDNIGHT.fullmatch(value) if isinstance(value, str) else None
+    if m is None:
+        return None
+    return (int(m[3]), int(m[1]), int(m[2])) if m[1] else (int(m[4]), int(m[5]), int(m[6]))
 
 
-def date_with_no_time(f):
-    """On a request whose record holds a date with a zero time: a date field the plugin now gives
-    at 00:00, where the tool had none or, for a field that falls back to another date, a text of the
-    same shape. A value worked out from the date of birth, where the tool had none."""
-    if not f.zero_time:
+def calendar_date(value):
+    """(year, month, day) a text starts with, in either form, else None."""
+    m = YMD.match(value) if isinstance(value, str) else None
+    if m is None:
+        return None
+    return (int(m[3]), int(m[1]), int(m[2])) if m[1] else (int(m[4]), int(m[5]), int(m[6]))
+
+
+def absent(v):
+    return v is None or v is MISSING
+
+
+def date_field_holds(f):
+    """A date field of DATE_PATHS whose plugin value is one of the record's zero-time dates, from a
+    field that can reach it, at 00:00. The tool had none, or, where the field replaces a
+    fallback, another text."""
+    entry = DATE_PATHS.get((f.stage, f.generic))
+    if entry is None:
         return False
-    name = name_of(f.generic)
-    if name in LONG_DATE_FIELDS:
-        if not (isinstance(f.b, str) and MIDNIGHT.fullmatch(f.b)):
-            return False
-        return f.a is None or f.a is MISSING or (isinstance(f.a, str) and digits_as_zero(f.a) == digits_as_zero(f.b))
-    if name == 'DobAge' or name in BIRTH_DERIVED:
-        return f.a is None or f.a is MISSING
-    if f.generic == '.patient.patient_data{#len}':
-        return f.a == 0 and f.b is MISSING
+    sources, fallback = entry
+    date = midnight_date(f.b)
+    if date is None or date not in {f.facts.zero_time[s] for s in sources if s in f.facts.zero_time}:
+        return False
+    return absent(f.a) or (fallback and isinstance(f.a, str))
+
+
+def dob_paths_in(f):
+    """The paths of this stage's flat fields that hold the date of birth."""
+    return [p for p in set(f.tool) | set(f.plugin) if (f.stage, generic(p)) in DOB_PATHS]
+
+
+def gained_dob_holds(f):
+    """A date of birth the tool had not and the plugin works out from the age: the record's
+    collected date has a zero time, no birth row holds a date, the age is not all 0, and the
+    plugin's date is the collected date minus that age."""
+    want = f.facts.gained_dob
+    return want is not None and absent(f.a) and calendar_date(f.b) == want
+
+
+def stage_dob_gained(f):
+    """The stage's date of birth differs, and every differing one passes `gained_dob_holds`."""
+    moved = [p for p in dob_paths_in(f) if not same(f.tool.get(p, MISSING), f.plugin.get(p, MISSING))]
+    return bool(moved) and all(gained_dob_holds(f.at(p)) for p in moved)
+
+
+def stage_date_moved(f):
+    """Some date field of this stage differs and passes `date_field_holds`."""
+    for p in set(f.tool) | set(f.plugin):
+        if (f.stage, generic(p)) in DATE_PATHS and not same(f.tool.get(p, MISSING), f.plugin.get(p, MISSING)):
+            if date_field_holds(f.at(p)):
+                return True
     return False
 
 
-# The two findings that read the date of birth (`detector.ts:210-250`).
+def tool_collected_date(f):
+    """The calendar date of the tool's own collected date in this stage, else None."""
+    pattern = COLLECTED_AT.get(f.stage)
+    if pattern is None:
+        return None
+    for p, v in f.tool.items():
+        if pattern.fullmatch(p) and calendar_date(v) is not None:
+            return calendar_date(v)
+    return None
+
+
+def lost_dob_holds(f):
+    """A date of birth the tool took from its own collected date, which the plugin has not."""
+    date = calendar_date(f.a)
+    return absent(f.b) and date is not None and date == tool_collected_date(f)
+
+
+def stage_dob_lost(f):
+    moved = [p for p in dob_paths_in(f) if not same(f.tool.get(p, MISSING), f.plugin.get(p, MISSING))]
+    return bool(moved) and all(lost_dob_holds(f.at(p)) for p in moved)
+
+
+# The findings that read the date of birth: the two classes `patient` in `src/audit.rs` writes
+# from it. `sex_code_invalid` comes after them in the same rule, so it can move up a place.
 DOB_FINDINGS = {'dob_future_dated', 'dob_after_specimen_date'}
-FINDING_LISTS = ('.anomalies', '.data_quality.anomalies')
+FINDING_LISTS = {'audit': '.anomalies', 'payload': '.data_quality.anomalies'}
+SEVERITY_PATHS = {'audit': '.max_severity', 'payload': '.data_quality.max_severity'}
+SEVERITY_ORDER = ['info', 'warn', 'error']
 
 
 def findings(flat, base):
@@ -308,27 +506,62 @@ def findings(flat, base):
     return out
 
 
-def no_age_no_birth_date(f):
-    """On a request with no birth row and no stored age: the date of birth the tool took from the
-    collected date, and what it worked out from it, are gone. A finding list differs only by the
-    findings that read the date of birth, which the tool had and the plugin has not."""
-    if not (f.no_age and f.births == 0):
+def worst(items):
+    found = [x.get('.severity') for x in items if x.get('.severity') in SEVERITY_ORDER]
+    return max(found, key=SEVERITY_ORDER.index) if found else None
+
+
+def findings_appear_or_go(f):
+    """A path of a finding list, or the worst severity, on a request whose two lists differ only
+    in findings that read the date of birth, and differ in which of those there are. The worst
+    severity must be the worst of each side's own list. Sets `f.finding_change`."""
+    base = FINDING_LISTS.get(f.stage)
+    if base is None or not (f.generic.startswith(base + '[') or f.generic == SEVERITY_PATHS[f.stage]):
         return False
-    for base in FINDING_LISTS:
-        if f.generic.startswith(base + '['):
-            tool = findings(f.tool, base)
-            kept = [x for x in tool if x.get('.class') not in DOB_FINDINGS]
-            return len(kept) < len(tool) and kept == findings(f.plugin, base)
-    gone = f.b is None or f.b is MISSING
-    name = name_of(f.generic)
-    if name == 'DobAge':
-        collected = f.tool.get('.CollectedDateTime')
-        return gone and isinstance(f.a, str) and isinstance(collected, str) and collected.split(' ')[0] == f.a
-    if name in BIRTH_DERIVED or name == 'dob_or_age_raw':
-        return gone and f.a is not None and f.a is not MISSING
-    if f.generic == '.patient.patient_data{#len}':
-        return f.a is MISSING and f.b == 0
-    return False
+    tool, plugin = findings(f.tool, base), findings(f.plugin, base)
+    rest = lambda items: [x for x in items if x.get('.class') not in DOB_FINDINGS]
+    dob = lambda items: [x.get('.class') for x in items if x.get('.class') in DOB_FINDINGS]
+    if rest(tool) != rest(plugin) or dob(tool) == dob(plugin):
+        return False
+    if f.generic == SEVERITY_PATHS[f.stage]:
+        if f.a != worst(tool) or f.b != worst(plugin):
+            return False
+    f.finding_change = True
+    return True
+
+
+def date_with_no_time(f):
+    """The record holds a date with a zero time. A date field now holds that date at 00:00, a date
+    of birth is now worked out from it and the age, an age follows a date that moved, or a finding
+    that reads the date of birth appears or goes."""
+    if not f.facts.zero_time:
+        return False
+    key = (f.stage, f.generic)
+    if key in DATE_PATHS:
+        # A date inside a finding that appears or goes is checked with the whole finding.
+        return date_field_holds(f) or findings_appear_or_go(f)
+    if key in DOB_PATHS:
+        return gained_dob_holds(f)
+    if key in AGE_PATHS:
+        return (kind(f.b) in ('number', 'null') or f.b is MISSING) and (stage_dob_gained(f) or stage_date_moved(f))
+    if key == EMPTY_PATIENT_DATA:
+        return f.a == 0 and f.b is MISSING and stage_dob_gained(f)
+    return findings_appear_or_go(f)
+
+
+def no_age_no_birth_date(f):
+    """No stored age and no birth row that holds a date. The date of birth the tool took from its
+    own collected date is gone, with the ages from it, and a finding that reads it may go."""
+    if not f.facts.no_age:
+        return False
+    key = (f.stage, f.generic)
+    if key in DOB_PATHS:
+        return lost_dob_holds(f)
+    if key in AGE_PATHS:
+        return absent(f.b) and stage_dob_lost(f)
+    if key == EMPTY_PATIENT_DATA:
+        return f.a is MISSING and f.b == 0 and stage_dob_lost(f)
+    return findings_appear_or_go(f)
 
 
 # The four clauses the fix rewrote, old then new: the plan's Task 6 table.
@@ -417,6 +650,9 @@ RULES = {
     'no-age-no-birth-date': no_age_no_birth_date,
 }
 
+# The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date'}
+
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}
 
@@ -441,11 +677,16 @@ def context_codes(path):
 class Field:
     """One differing field, as a rule sees it."""
 
-    def __init__(self, stage, path, tool, plugin, births, codes, facts=(False, False)):
+    def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
-        self.zero_time, self.no_age = facts
+        self.facts = facts
+        self.finding_change = False
+
+    def at(self, path):
+        """The same request's field at another path of the same stage."""
+        return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts)
 
 
 def load_allowed(path):
@@ -591,6 +832,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     faults = list(dict.fromkeys(e['fault'] for e in allowed))
     fault_requests = collections.Counter()
     fault_fields = collections.Counter()
+    finding_requests = collections.Counter()
     missing_in_rust = rust_errors = not_in_rust_line = missing_in_ts = 0
     pairs = []
     differing_names = collections.Counter()
@@ -627,11 +869,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         # Each differing field goes to the first entry, in file order, that lists its path and
         # whose fault's rule holds for it.
         fault_of = {}
+        finding_faults = set()
         for p in differing:
-            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, (False, False)))
+            field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS))
             for e in here:
                 if field.generic in e['paths'] and RULES[e['fault']](field):
                     fault_of[p] = e['fault']
+                    if field.finding_change:
+                        finding_faults.add(e['fault'])
                     break
         rest = [p for p in differing if p not in fault_of]
         is_known = stage == KNOWN_STAGE and rest == [KNOWN_PATH] and births.get(key, 0) >= 2
@@ -644,6 +889,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
             allowed_fields += len(fault_of)
             fault_fields.update(fault_of.values())
             fault_requests.update(set(fault_of.values()))
+            finding_requests.update(finding_faults)
             identical_fields.update(generic(p) for p in set(a) | set(b) if p not in differing)
             continue
         for path in set(a) | set(b):
@@ -674,6 +920,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'fields known, two birth rows: {known_fields}')
     for fault in faults:
         print(f'allowed {fault}: requests {fault_requests[fault]}, fields {fault_fields[fault]}')
+        if fault in FINDING_FAULTS:
+            print(f'  findings that appear or go: {finding_requests[fault]} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
