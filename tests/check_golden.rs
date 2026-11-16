@@ -8,7 +8,10 @@
 //! Layer proven here: finding and shaping the twin, natively, on made-up rows. Not proven: the
 //! comparison of the request and the results, the wasm build, CE's copy around it, real rows.
 
+use cdr_source::check_request::{diff_record, SourceFields};
+use cdr_source::dict::Dictionaries;
 use cdr_source::options::parse_decode_options;
+use cdr_source::request::{decode_request, PageRows};
 use cdr_source::twin::{find_twin, parse_poc_format, twin_key};
 use serde_json::{json, Value};
 use std::fs;
@@ -138,4 +141,38 @@ fn twin_key_golden() {
         }
     }
     assert!(failures.is_empty(), "{} of {} entries differ:\n{}", failures.len(), entries.len(), failures.join("\n"));
+}
+
+/// The request level: the 13 fields compared with their v1 counterparts. The source request is
+/// decoded from `input`, then `diffRecord`'s answer (`expected.request`) is compared whole.
+///
+/// Layer proven here: the request comparison, natively, on made-up rows. Not proven: the result
+/// comparison, the wasm build, real rows.
+#[test]
+fn request_check_stage() {
+    let mut ran = 0;
+    let mut failures = Vec::new();
+    for (name, f) in fixtures() {
+        let input = &f["input"];
+        let expected = &f["expected"]["request"];
+        let rows = |of: &str| input["twins"][of].as_array().cloned().unwrap_or_default();
+        let (requests, results) = (rows("requests"), rows("results"));
+        let format = parse_poc_format(input["options"]["poc_format"].as_str()).unwrap();
+        let options = parse_decode_options(&input["options"]).unwrap();
+        let twin = twin_key(input["key"].as_str().unwrap(), &options.prefix).and_then(|k| find_twin(&k, &requests, &results).map(|_| k));
+        let Some(key) = twin else {
+            assert!(expected.is_null(), "{name}: no twin but expected.request is set");
+            continue;
+        };
+        let twin = find_twin(&key, &requests, &results).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let request = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let actual = diff_record(&SourceFields::from_request(&request), &twin, format).to_toolchain_json();
+        ran += 1;
+        if let Some(d) = diff(&format!("{name}.request"), expected, &actual) {
+            failures.push(d);
+        }
+    }
+    assert_eq!(ran, 114, "check fixtures with a twin");
+    assert!(failures.is_empty(), "{} of {ran} differ:\n{}", failures.len(), failures.join("\n"));
 }
