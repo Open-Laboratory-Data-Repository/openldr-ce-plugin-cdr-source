@@ -13,14 +13,14 @@ The server does the work. You can leave the page while a copy or a check runs.
 - Each connector allowed for this plugin: in Settings, then Connectors, open the connector's row menu and choose Plugin access.
 - The `lab_admin` role, to open the plugin's page.
 
-Each connector holds one copy. On the Sources tab, select **Choose connector** in the page menu to find an existing copy or start one on an unused connector.
+A source copy holds the lab system's records, which are imported. A reference copy holds OpenLDR v1's records, which the check compares them with. Each connector holds one copy. On the Sources tab, select **Choose connector** in the page menu to find an existing copy or start one on an unused connector.
 
 ## First steps
 
 1. **Before you start.** An admin adds the connectors and allows this plugin to read each one.
-2. **Copy the lab system.** On the Sources tab, open the dots menu on the tab line, select **New copy**, choose the lab system's connector and **Lab system, to import**, then select **Start copy** in the sheet's menu.
-3. **Copy OpenLDR v1.** Do the same with the old repository's connector and **OpenLDR v1, to compare**, and type the **Request id prefix**. Skip this when the site has none.
-4. **Run a check.** On the Processing tab, choose the lab system copy. Open **Check settings** in the page menu. In the sheet, choose the OpenLDR v1 copy or **This site has no reference**, fill in the laboratory's details, then select **Start check** in the sheet's menu.
+2. **Copy the lab system.** On the Sources tab, open the dots menu on the tab line, select **New copy**, choose the lab system's connector and **Source: the lab system’s database, to import**, then select **Start copy** in the sheet's menu.
+3. **Copy OpenLDR v1.** Do the same with the old repository's connector and **Reference: OpenLDR v1, to compare**, and type the **Request id prefix**. Skip this when the site has none.
+4. **Run a check.** On the Processing tab, choose the source copy under **Source**, and the reference copy or **This site has no reference** under **Reference**. Open **Check settings** in the page menu, fill in the laboratory's details, then select **Start check** in the sheet's menu.
 5. **Read the counts.** Read, Saved, Held back and Failed count the requests, and the breakdown says what the check found.
 6. **Work through held requests.** On the Feedback tab, choose a reason, open a request, and read its findings and how it compares with the reference. Differences come first.
 7. **Share what was held.** Each export in the dots menu saves a CSV file. These files hold patient values.
@@ -29,11 +29,11 @@ Each connector holds one copy. On the Sources tab, select **Choose connector** i
 
 ## What the counts mean
 
-Use the laboratory picker to open a searchable sheet and choose a testing laboratory on desktop or phone. All laboratories shows source-wide totals. Unassigned laboratory keeps requests without a testing laboratory code separate. A check without laboratory groups shows source-wide totals only. The summary export always covers the whole source.
+The counts cover the whole source. A Laboratory picker appears above them only when OpenLDR reports counts for each testing laboratory. It opens a searchable sheet, on desktop or phone. All laboratories shows the totals of the whole source. Unassigned laboratory keeps requests without a testing laboratory code separate. The summary export always covers the whole source.
 
 | Count | What it means for the request |
 |-------|-------------------------------|
-| Read | The check has read it from the lab system copy. |
+| Read | The check has read it from the source copy. |
 | Saved | It passed and is saved in OpenLDR. |
 | Held back | It is not saved. It is kept, with why, on the Feedback tab. |
 | Failed | The plugin could not decode it. It is listed on the Feedback tab with an error code. |

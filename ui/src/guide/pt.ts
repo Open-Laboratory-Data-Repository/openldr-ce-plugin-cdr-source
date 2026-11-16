@@ -16,8 +16,8 @@ export const pt: Guide = {
       blocks: [
         { para: ['Este plugin lê um único tipo de base de dados de origem de laboratório, e só descodifica os locais para os quais tem um perfil. Hoje tem um perfil: ', { ui: 'check.site.tanzania' }, '. Um local sem perfil não pode ser verificado até ser acrescentado um perfil ao plugin.'] },
         { steps: [
-          ['Adicione um conector SQL Server para a base de dados do sistema do laboratório. A cópia do sistema do laboratório lê-o.'],
-          ['Se o local tiver um repositório antigo, adicione também um conector SQL Server para ele. A cópia OpenLDR v1 lê-o.'],
+          ['Adicione um conector SQL Server para a base de dados do sistema do laboratório. A cópia de origem lê-o.'],
+          ['Se o local tiver um repositório antigo, adicione também um conector SQL Server para ele. A cópia de referência lê-o.'],
           ['Abra ', { studio: 'Definições' }, ' e depois ', { studio: 'Conectores' }, '.'],
           ['No menu da linha de cada conector, escolha ', { studio: 'Acesso de plugins' }, ' e autorize este plugin.'],
         ] },
@@ -28,7 +28,7 @@ export const pt: Guide = {
     {
       id: 'copy-source',
       title: 'Copiar o sistema do laboratório',
-      lead: 'Comece por aqui. Uma verificação precisa de uma cópia do sistema do laboratório terminada.',
+      lead: 'Comece por aqui. Uma verificação precisa de uma cópia de origem terminada.',
       blocks: [
         { steps: [
           ['Abra o separador ', { ui: 'tab.copy' }, '.'],
@@ -57,40 +57,40 @@ export const pt: Guide = {
           ['Em ', { ui: 'options.requestIdPrefix' }, ', escreva o início dos identificadores dos pedidos a copiar, por exemplo ', { code: 'ABC' }, '.'],
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'copy.start' }, '.'],
         ] },
-        { result: ['uma nova linha mostra ', { ui: 'options.role.reference' }, ' na coluna ', { ui: 'copy.col.kind' }, '.'] },
+        { result: ['uma nova linha mostra ', { ui: 'check.reference' }, ' na coluna ', { ui: 'copy.col.kind' }, '.'] },
         { para: ['Se o local não tiver referência, escolha ', { ui: 'check.noReference' }, ' ao executar a verificação. Nada é então comparado, e um pedido que não fica retido recebe a etiqueta ', { ui: 'label.unchecked' }, '.'] },
       ],
     },
     {
       id: 'run-check',
       title: 'Executar uma verificação',
-      lead: 'A verificação lê uma cópia do sistema do laboratório terminada e faz o plugin descodificar cada pedido. Guarda os pedidos que passam e retém os restantes.',
+      lead: 'A verificação lê uma cópia de origem terminada e faz o plugin descodificar cada pedido. Guarda os pedidos que passam e retém os restantes.',
       blocks: [
         { steps: [
           ['Abra o separador ', { ui: 'tab.check' }, '.'],
-          ['Em ', { ui: 'check.source' }, ', escolha a cópia do sistema do laboratório. Só aparecem as cópias terminadas.'],
+          ['Em ', { ui: 'check.source' }, ', escolha a cópia de origem. Só aparecem as cópias terminadas.'],
+          ['Em ', { ui: 'check.reference' }, ', escolha a cópia de referência, ou ', { ui: 'check.noReference' }, '.'],
           ['Abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.settings' }, '.'],
-          ['Em ', { ui: 'check.reference' }, ', escolha a cópia OpenLDR v1, ou ', { ui: 'check.noReference' }, '.'],
           ['Em ', { ui: 'check.opt.site' }, ', escolha o perfil do seu local. A página só mostra os perfis que o plugin tem.'],
           ['Escreva o ', { ui: 'check.opt.labCode' }, '. O ', { ui: 'check.opt.labName' }, ' é opcional.'],
           ['Em ', { ui: 'check.opt.tz' }, ', escreva a diferença do laboratório em relação a UTC, por exemplo ', { code: '+03:00' }, '.'],
-          ['Confirme que ', { ui: 'check.opt.requestIdPrefix' }, ' é o prefixo com que a cópia OpenLDR v1 foi feita. A página preenche-o quando escolhe essa cópia.'],
+          ['Confirme que ', { ui: 'check.opt.requestIdPrefix' }, ' é o prefixo com que a cópia de referência foi feita. A página preenche-o quando escolhe essa cópia.'],
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['a linha de estado mostra ', { ui: 'check.status.running' }, ' e quantos pedidos foram lidos, e depois ', { ui: 'check.status.completed' }, '.'] },
         { para: ['Se o repositório antigo escrever o local de atendimento a começar pelo distrito, escolha ', { ui: 'check.poc.district_facility_ward' }, ' em ', { ui: 'check.opt.pocFormat' }, ' antes de iniciar.'] },
         { para: ['Para parar uma verificação, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.stop' }, '. A verificação acaba a página de pedidos em curso e depois fica parada.'] },
-        { para: ['Quando uma verificação parou, terminou ou falhou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma cópia do sistema do laboratório, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },
+        { para: ['Quando uma verificação parou, terminou ou falhou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma cópia de origem, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },
       ],
     },
     {
       id: 'read-counts',
       title: 'Ler as contagens',
-      lead: 'As contagens pertencem ao laboratório executor selecionado, ou a toda a origem quando Todos os laboratórios está selecionado.',
+      lead: 'As contagens abrangem toda a cópia de origem, ou um só laboratório executor quando escolhe um.',
       blocks: [
-        { para: ['Abra ', { ui: 'check.lab.label' }, ' para procurar e escolher um laboratório executor no computador ou no telemóvel. Escolha ', { ui: 'check.lab.all' }, ' para os totais da origem. ', { ui: 'check.lab.unassigned' }, ' agrupa os pedidos sem código de laboratório executor. Se esta verificação não tiver resultados por laboratório, a página só mostra os totais da origem.'] },
+        { para: ['O seletor ', { ui: 'check.lab.label' }, ' aparece por cima das contagens só quando o OpenLDR fornece as contagens de cada laboratório executor. Abra-o para procurar e escolher um laboratório no computador ou no telemóvel. Escolha ', { ui: 'check.lab.all' }, ' para os totais de toda a origem. ', { ui: 'check.lab.unassigned' }, ' agrupa os pedidos sem código de laboratório executor. Sem essas contagens, a página mostra os totais de toda a origem, sem seletor.'] },
         { terms: [
-          { term: [{ ui: 'check.count.read' }], text: ['O número de pedidos que a verificação já leu da cópia do sistema do laboratório.'] },
+          { term: [{ ui: 'check.count.read' }], text: ['O número de pedidos que a verificação já leu da cópia de origem.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Estes pedidos passaram e estão guardados no OpenLDR.'] },
           { term: [{ ui: 'check.count.held' }], text: ['Estes pedidos não são guardados. Cada um fica, com o motivo, no separador ', { ui: 'tab.held' }, '.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['O plugin não conseguiu descodificar estes pedidos. Cada um aparece no separador ', { ui: 'tab.held' }, ' com um código de erro.'] },
@@ -113,7 +113,7 @@ export const pt: Guide = {
       blocks: [
         { steps: [
           ['Abra o separador ', { ui: 'tab.held' }, '.'],
-          ['Na primeira lista por cima da tabela, escolha a cópia do sistema do laboratório.'],
+          ['Na primeira lista por cima da tabela, escolha a cópia de origem.'],
           ['Para ver só um motivo, escolha-o na segunda lista, por exemplo ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '.'],
           ['Escolha um identificador na coluna ', { ui: 'held.col.request' }, '.'],
           ['Leia as ', { ui: 'held.findings' }, '. Cada uma tem uma gravidade, uma mensagem e os valores encontrados.'],
@@ -167,7 +167,7 @@ export const pt: Guide = {
         { steps: [
           ['Peça a um administrador para instalar a nova versão do plugin.'],
           ['Abra o separador ', { ui: 'tab.check' }, '.'],
-          ['Em ', { ui: 'check.source' }, ', escolha a cópia do sistema do laboratório.'],
+          ['Em ', { ui: 'check.source' }, ', escolha a cópia de origem.'],
           ['Abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['a verificação corre de novo sobre a mesma cópia. Um pedido que passa agora é guardado.'] },

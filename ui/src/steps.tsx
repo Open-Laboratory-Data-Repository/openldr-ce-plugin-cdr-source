@@ -145,9 +145,6 @@ export function OptionsStep({ form, onChange, readOnly = false, idPrefix = 'opt'
             {(['source', 'reference'] as const).map((r) => <SelectItem key={r} value={r} data-value={r}>{t(ROLE_NAMES[r])}</SelectItem>)}
           </SelectContent>
         </Select>
-        {/* One plain sentence for each choice: what that copy is for. */}
-        <Help>{t('options.roleHelp.source')}</Help>
-        <Help>{t('options.roleHelp.reference')}</Help>
       </FieldCell>
       {ROLE_FIELDS[form.role].map((key) => {
         const problem = wrong[key];

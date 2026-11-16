@@ -109,14 +109,40 @@ describe('quote', () => {
     expect(quote('fr', 'check.startError')).toBe('La vérification n’a pas pu démarrer');
   });
 
+  // P5: the operator asked for Source and Reference on the whole page. The guide says the same.
   it('names the two kinds of copy as the page does, in every language', () => {
-    const old = { en: /source copy|reference copy|Source rows|Reference rows/i, fr: /copie source|copie de référence/i, pt: /cópia de origem|cópia de referência/i };
-    const named = { en: /lab system copy/, fr: /copie du système du laboratoire/, pt: /cópia do sistema do laboratório/ };
+    const old = {
+      en: /lab system copy|OpenLDR v1 copy|Source rows|Reference rows/i,
+      fr: /copie du système du laboratoire|copie OpenLDR v1/i,
+      pt: /cópia do sistema do laboratório|cópia OpenLDR v1/i,
+    };
+    const named = { en: [/source copy/, /reference copy/], fr: [/copie source/, /copie de référence/], pt: [/cópia de origem/, /cópia de referência/] };
     for (const l of LOCALES) {
       const text = plain(guides[l]).join('\n');
       expect(text).not.toMatch(old[l]);
-      expect(text).toMatch(named[l]);
+      for (const re of named[l]) expect(text).toMatch(re);
       expect(text).toMatch(/OpenLDR v1/);
+      // The Copy tab's badge is quoted as the page draws it.
+      const ref = guides[l].sections.find((s) => s.id === 'copy-reference')!;
+      const result = ref.blocks.flatMap((b) => ('result' in b ? [b.result] : [])).flat();
+      expect(result.some((p) => typeof p !== 'string' && 'ui' in p && p.ui === 'check.reference')).toBe(true);
+    }
+  });
+
+  // P5: the notice about source-wide totals is gone. The guide claims the picker only for a
+  // server that sends counts per laboratory, which today's OpenLDR does not.
+  it('says the laboratory picker shows only when OpenLDR sends counts per laboratory', () => {
+    const ONLY: Record<Locale, RegExp> = {
+      en: /only when OpenLDR reports counts for each testing laboratory/,
+      fr: /seulement quand OpenLDR fournit les chiffres de chaque laboratoire exécutant/,
+      pt: /só quando o OpenLDR fornece as contagens de cada laboratório executor/,
+    };
+    const CLAIM: Record<Locale, RegExp> = { en: /source-wide totals only/, fr: /uniquement les totaux de la source/, pt: /só mostra os totais da origem/ };
+    for (const l of LOCALES) {
+      const counts = guides[l].sections.find((s) => s.id === 'read-counts')!;
+      const text = [counts.lead ?? '', ...counts.blocks.flatMap(lines).flat().map((p) => (typeof p === 'string' ? p : ''))].join('');
+      expect(text, l).toMatch(ONLY[l]);
+      expect(text, l).not.toMatch(CLAIM[l]);
     }
   });
 });

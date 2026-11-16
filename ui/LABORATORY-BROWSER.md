@@ -23,7 +23,7 @@ Laboratory count changes need the same saved cursor boundary as overall count ch
 ## Current limitation
 
 The current host has overall counts only. It does not return `laboratories` yet.
-The UI displays All laboratories and explains that individual results are unavailable.
+Without it, the UI draws no picker and no notice. The counts shown are the source totals.
 It never builds a laboratory group from `run.options.labCode`.
 A configured code is not proof of each request's testing laboratory.
 

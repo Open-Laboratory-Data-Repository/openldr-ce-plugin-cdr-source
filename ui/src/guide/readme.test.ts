@@ -47,10 +47,18 @@ describe('the marketplace readme', () => {
     expect(build).toMatch(/1_000_000/);
   });
 
+  // P5: Source and Reference, as the page names them.
   it('names the two kinds of copy as the page does', () => {
-    expect(guide).toContain('**Lab system, to import**');
-    expect(guide).toContain('**OpenLDR v1, to compare**');
-    expect(guide).not.toMatch(/Source rows|Reference rows|source copy|reference copy/);
+    expect(guide).toContain(`**${bundles.en['options.role.source']}**`);
+    expect(guide).toContain(`**${bundles.en['options.role.reference']}**`);
+    expect(guide).toContain(`**${bundles.en['check.source']}**`);
+    expect(guide).toContain(`**${bundles.en['check.reference']}**`);
+    expect(guide).not.toMatch(/Source rows|Reference rows|lab system copy|OpenLDR v1 copy|\*\*Lab system, to import\*\*|\*\*OpenLDR v1, to compare\*\*/i);
+  });
+
+  it('claims the laboratory picker only for a server that sends counts per laboratory (P5)', () => {
+    expect(guide).toMatch(/only when OpenLDR reports counts for each testing laboratory/);
+    expect(guide).not.toMatch(/source-wide totals only/);
   });
 });
 

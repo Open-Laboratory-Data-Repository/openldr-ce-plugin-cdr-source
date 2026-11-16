@@ -123,7 +123,7 @@ describe('page strings', () => {
   // Portuguese string that is the English one copied is a missed translation.
   const NEW_KEYS = [
     'tabs.label', 'tab.copy', 'tab.check', 'tab.held',
-    'options.role', 'options.roleHelp.source', 'options.roleHelp.reference', 'options.role.source', 'options.role.reference',
+    'options.role', 'options.role.source', 'options.role.reference',
     'options.v1Db', 'options.v1DbHelp', 'options.requestIdPrefix', 'options.requestIdPrefixHelp', 'problem.refPrefix',
     'check.help', 'check.none', 'check.loadError', 'check.source', 'check.reference', 'check.noReference',
     'check.opt.site', 'check.opt.labCode', 'check.opt.labCodeHelp', 'check.opt.labName', 'check.opt.labNameHelp',
@@ -155,7 +155,8 @@ describe('page strings', () => {
       expect(NEW_KEYS.filter((k) => !bundles[locale][k])).toEqual([]);
     }
     // A few are the same word in two languages, or a code. Each such key is named here.
-    const same = new Set(['check.labelCount', 'held.col.message', 'held.col.source', 'tab.copy', 'tab.held']);
+    // check.source and held.copy are "Source" in French as in English (P5).
+    const same = new Set(['check.labelCount', 'held.col.message', 'held.col.source', 'tab.copy', 'tab.held', 'check.source', 'held.copy']);
     for (const locale of ['fr', 'pt'] as const) {
       expect(NEW_KEYS.filter((k) => !same.has(k) && bundles[locale][k] === bundles.en[k])).toEqual([]);
     }
@@ -180,20 +181,41 @@ describe('page strings', () => {
     expect([bundles.en['check.labelsHeading'], bundles.fr['check.labelsHeading'], bundles.pt['check.labelsHeading']]).toEqual(['Breakdown', 'Répartition', 'Distribuição']);
   });
 
-  // Fix round 2: the operator asked which copy is which. Each kind is named for what it is.
-  it('names the two kinds of copy plainly, in every language', () => {
-    expect(bundles.en['options.role.source']).toBe('Lab system, to import');
-    expect(bundles.en['options.role.reference']).toBe('OpenLDR v1, to compare');
-    expect(bundles.en['copy.intro']).toBe('A lab system copy holds the records to import. An OpenLDR v1 copy holds the old repository’s records, which the check compares them with. Each connector holds one copy.');
-    for (const locale of ['fr', 'pt'] as const) {
-      expect(bundles[locale]['options.role.reference']).toMatch(/^OpenLDR v1, /);
-      expect(bundles[locale]['copy.intro']).toMatch(/OpenLDR v1/);
-    }
-    expect(bundles.fr['options.role.source']).toBe('Système du laboratoire, à importer');
-    expect(bundles.pt['options.role.source']).toBe('Sistema do laboratório, a importar');
+  // P5: the operator asked for one pair of names, Source and Reference, on the whole page. Which
+  // is which is said once: in the line above the table of copies and in the two choices.
+  it('names the two kinds of copy Source and Reference, in every language', () => {
+    const want = {
+      en: ['Source', 'Reference', 'Source: the lab system’s database, to import', 'Reference: OpenLDR v1, to compare',
+        'A source copy holds the lab system’s records, which are imported. A reference copy holds OpenLDR v1’s records, which the check compares them with. Each connector holds one copy.'],
+      fr: ['Source', 'Référence', 'Source : la base de données du système du laboratoire, à importer', 'Référence : OpenLDR v1, à comparer',
+        'Une copie source contient les enregistrements du système du laboratoire, qui sont importés. Une copie de référence contient les enregistrements d’OpenLDR v1, auxquels la vérification les compare. Chaque connecteur contient une copie.'],
+      pt: ['Origem', 'Referência', 'Origem: a base de dados do sistema do laboratório, a importar', 'Referência: OpenLDR v1, a comparar',
+        'Uma cópia de origem contém os registos do sistema do laboratório, que são importados. Uma cópia de referência contém os registos do OpenLDR v1, com os quais a verificação os compara. Cada conector contém uma cópia.'],
+    } as const;
     for (const locale of ['en', 'fr', 'pt'] as const) {
-      const all = Object.values(bundles[locale]).join('\n');
+      const b = bundles[locale];
+      expect([b['check.source'], b['check.reference'], b['options.role.source'], b['options.role.reference'], b['copy.intro']]).toEqual(want[locale]);
+      // The Held back tab's control and the summary export use the same two words.
+      expect(b['held.copy']).toBe(b['check.source']);
+      expect(b['export.sourceCopy']).toBe(b['check.source']);
+      expect(b['export.referenceCopy']).toBe(b['check.reference']);
+      expect(b['options.roleHelp.source']).toBeUndefined();
+      expect(b['options.roleHelp.reference']).toBeUndefined();
+      const all = Object.values(b).join('\n');
       expect(all).not.toMatch(/Source rows|Reference rows|Lignes source|Lignes de référence|Linhas de origem|Linhas de referência/);
+      // The old names. "OpenLDR v1, to compare" stays only as the end of the Reference choice.
+      expect(all).not.toMatch(/lab system copy|OpenLDR v1 copy|Lab system, to import|(?<!Reference: )OpenLDR v1, to compare/i);
+      // Case matters here: the new choices hold "du système du laboratoire, à importer" in lower case.
+      expect(all).not.toMatch(/[Cc]opie du système du laboratoire|[Cc]opie OpenLDR v1|Système du laboratoire, à importer|(?<!Référence : )OpenLDR v1, à comparer/);
+      expect(all).not.toMatch(/[Cc]ópia do sistema do laboratório|[Cc]ópia OpenLDR v1|Sistema do laboratório, a importar|(?<!Referência: )OpenLDR v1, a comparar/);
+    }
+  });
+
+  // P5: the operator asked to remove the notice that a check has source-wide totals only.
+  it('has no notice about laboratory totals, in any language', () => {
+    for (const locale of ['en', 'fr', 'pt'] as const) {
+      expect(bundles[locale]['check.lab.unavailable']).toBeUndefined();
+      expect(Object.values(bundles[locale]).join('\n')).not.toMatch(/Individual laboratory results|résultats par laboratoire ne sont pas|resultados por laboratório não estão/);
     }
   });
 });

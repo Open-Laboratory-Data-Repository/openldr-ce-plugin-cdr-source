@@ -20,7 +20,7 @@ const allCopies = [source, reference, unfinished, unfinishedRef];
 const pane = () => screen;
 // Form tests reach the fields through the settings sheet, as an operator does.
 function byId(id: string): HTMLElement {
-  if ((id.startsWith('check-opt-') || id === 'check-reference') && !screen.queryByTestId('check-settings-sheet')) {
+  if (id.startsWith('check-opt-') && !screen.queryByTestId('check-settings-sheet')) {
     pressMenu(screen.getByTestId('page-actions'));
     fireEvent.click(screen.getByTestId('check-settings'));
   }
@@ -490,7 +490,7 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
       ['Read', '20053'], ['Saved', '18000'], ['Held back', '2000'], ['Failed', '53'],
       ['Passed', '17000'], ['Held by rules', '1500'], ['zz_new', '3'],
       ['Status', 'Finished'], ['Started', '2026-11-16T08:00:00.000Z'], ['Finished', '2026-11-16T09:00:00.000Z'],
-      ['Lab system copy', 'Main source'], ['OpenLDR v1 copy', 'Old warehouse'],
+      ['Source', 'Main source'], ['Reference', 'Old warehouse'],
       ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', '+03:00'],
       ['Option: Request id prefix', 'TZDISA'], ['Option: Point of care in the reference', 'facility_ward'],
     ]);
@@ -514,5 +514,69 @@ describe('Check results and settings sheet', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByTestId('check-settings-sheet')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(byId('page-actions')));
+  });
+});
+
+// P5: the operator asked for one pair of names, Source and Reference, and for the reference to
+// be a control directly under Source rather than a line of text and a field in the sheet.
+describe('the Check tab: Source and Reference (P5)', () => {
+  const form = () => screen.getByTestId('check-source-form');
+  const labels = () => [...form().querySelectorAll('label')].map((l) => l.textContent);
+
+  it('labels the two controls Source and Reference, Reference directly under Source, outside the settings sheet', async () => {
+    await openCheck();
+    expect(labels()).toEqual(['Source', 'Reference']);
+    const controls = [...form().querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid'));
+    expect(controls).toEqual(['check-source', 'check-reference']);
+    expect(screen.queryByTestId('check-settings-sheet')).toBeNull();
+    expect(optionTexts('check-reference')).toEqual(['This site has no reference', 'Old warehouse']);
+    expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(false);
+    expect((byId('check-source') as HTMLButtonElement).disabled).toBe(false);
+    // The sheet no longer has a reference field of its own.
+    pressMenu(byId('page-actions'));
+    fireEvent.click(screen.getByTestId('check-settings'));
+    const sheet = screen.getByTestId('check-settings-sheet');
+    expect(sheet.querySelector('[data-testid="check-reference"]')).toBeNull();
+  });
+
+  it('shows both controls disabled with the run’s values while a check is live', async () => {
+    const live = checkRun({ status: 'running', referenceCopyId: 'cp2' });
+    await openCheck({ list: async () => [live], status: async () => live });
+    expect(labels()).toEqual(['Source', 'Reference']);
+    expect(valueOf(byId('check-source'))).toBe('cp1');
+    expect(valueOf(byId('check-reference'))).toBe('cp2');
+    expect((byId('check-source') as HTMLButtonElement).disabled).toBe(true);
+    expect((byId('check-reference') as HTMLButtonElement).disabled).toBe(true);
+    // The reference is not repeated as a line of text under the status.
+    expect(byId('check-run-context').textContent).not.toMatch(/Reference|Old warehouse/);
+  });
+
+  it('starts again with a reference chosen on the tab, after the settings sheet is opened and closed', async () => {
+    const done = checkRun({ status: 'completed', referenceCopyId: 'cp2' });
+    const start = vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
+    await openCheck({ list: async () => [done], status: async () => done, start });
+    choose('check-reference', NO_REFERENCE);
+    pressMenu(byId('page-actions'));
+    fireEvent.click(screen.getByTestId('check-settings'));
+    const sheet = screen.getByTestId('check-settings-sheet');
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByTestId('check-settings-sheet')).toBeNull());
+    expect(valueOf(byId('check-reference'))).toBe(NO_REFERENCE);
+    pressMenu(byId('page-actions'));
+    fireEvent.click(screen.getByTestId('check-restart'));
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ copyId: 'cp1', referenceCopyId: null, options: done.options }));
+  });
+
+  it('names the two controls in French and Portuguese', async () => {
+    for (const [locale, want] of [['fr', ['Source', 'Référence']], ['pt', ['Origem', 'Referência']]] as const) {
+      resetLocale();
+      setupFake({ copies: allCopies, locale });
+      const view = render(<App pollMs={5} />);
+      await screen.findByTestId('copy-panel');
+      fireEvent.click(screen.getByTestId('tab-check'));
+      await screen.findByTestId('check-source-form');
+      expect(labels()).toEqual(want);
+      view.unmount();
+    }
   });
 });

@@ -68,6 +68,8 @@ export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="check-laboratory-browser">
+      {/* With no per-laboratory counts from the server, the picker has nothing to offer: not drawn. */}
+      {laboratories.length > 0 ? (
       <div className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-4 border-y border-border p-4">
         <Label id="check-lab-label" htmlFor="check-lab-picker" className="text-sm font-normal text-muted-foreground">{t('check.lab.label')}</Label>
         <Button ref={trigger} id="check-lab-picker" variant="outline" aria-labelledby="check-lab-label check-lab-current" aria-haspopup="dialog" aria-expanded={open} className="h-auto min-h-12 justify-between gap-3 whitespace-normal text-left font-medium"
@@ -75,8 +77,8 @@ export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?
           <span className="min-w-0 break-words [overflow-wrap:anywhere]" id="check-lab-current" data-testid="check-lab-current">{name}</span><ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground" />
         </Button>
       </div>
+      ) : <div aria-hidden="true" className="shrink-0 border-t border-border" />}
       <div role="region" aria-label={t('check.lab.results', { name })} aria-live="polite" className="flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto p-4 md:px-6">
-        {laboratories.length === 0 ? <Note tone="muted" testId="check-lab-unavailable">{t('check.lab.unavailable')}</Note> : null}
         <dl className="m-0 grid shrink-0 grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-4 sm:[&>div+div]:border-l sm:[&>div+div]:border-border sm:[&>div+div]:pl-4" data-testid="check-tiles">
           {COUNTS.map(item => (
             <div key={item.key} className="min-w-0" data-testid={`check-count-${item.key}`}>

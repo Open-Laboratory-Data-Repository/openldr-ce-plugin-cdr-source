@@ -315,7 +315,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                       </TableCell>
                       <TableCell>
                         <Badge variant={isReferenceCopy(run) ? 'outline' : 'secondary'} data-testid={`copy-kind-${run.id}`}>
-                          {t(isReferenceCopy(run) ? 'options.role.reference' : 'options.role.source')}
+                          {t(isReferenceCopy(run) ? 'check.reference' : 'check.source')}
                         </Badge>
                       </TableCell>
                       <TableCell className="min-w-[12rem]">

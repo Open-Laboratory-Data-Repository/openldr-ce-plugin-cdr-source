@@ -288,21 +288,16 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     }
   }
   itemsRef.current = items;
+  // The reference is chosen on the tab, under Source, so the sheet leaves it as it is.
   function openSettings() {
-    if (run) {
-      setForm(fromDecodeOptions(run.options ?? {}));
-      setReferenceId(run.referenceCopyId ?? '');
-    }
+    if (run) setForm(fromDecodeOptions(run.options ?? {}));
     setTouched(new Set());
     setSettingsOpen(true);
   }
   function closeSettings() {
     setSettingsOpen(false);
     setSettingsMenuOpen(false);
-    if (run) {
-      setForm(fromDecodeOptions(run.options ?? {}));
-      setReferenceId(run.referenceCopyId ?? '');
-    }
+    if (run) setForm(fromDecodeOptions(run.options ?? {}));
   }
   const pageItems: PageAction[] = loaded && sources.length > 0
     ? [{ id: 'check-settings', label: t('check.settings'), onSelect: openSettings }, ...(run ? [{ id: 'check-source-details', label: t('check.sourceDetails'), onSelect: () => setSourceDetailsOpen(true) }] : []), ...items]
@@ -336,12 +331,25 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             <FormGrid className="lg:grid-cols-[auto_1fr]" testId="check-source-form">
               <FieldLabel htmlFor="check-source">{t('check.source')}</FieldLabel>
               <FieldCell>
-                <Select value={sourceId} disabled={starting} onValueChange={(v) => pickSource(v, runs, references)}>
+                <Select value={sourceId} disabled={locked} onValueChange={(v) => pickSource(v, runs, references)}>
                   <SelectTrigger id="check-source" data-testid="check-source" data-value={sourceId} className="w-full min-w-0">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {sources.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </FieldCell>
+              {/* The reference sits under the source, the same kind of control, on while Source is. */}
+              <FieldLabel htmlFor="check-reference">{t('check.reference')}</FieldLabel>
+              <FieldCell>
+                <Select value={referenceShown} disabled={locked} onValueChange={pickReference}>
+                  <SelectTrigger id="check-reference" data-testid="check-reference" data-value={referenceShown} className="w-full min-w-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_REFERENCE} data-value={NO_REFERENCE}>{t('check.noReference')}</SelectItem>
+                    {references.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </FieldCell>
@@ -384,10 +392,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                   <dd className="m-0 font-medium text-foreground [overflow-wrap:anywhere]">{run.options?.[key] || t('value.none')}</dd>
                 </div>
               ))}
-              <div className="flex min-w-0 flex-wrap gap-x-2">
-                <dt>{t('check.reference')}</dt>
-                <dd className="m-0 font-medium text-foreground [overflow-wrap:anywhere]">{run.referenceCopyId ? nameOfCopy(run.referenceCopyId) : t('check.noReference')}</dd>
-              </div>
             </dl>
             {run.status === 'waiting' && run.waiting ? (
               <Note tone="muted" testId="check-waiting">{t('check.waiting', { n: formatNumber(run.waiting.attempt), since: formatTime(run.waiting.since) })}</Note>
@@ -444,18 +448,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             <Note tone="muted">{t('check.help')}</Note>
             <Note tone="muted">{t(live ? 'check.locked' : 'check.settingsHelp')}</Note>
             <FormGrid testId="check-form" className="lg:grid-cols-[auto_1fr]">
-              <FieldLabel htmlFor="check-reference">{t('check.reference')}</FieldLabel>
-              <FieldCell>
-                <Select value={referenceShown} disabled={locked} onValueChange={pickReference}>
-                  <SelectTrigger id="check-reference" data-testid="check-reference" data-value={referenceShown} className="w-full min-w-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NO_REFERENCE} data-value={NO_REFERENCE}>{t('check.noReference')}</SelectItem>
-                    {references.map((c) => <SelectItem key={c.id} value={c.id} data-value={c.id}>{nameOf(c.connectorId)}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </FieldCell>
               {FIELDS.map((f) => {
                 const problem = wrong[f.key];
                 const id = `check-opt-${f.key}`;

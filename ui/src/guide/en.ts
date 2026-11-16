@@ -16,8 +16,8 @@ export const en: Guide = {
       blocks: [
         { para: ['This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: ', { ui: 'check.site.tanzania' }, '. A site with no profile cannot be checked until one is added to the plugin.'] },
         { steps: [
-          ['Add a SQL Server connector for the lab system’s database. The lab system copy reads it.'],
-          ['If the site has an old repository, add a SQL Server connector for it too. The OpenLDR v1 copy reads it.'],
+          ['Add a SQL Server connector for the lab system’s database. The source copy reads it.'],
+          ['If the site has an old repository, add a SQL Server connector for it too. The reference copy reads it.'],
           ['Open ', { studio: 'Settings' }, ', then ', { studio: 'Connectors' }, '.'],
           ['In the row menu of each connector, choose ', { studio: 'Plugin access' }, ' and allow this plugin.'],
         ] },
@@ -28,7 +28,7 @@ export const en: Guide = {
     {
       id: 'copy-source',
       title: 'Copy the lab system',
-      lead: 'Do this first. A check needs a finished lab system copy.',
+      lead: 'Do this first. A check needs a finished source copy.',
       blocks: [
         { steps: [
           ['Open the ', { ui: 'tab.copy' }, ' tab.'],
@@ -57,40 +57,40 @@ export const en: Guide = {
           ['In ', { ui: 'options.requestIdPrefix' }, ', type the start of the request ids to copy, such as ', { code: 'ABC' }, '.'],
           ['Open the dots menu at the top of the sheet and select ', { ui: 'copy.start' }, '.'],
         ] },
-        { result: ['a new row shows ', { ui: 'options.role.reference' }, ' under ', { ui: 'copy.col.kind' }, '.'] },
+        { result: ['a new row shows ', { ui: 'check.reference' }, ' under ', { ui: 'copy.col.kind' }, '.'] },
         { para: ['When the site has no reference, choose ', { ui: 'check.noReference' }, ' when you run the check. Nothing is then compared, and a request that is not held back is labelled ', { ui: 'label.unchecked' }, '.'] },
       ],
     },
     {
       id: 'run-check',
       title: 'Run a check',
-      lead: 'The check reads a finished lab system copy and has the plugin decode each request. It saves the requests that pass and holds back the rest.',
+      lead: 'The check reads a finished source copy and has the plugin decode each request. It saves the requests that pass and holds back the rest.',
       blocks: [
         { steps: [
           ['Open the ', { ui: 'tab.check' }, ' tab.'],
-          ['Under ', { ui: 'check.source' }, ', choose the lab system copy. Only finished copies are offered.'],
+          ['Under ', { ui: 'check.source' }, ', choose the source copy. Only finished copies are offered.'],
+          ['Under ', { ui: 'check.reference' }, ', choose the reference copy, or ', { ui: 'check.noReference' }, '.'],
           ['Open the dots menu on the tab line and select ', { ui: 'check.settings' }, '.'],
-          ['Under ', { ui: 'check.reference' }, ', choose the OpenLDR v1 copy, or ', { ui: 'check.noReference' }, '.'],
           ['Under ', { ui: 'check.opt.site' }, ', choose your site’s profile. The page offers only the profiles the plugin has.'],
           ['Type the ', { ui: 'check.opt.labCode' }, '. The ', { ui: 'check.opt.labName' }, ' is optional.'],
           ['In ', { ui: 'check.opt.tz' }, ', type the laboratory’s offset from UTC, such as ', { code: '+03:00' }, '.'],
-          ['Check that ', { ui: 'check.opt.requestIdPrefix' }, ' is the prefix the OpenLDR v1 copy was made with. The page fills it in when you choose that copy.'],
+          ['Check that ', { ui: 'check.opt.requestIdPrefix' }, ' is the prefix the reference copy was made with. The page fills it in when you choose that copy.'],
           ['Open the dots menu at the top of the sheet and select ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['the status line shows ', { ui: 'check.status.running' }, ' and how many requests are read, then ', { ui: 'check.status.completed' }, '.'] },
         { para: ['If the old repository writes the place of care with the district first, choose ', { ui: 'check.poc.district_facility_ward' }, ' under ', { ui: 'check.opt.pocFormat' }, ' before you start.'] },
         { para: ['To stop a check, open the dots menu on the tab line and select ', { ui: 'check.stop' }, '. It stops after the page of requests it is reading.'] },
-        { para: ['Once a check has stopped, finished or failed, the menu offers ', { ui: 'check.restart' }, ' in place of ', { ui: 'check.start' }, '. It runs the check again over the same lab system copy, with the options in the form. The source database is not read again. A request that passes this time is saved and leaves the held list.'] },
+        { para: ['Once a check has stopped, finished or failed, the menu offers ', { ui: 'check.restart' }, ' in place of ', { ui: 'check.start' }, '. It runs the check again over the same source copy, with the options in the form. The source database is not read again. A request that passes this time is saved and leaves the held list.'] },
       ],
     },
     {
       id: 'read-counts',
       title: 'Read the counts',
-      lead: 'The counts belong to the selected testing laboratory, or to the whole source when All laboratories is selected.',
+      lead: 'The counts cover the whole source copy, or one testing laboratory when you choose one.',
       blocks: [
-        { para: ['Tap ', { ui: 'check.lab.label' }, ' to find and select a testing laboratory on desktop or phone. Choose ', { ui: 'check.lab.all' }, ' for source-wide totals. ', { ui: 'check.lab.unassigned' }, ' keeps requests with no testing laboratory code separate. If this check has no laboratory breakdown, the page shows source-wide totals only.'] },
+        { para: ['A ', { ui: 'check.lab.label' }, ' picker appears above the counts only when OpenLDR reports counts for each testing laboratory. Tap it to find and select a laboratory on desktop or phone. Choose ', { ui: 'check.lab.all' }, ' for the totals of the whole source. ', { ui: 'check.lab.unassigned' }, ' keeps requests with no testing laboratory code separate. Without those counts, the page shows the totals of the whole source and no picker.'] },
         { terms: [
-          { term: [{ ui: 'check.count.read' }], text: ['The check has read this many requests from the lab system copy so far.'] },
+          { term: [{ ui: 'check.count.read' }], text: ['The check has read this many requests from the source copy so far.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['These requests passed and are saved in OpenLDR.'] },
           { term: [{ ui: 'check.count.held' }], text: ['These requests are not saved. Each is kept, with why, on the ', { ui: 'tab.held' }, ' tab.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['The plugin could not decode these requests. Each is listed on the ', { ui: 'tab.held' }, ' tab with an error code.'] },
@@ -113,7 +113,7 @@ export const en: Guide = {
       blocks: [
         { steps: [
           ['Open the ', { ui: 'tab.held' }, ' tab.'],
-          ['In the first list above the table, choose the lab system copy.'],
+          ['In the first list above the table, choose the source copy.'],
           ['To see one reason only, choose it in the second list, such as ', { ui: 'label.held_check' }, ' or ', { ui: 'held.filter.error' }, '.'],
           ['Select a request id in the ', { ui: 'held.col.request' }, ' column.'],
           ['Read the ', { ui: 'held.findings' }, '. Each has a severity, a message and the values it saw.'],
@@ -167,7 +167,7 @@ export const en: Guide = {
         { steps: [
           ['Ask an admin to install the new version of the plugin.'],
           ['Open the ', { ui: 'tab.check' }, ' tab.'],
-          ['Under ', { ui: 'check.source' }, ', choose the lab system copy.'],
+          ['Under ', { ui: 'check.source' }, ', choose the source copy.'],
           ['Open the dots menu on the tab line and select ', { ui: 'check.restart' }, '.'],
         ] },
         { result: ['the check runs again over the same copy. A request that passes now is saved.'] },

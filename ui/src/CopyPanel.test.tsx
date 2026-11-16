@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMockOpenldr, type PluginCopyRun } from '@openldr/plugin-ui-sdk';
 import { App } from './App';
 import { resetLocale } from './i18n';
-import { blurToBody, chooseOption, focusOn, pressMenu, pressOutside, valueOf } from './testing/ui';
+import { blurToBody, chooseOption, focusOn, pressMenu, pressOutside, readOptions, valueOf } from './testing/ui';
 
 // Layer proven here: the Copy tab's own logic against the SDK mock, in jsdom. Not proven: the
 // real broker, the iframe sandbox, CSS layout at phone width, or a database. The browser check
@@ -836,9 +836,9 @@ describe('what this copy is', () => {
     expect(valueOf(byId('opt-role'))).toBe('source');
     expect(query('opt-v1Db')).toBeNull();
     expect(query('opt-requestIdPrefix')).toBeNull();
-    // One plain sentence for each choice.
-    expect(byId('copy-sheet').textContent).toMatch(/Lab system, to import: the lab system’s records/);
-    expect(byId('copy-sheet').textContent).toMatch(/OpenLDR v1, to compare: the old repository’s records/);
+    // P5: the two choices say which is which; no second sentence repeats them.
+    expect(readOptions(byId('opt-role')).map(([, text]) => text)).toEqual(['Source: the lab system’s database, to import', 'Reference: OpenLDR v1, to compare']);
+    expect(byId('copy-sheet').textContent).not.toMatch(/Lab system, to import|OpenLDR v1, to compare|the old repository’s records/);
     sheetStart();
     await waitFor(() => expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: {} }));
   });
@@ -866,7 +866,7 @@ describe('what this copy is', () => {
     const live = copy({ options: { role: 'reference', requestIdPrefix: 'TZDISA' }, sets: { twins: { keys: 812, rows: 900, bytes: 1, skipped: 0, done: false } }, setOrder: ['twins'] });
     setup({ list: async () => [live], status: async () => live });
     await openCopy();
-    expect(byId('copy-kind-cp1').textContent).toBe('OpenLDR v1, to compare');
+    expect(byId('copy-kind-cp1').textContent).toBe('Reference');
     // A reference copy's requests are its twins.
     expect(byId('copy-requests-cp1').textContent).toBe('812');
     rowMenu();
@@ -883,7 +883,7 @@ describe('the table of copies and the sheet (fix round 1)', () => {
   it('draws the empty state with what a copy is, when there is no copy yet', async () => {
     setup();
     await openCopy();
-    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished lab system copy/);
+    expect(byId('copy-empty').textContent).toMatch(/No copy yet.*own disk.*finished source copy/);
     expect(query('copy-table')).toBeNull();
     expect(byId('copy-intro').textContent).toMatch(/Each connector holds one copy/);
   });
@@ -956,5 +956,18 @@ describe('connector selection after copies exist', () => {
     expect(byId('copy-sheet').textContent).toContain('Source SQL Server');
     expect(document.getElementById('copy-open-connector')).toBeTruthy();
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+// P5: one pair of names on the whole page, said once where a person first meets them.
+describe('Source and Reference on the Copy tab (P5)', () => {
+  it('badges each copy Source or Reference, under the line that says which is which', async () => {
+    const src = copy({ status: 'completed' });
+    const ref = copy({ id: 'cp2', connectorId: 'ms2', status: 'completed', options: { role: 'reference', requestIdPrefix: 'TZDISA' } });
+    setup({ list: async () => [src, ref] }, [ms, other]);
+    await openCopy();
+    expect(byId('copy-kind-cp1').textContent).toBe('Source');
+    expect(byId('copy-kind-cp2').textContent).toBe('Reference');
+    expect(byId('copy-intro').textContent).toBe('A source copy holds the lab system’s records, which are imported. A reference copy holds OpenLDR v1’s records, which the check compares them with. Each connector holds one copy.');
   });
 });

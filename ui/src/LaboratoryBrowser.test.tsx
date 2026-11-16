@@ -31,12 +31,22 @@ async function choose(name: string) {
 beforeEach(() => resetLocale());
 
 describe('laboratory browser', () => {
-  it('labels legacy totals as all laboratories instead of inferring a lab from decode settings', async () => {
+  // P5: the operator asked to remove the notice about source-wide totals. With no per-laboratory
+  // counts from the server, the picker has nothing to offer, so nothing of it is drawn.
+  it('draws no picker and no notice when the server sends no per-laboratory counts, and never infers a lab from decode settings', async () => {
     await open(checkRun({ status: 'completed' }) as ReturnType<typeof grouped>);
-    expect(screen.getByTestId('check-lab-current').textContent).toBe('All laboratories');
-    expect(screen.getByTestId('check-lab-unavailable').textContent).toContain('source-wide totals');
+    expect(screen.queryByTestId('check-lab-picker')).toBeNull();
+    expect(screen.queryByTestId('check-lab-current')).toBeNull();
+    expect(screen.queryByTestId('check-lab-unavailable')).toBeNull();
+    expect(screen.getByTestId('check-laboratory-browser').textContent).not.toMatch(/source-wide totals|Individual laboratory|Laboratory/);
     expect(screen.queryByRole('button', { name: /Select TDS/ })).toBeNull();
     expect(screen.getByTestId('check-count-saved').textContent).toContain('17,204');
+  });
+
+  it('draws the picker when the server sends per-laboratory counts', async () => {
+    await open();
+    expect(screen.getByTestId('check-lab-picker')).toBeTruthy();
+    expect(screen.queryByTestId('check-lab-unavailable')).toBeNull();
   });
 
   it('switches counts and outcome labels between laboratories and the source total', async () => {
