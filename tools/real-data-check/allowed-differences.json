@@ -673,7 +673,26 @@
       ".lab_results[].rpt_units",
       ".lab_results[].source_test_code",
       ".lab_results[].text_value",
-      ".susceptibility_tests[].isolate_index"
+      ".susceptibility_tests[#len]",
+      ".susceptibility_tests[].antibiotic_code.concept_class",
+      ".susceptibility_tests[].antibiotic_code.concept_code",
+      ".susceptibility_tests[].antibiotic_code.datatype",
+      ".susceptibility_tests[].antibiotic_code.display_name",
+      ".susceptibility_tests[].antibiotic_code.system_id",
+      ".susceptibility_tests[].disk_potency",
+      ".susceptibility_tests[].guideline",
+      ".susceptibility_tests[].guideline_version",
+      ".susceptibility_tests[].isolate_index",
+      ".susceptibility_tests[].obr_set_id",
+      ".susceptibility_tests[].quantitative_value",
+      ".susceptibility_tests[].raw_result.decoded_value",
+      ".susceptibility_tests[].raw_result.panel_index",
+      ".susceptibility_tests[].raw_result.units",
+      ".susceptibility_tests[].result_numeric",
+      ".susceptibility_tests[].result_raw",
+      ".susceptibility_tests[].source_test_code",
+      ".susceptibility_tests[].susceptibility_value",
+      ".susceptibility_tests[].test_method"
     ]
   },
   {

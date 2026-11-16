@@ -192,14 +192,21 @@ const ownAllowed = join(here, 'allowed-differences.json');
  * Writes a made-up <dir>/dict.json. One parameter row per { code, context }: a 122-byte record
  * with the code at bytes 4 to 10, NUL after it, and the context at byte 121.
  */
-function writeDict(d, params) {
-  const parameters = params.map(({ code, context }) => {
-    const record = Buffer.alloc(122);
+/**
+ * A dict.json of `params`, each { code, context, description, units } at bytes 4, 121, 12 and 126
+ * of its record, and `comments`, each [context, code, description].
+ */
+function writeDict(d, params, comments = []) {
+  const parameters = params.map(({ code, context, description = '', units = '' }) => {
+    const record = Buffer.alloc(140);
     record.write(code, 4, 'latin1');
+    record.write(description, 12, 'latin1');
     record[121] = context;
+    record.write(units, 126, 'latin1');
     return { CODE: code, PARMDICT_STATUS: record.toString('base64') };
   });
-  writeFileSync(join(d, 'dict.json'), JSON.stringify({ parameters }));
+  const rows = comments.map(([context, code, description]) => ({ CONTEXT: context, CODE: code, DESCRIPTION: description }));
+  writeFileSync(join(d, 'dict.json'), JSON.stringify({ parameters, comments: rows }));
 }
 
 /** runOf, with a dict.json that holds FXC10 at context 10 and FXN01 at context 0. */
@@ -2180,12 +2187,16 @@ const STILL = {
 };
 
 const RUNS_STAGES = ['observations', 'audit', 'payload', 'fhir'];
-/** One request of `c`, its plugin side changed by `edit`, compared with the own allowed file. */
-function runsRun(c, edit = () => {}, { reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows([1, 2]) } = {}) {
+/**
+ * One request of `c`, its plugin side changed by `edit`, compared with the own allowed file.
+ * `dict`, when given, is the dictionary's { params, comments } (`writeDict`).
+ */
+function runsRun(c, edit = () => {}, { reg = c.reg ?? ordersReg(2), tests = c.tests ?? testRows([1, 2]), dict = c.dict } = {}) {
   const plugin = structuredClone(c.plugin);
   edit(plugin);
   const also = Object.fromEntries(RUNS_STAGES.slice(1).map((s) => [s, { ts: c.tool[s], rs: plugin[s] }]));
   const d = runWithDict([{ key: 'ZZFIX00001', ts: c.tool.observations, rs: plugin.observations, reg, tests, also }], { stage: 'observations' });
+  if (dict) writeDict(d, dict.params, dict.comments);
   return compareWith(d, ownAllowed);
 }
 const stageBlock = (out, stage) => out.split('== stage ').find((b) => b.startsWith(`${stage} ==`)) ?? '';
@@ -2427,8 +2438,10 @@ test('runs-per-order: the isolates are worked out again', () => {
   failsAt(runsRun(ISOLATES, (p) => {
     p.payload.isolates[0].obr_set_id = 2;
   }), 'payload');
+  // A type the tool never wrote for a bacterium: bacteria to fungus or parasite is the change of
+  // organism-stems, which that rule decides.
   failsAt(runsRun(ISOLATES, (p) => {
-    p.payload.isolates[0].organism_type = 'fungus';
+    p.payload.isolates[0].organism_type = 'none';
   }), 'payload');
   failsAt(runsRun(ISOLATES, (p) => {
     p.fhir.resources[7].basedOn = [{ reference: 'ServiceRequest/R-obr2' }];
@@ -2573,6 +2586,281 @@ test('runs-per-order with an estimated date of birth: the mark and the runs fact
   });
   assert.equal(first.status, 1, first.stdout);
   assert.match(stageBlock(first.stdout, 'fhir'), /not held: 1 requests/);
+});
+
+// ---- runs-per-order beside the rules of other faults ----
+//
+// The shapes of the real-data check where the runs rule did not hold and the plugin was right
+// (`runs-real-report.md`), rebuilt with made-up values. In each a request in the runs gate also
+// holds a value another fault's fix moves, or a part its moved runs change that the rule now works
+// out again: a finding that counts the kept results, the documentation, a susceptibility test, an
+// isolate of a code the tool showed none of. Each passes when the plugin is right and fails when
+// one value is wrong.
+
+/** The dictionary of these cases: parameters with their context, description and units, and one organism. */
+const RUNS_DICT = {
+  params: [
+    { code: 'FXC10', context: 10 }, { code: 'FXN01', context: 0, description: 'Made up count' },
+    { code: 'FXQ01', context: 77, description: 'Made up question' }, { code: 'FXAB1', context: 79, description: 'Made up antibiotic disk', units: 'mm' },
+    { code: 'ORGS', context: 50, description: 'Made up organism' },
+  ],
+  comments: [[50, 'FXECO', 'Made up rod bacterium']],
+};
+const SEVERITIES = ['info', 'warn', 'error'];
+/** `side` with `extra` findings after its own, or before them with `first`, in the audit and the payload's block. */
+function withFindings(side, extra, first = false) {
+  const s = structuredClone(side);
+  const list = first ? [...extra, ...s.audit.anomalies] : [...s.audit.anomalies, ...extra];
+  const worst = list.map((a) => a.severity).sort((a, b) => SEVERITIES.indexOf(b) - SEVERITIES.indexOf(a))[0] ?? null;
+  s.audit.anomalies = list;
+  s.audit.max_severity = worst;
+  s.payload.data_quality = { max_severity: worst, audited_at: NOW, anomalies: structuredClone(list) };
+  return s;
+}
+
+// A finding about run 2, which both sides keep, in the tool's old wording and the plugin's neutral
+// one (neutral-messages). The tool also lists run 1 as dropped.
+const numericFinding = (clause) => ({
+  class: 'result_unrealistic_numeric', severity: 'warn', message: `Numeric observation "FXN01" has value 2 ${clause}`, panel_code: 'FXP01',
+  observation_code: 'FXN01', details: { value: '2', numeric_value: 2, param_description: 'Made up count', param_units: 'zzunits' },
+});
+const OLD_NUMERIC = 'outside plausible range \u2014 likely uninitialised-float garbage from a misdecoded DISA blob slot.';
+const NEW_NUMERIC = 'outside the plausible range. The source record likely holds an unset number here.';
+const WORDED = { tool: withFindings(TWICE.tool, [numericFinding(OLD_NUMERIC)]), plugin: withFindings(TWICE.plugin, [numericFinding(NEW_NUMERIC)]) };
+
+test('runs-per-order: a finding the neutral wording changes is decided by that rule', () => {
+  const ok = runsRun(WORDED);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  // One word more in the audit, or another value in the payload's block.
+  failsAt(runsRun(WORDED, (p) => {
+    p.audit.anomalies[0].message += ' Made up.';
+  }), 'audit');
+  failsAt(runsRun(WORDED, (p) => {
+    p.payload.data_quality.anomalies[0].details.value = '3';
+  }), 'payload');
+});
+
+// The panel says blood and the specimen urine, so the panel's finding counts its kept results:
+// 1 on the tool's side, 2 on the plugin's, which keeps both runs, each in its own wording.
+const mismatch = (count, words) => ({
+  class: 'panel_specimen_mismatch', severity: 'warn',
+  message: `Panel "Made up blood culture" implies blood but the recorded specimen "Made up urine sample" is urine; the panel has ${count} resulted observation(s), so the test was performed${words}`,
+  panel_code: 'FXP01',
+  details: {
+    panel_description: 'Made up blood culture', panel_kinds: ['blood'], specimen_code: 'FXSUR', specimen_description: 'Made up urine sample',
+    specimen_kinds: ['urine'], corroborated: true, observation_count: count,
+  },
+});
+const TOOL_WORDS = ' \u2014 likely DISA\'s single-specimen-per-request limitation. Migrating with the recorded specimen.';
+const PLUGIN_WORDS = '. The source system records one specimen per request. Migrating with the recorded specimen.';
+const COUNTED = { tool: withFindings(TWICE.tool, [mismatch(1, TOOL_WORDS)], true), plugin: withFindings(TWICE.plugin, [mismatch(2, PLUGIN_WORDS)], true) };
+
+test('runs-per-order: a finding that counts the kept results is counted again', () => {
+  const ok = runsRun(COUNTED);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  // One result too many, the tool's count kept, or the count right and the message not.
+  failsAt(runsRun(COUNTED, (p) => {
+    p.audit.anomalies[0].details.observation_count = 3;
+  }), 'audit');
+  failsAt(runsRun(COUNTED, (p) => {
+    p.payload.data_quality.anomalies[0] = mismatch(1, PLUGIN_WORDS);
+  }), 'payload');
+  failsAt(runsRun(COUNTED, (p) => {
+    p.audit.anomalies[0].message = mismatch(1, PLUGIN_WORDS).message;
+  }), 'audit');
+});
+
+// A question (FXQ01, context 77) answered in each run: documentation, so no lab result, and the
+// form's answers in FHIR. The plugin keeps both runs, so its form answers both.
+const ANSWERS = { 1: 'yes', 2: 'no' };
+const questionObs = (index) => ({ ...runObs(index), paramCode: 'FXQ01', paramDesc: 'Made up question', value: ANSWERS[index], valueStr: ANSWERS[index], rawValue: '', type: '\u0005' });
+/**
+ * One side of the question request: the kept runs, the dropped ones, each order's status, the
+ * form's `authored`, and the runs that hold an answer.
+ */
+function formSide(kept, dropped, statuses, authored = '2019-03-05T09:20:00+03:00', all = [1, 2]) {
+  const side = runsSide({ all, kept: [], dropped, statuses, results: [] });
+  side.observations.all = all.map(questionObs);
+  side.observations.kept = kept.map(questionObs);
+  side.audit.scanned_observations = kept.length;
+  side.payload.patient = { patient_guid: 'R' };
+  for (const lr of side.payload.lab_requests) lr.request_id = 'R';
+  side.fhir.resources.push(
+    { resourceType: 'Questionnaire', id: 'FXP01', url: 'urn:openldr:form:FXP01', name: 'FXP01', status: 'active' },
+    {
+      resourceType: 'QuestionnaireResponse', id: 'R-FXP01', status: 'completed', questionnaire: 'urn:openldr:form:FXP01', subject: { reference: 'Patient/R' },
+      authored, basedOn: [{ reference: 'ServiceRequest/R-obr1' }],
+      item: kept.map((i) => ({ linkId: 'FXQ01', text: 'Made up question', answer: [{ valueString: ANSWERS[i] }] })),
+    },
+  );
+  return side;
+}
+const FORM = { tool: formSide([2], [[1, 2]], ['I', 'F']), plugin: formSide([1, 2], [], ['F', 'F']), dict: RUNS_DICT };
+
+test('runs-per-order: the documentation of a moved run is worked out again', () => {
+  const ok = runsRun(FORM);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  const response = (p) => p.fhir.resources.find((x) => x.resourceType === 'QuestionnaireResponse');
+  // Run 1's answer wrong or missing, or the tool's form kept.
+  failsAt(runsRun(FORM, (p) => {
+    response(p).item[0].answer[0].valueString = 'maybe';
+  }), 'fhir');
+  failsAt(runsRun(FORM, (p) => {
+    response(p).item.shift();
+  }), 'fhir');
+  failsAt(runsRun(FORM, (p) => {
+    response(p).item = structuredClone(response(FORM.tool).item);
+  }), 'fhir');
+  // The tool's own form not what its kept runs give.
+  failsAt(runsRun({ ...FORM, tool: formSide([2], [[1, 2]], ['I', 'F'], '2019-03-05T09:21:00+03:00') }), 'fhir');
+});
+
+// Nothing moves: run 1 has no result. The received date has no time (00:00), so the form's
+// `authored` is that date with no time, where the tool fell back to the registered time
+// (date-with-no-time).
+const RECEIVED_ZERO = regRecord([[187, [...Buffer.from('FXP01')]], [194, [...Buffer.from('FXP01')]], [666, MARCH_5], [154, [0, 0]], [126, MARCH_5], [132, [30, 9]]]);
+const FORM_DATE = {
+  tool: formSide([2], [], ['I', 'F'], '2019-03-05T09:30:00+03:00', [2]), plugin: formSide([2], [], ['I', 'F'], '2019-03-05', [2]), dict: RUNS_DICT, reg: RECEIVED_ZERO,
+};
+
+test('runs-per-order: a date of the documentation is decided by the rule of dates with no time', () => {
+  const ok = runsRun(FORM_DATE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  assert.match(stageBlock(ok.stdout, 'fhir'), /allowed date-with-no-time: requests 1, fields 1/);
+  failsAt(runsRun(FORM_DATE, (p) => {
+    p.fhir.resources.find((x) => x.resourceType === 'QuestionnaireResponse').authored = '2019-03-06';
+  }), 'fhir');
+});
+
+// An organism and an antibiotic read S in each run. The plugin keeps both runs, so run 1 brings
+// its own isolate and its own susceptibility test.
+const susceptible = (index) => ({ ...runObs(index), orderIndex: 1, paramCode: 'FXAB1', paramDesc: 'Made up antibiotic disk', value: 'Susceptible', valueStr: 'Susceptible', rawValue: 'S', type: '\u0003' });
+const INTERPRETATION = 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation';
+/**
+ * One side of a request with an organism in the runs `organisms` and an antibiotic in each run
+ * when `antibiotic`. `linked` is each kept run as [run, order], `dropped` and `statuses` as runsSide.
+ */
+function microSide({ linked, dropped, statuses, organisms = [1, 2], antibiotic = true }) {
+  const side = runsSide({ all: [1, 2], kept: [], dropped, statuses, results: [] });
+  const run = (i) => [organisms.includes(i) ? orgObs(i) : runObs(i), ...(antibiotic ? [susceptible(i)] : [])];
+  side.observations.all = [1, 2].flatMap(run);
+  side.observations.kept = linked.flatMap(([i]) => run(i));
+  side.audit.scanned_observations = side.observations.kept.length;
+  const isolates = linked.filter(([i]) => organisms.includes(i)).map(([i, obr], n) => ({
+    isolate_index: n + 1, obr_set_id: obr, source_test_code: 'FXP01',
+    organism_code: { system_id: 'DEFAULT_ORG', concept_code: 'FXECO', display_name: ORGANISM, concept_class: 'organism', datatype: 'coded' },
+    organism_type: 'bacteria', isolate_number: String(n + 1), serotype: null, patient_age_days: null, patient_sex: null, ward: null,
+    ward_type: null, origin: null, beta_lactamase: null, esbl: null, carbapenemase: null, mrsa_screen: null, inducible_clinda: null,
+    custom_fields: null, raw_result: { panel_index: i, order_index: 0 },
+  }));
+  const near = (i) => isolates.length ? isolates.reduce((a, b) => (Math.abs(b.raw_result.panel_index - i) < Math.abs(a.raw_result.panel_index - i) ? b : a)).isolate_index : null;
+  const own = (i) => isolates.find((x) => x.raw_result.panel_index === i)?.isolate_index ?? null;
+  const results = linked.flatMap(([i, obr]) => [
+    organisms.includes(i)
+      ? { source_test_code: 'FXP01', obr_set_id: obr, obx_set_id: 1, observation_code: { concept_code: 'ORGS' }, result_value: ORGANISM, numeric_value: null, coded_value: 'FXECO', isolate_index: own(i), raw_result: { disa_type_code: 3, raw_value: 'FXECO' } }
+      : { ...labResult(i, obr) },
+    ...(antibiotic ? [{ source_test_code: 'FXP01', obr_set_id: obr, obx_set_id: 2, observation_code: { concept_code: 'FXAB1' }, result_value: 'Susceptible', numeric_value: null, coded_value: 'S', isolate_index: near(i), raw_result: { disa_type_code: 3, raw_value: 'S' } }] : []),
+  ]);
+  const tests = antibiotic ? linked.map(([i, obr]) => ({
+    isolate_index: near(i), obr_set_id: obr, source_test_code: 'FXP01',
+    antibiotic_code: { system_id: 'DEFAULT_ABX', concept_code: 'FXAB1', display_name: 'Made up antibiotic disk', concept_class: 'antibiotic', datatype: 'coded' },
+    test_method: 'DISK', disk_potency: null, result_raw: 'Susceptible', result_numeric: null, susceptibility_value: 'S', quantitative_value: null,
+    guideline: 'CLSI', guideline_version: null, raw_result: { units: 'mm', panel_index: i, decoded_value: 'Susceptible' },
+  })) : [];
+  Object.assign(side.payload, { lab_results: results, isolates, susceptibility_tests: tests });
+  const value = (x) => (x.coded_value ? { valueCodeableConcept: { coding: [{ code: x.coded_value, display: x.result_value }], text: x.result_value } } : { valueQuantity: { value: x.numeric_value } });
+  const obs = results.map((x, n) => ({
+    resourceType: 'Observation', id: `R-obs-${n + 1}`, status: 'final', code: { coding: [{ code: x.observation_code.concept_code }] },
+    identifier: [{ system: 'urn:openldr:obx-set-id', value: String(x.obx_set_id) }], basedOn: [{ reference: `ServiceRequest/R-obr${x.obr_set_id}` }],
+    effectiveDateTime: EFFECTIVE, ...value(x),
+  }));
+  const asts = tests.map((t, n) => ({
+    resourceType: 'Observation', id: `R-ast-${n + 1}`, status: 'final',
+    code: { coding: [{ system: 'urn:openldr:default_abx', code: 'FXAB1', display: 'Made up antibiotic disk' }], text: 'Made up antibiotic disk' },
+    basedOn: [{ reference: `ServiceRequest/R-obr${t.obr_set_id}` }], effectiveDateTime: EFFECTIVE,
+    interpretation: [{ coding: [{ system: INTERPRETATION, code: 'S' }] }], valueString: 'Susceptible', method: { text: 'DISK' }, note: [{ text: 'CLSI' }],
+  }));
+  const isos = isolates.map((iso) => {
+    const members = tests.map((t, n) => [t, n]).filter(([t]) => t.isolate_index === iso.isolate_index).map(([, n]) => ({ reference: `Observation/R-ast-${n + 1}` }));
+    return {
+      resourceType: 'Observation', id: `R-iso-${iso.isolate_index}`, status: 'final',
+      code: { coding: [{ system: 'http://loinc.org', code: '634-6', display: 'Bacteria identified' }, { system: 'urn:openldr:default_test', code: 'FXP01' }], text: 'Bacteria identified' },
+      basedOn: [{ reference: `ServiceRequest/R-obr${iso.obr_set_id}` }], effectiveDateTime: EFFECTIVE,
+      valueCodeableConcept: { coding: [{ system: 'urn:openldr:default_org', code: 'FXECO', display: ORGANISM }], text: ORGANISM },
+      ...(members.length ? { hasMember: members } : {}),
+    };
+  });
+  const head = side.fhir.resources;
+  for (const dr of head.filter((x) => x.resourceType === 'DiagnosticReport')) {
+    const refs = [...obs, ...isos].filter((x) => x.basedOn[0].reference === `ServiceRequest/${dr.id}`).map((x) => ({ reference: `Observation/${x.id}` }));
+    if (refs.length) dr.result = refs;
+  }
+  side.fhir.resources = [...head, ...obs, ...isos, ...asts];
+  return side;
+}
+const TESTED = {
+  tool: microSide({ linked: [[2, 2]], dropped: [[1, 2]], statuses: ['I', 'F'] }), plugin: microSide({ linked: [[1, 1], [2, 2]], dropped: [], statuses: ['F', 'F'] }), dict: RUNS_DICT,
+};
+TESTED.tool.observations.superseded[0].observationCount = 2;
+TESTED.tool.audit.anomalies[0] = { ...droppedFinding(1, 2), message: 'Panel "FXP01" iteration 1 (2 observations) was superseded by iteration 2.', details: { ...droppedFinding(1, 2).details, observation_count: 2 } };
+TESTED.tool.payload.data_quality.anomalies = structuredClone(TESTED.tool.audit.anomalies);
+
+test('runs-per-order: a susceptibility test a moved run brings is worked out again', () => {
+  const ok = runsRun(TESTED);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  assert.match(stageBlock(ok.stdout, 'payload'), /allowed runs-per-order: requests 1/);
+  const ast = (p) => p.fhir.resources.find((x) => x.id === 'R-ast-1');
+  // Run 1's test reads R, names the other isolate or order, or is missing; its FHIR resource
+  // reads otherwise.
+  failsAt(runsRun(TESTED, (p) => {
+    p.payload.susceptibility_tests[0].susceptibility_value = 'R';
+  }), 'payload');
+  failsAt(runsRun(TESTED, (p) => {
+    p.payload.susceptibility_tests[0].isolate_index = 2;
+  }), 'payload');
+  failsAt(runsRun(TESTED, (p) => {
+    p.payload.susceptibility_tests[0].obr_set_id = 2;
+  }), 'payload');
+  failsAt(runsRun(TESTED, (p) => {
+    p.payload.susceptibility_tests.shift();
+  }), 'payload');
+  failsAt(runsRun(TESTED, (p) => {
+    ast(p).valueString = 'Resistant';
+  }), 'fhir');
+  // The tool's own tests not what its kept runs give.
+  failsAt(runsRun({ ...TESTED, tool: { ...TESTED.tool, payload: { ...TESTED.tool.payload, susceptibility_tests: [] } } }), 'payload');
+});
+
+// The organism is in run 1 only, so the tool, which kept run 2, shows no isolate of its code. The
+// plugin keeps run 1, so its isolate's description and type come from the dictionary.
+const NEW_CODE = {
+  tool: microSide({ linked: [[2, 2]], dropped: [[1, 2]], statuses: ['I', 'F'], organisms: [1], antibiotic: false }),
+  plugin: microSide({ linked: [[1, 1], [2, 2]], dropped: [], statuses: ['F', 'F'], organisms: [1], antibiotic: false }),
+  dict: RUNS_DICT,
+};
+
+test('runs-per-order: an isolate of a code the tool showed none of is worked out from the dictionary', () => {
+  const ok = runsRun(NEW_CODE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  for (const stage of RUNS_STAGES) assert.match(stageBlock(ok.stdout, stage), runsNotHeld(0), stage);
+  // Another type the tool's classes never give this description, another organism, or no isolate.
+  failsAt(runsRun(NEW_CODE, (p) => {
+    p.payload.isolates[0].organism_type = 'none';
+  }), 'payload');
+  failsAt(runsRun(NEW_CODE, (p) => {
+    p.payload.isolates[0].organism_code.display_name = 'Made up other organism';
+  }), 'payload');
+  failsAt(runsRun(NEW_CODE, (p) => {
+    p.payload.isolates = [];
+  }), 'payload');
+  // The type is the tool's class of the dictionary's description: a yeast is a fungus, and the
+  // plugin's bacterium is then not the change organism-stems allows.
+  failsAt(runsRun({ ...NEW_CODE, dict: { ...RUNS_DICT, comments: [[50, 'FXECO', 'Made up yeast']] } }), 'payload');
 });
 
 // ---- the request-stage guards of the three date probes ----
@@ -2795,51 +3083,59 @@ test('explain: a text against a text at a value path gives its classes, never th
   assert.deepEqual(out.rows[0].paths.map(key).sort(), want.map(key).sort());
 });
 
-// The cause the explain option is for, shown on a made-up case and not fixed here. A request in
-// the runs gate where nothing moved, whose coded result the context fix (context-9-to-13) decodes
-// to its description. Outside the gate the same change is allowed. Inside it, the runs rule works
-// the kept list and the results out again from the tool's own values, so the plugin's decoded
-// value is refused there, and the request fails.
-const decodedAs = (side, value) => {
+// The cause the explain option was for, on a made-up case: a request in the runs gate where
+// nothing moved, whose coded result the context fix (context-9-to-13) decodes to its description.
+// The runs rule works the kept list and the results out again from the tool's own values, and the
+// context rule decides the decoded value on those, as it does outside the gate. `code` is the
+// result's parameter: FXC10 is at context 10 in the test dictionary, FXN01 at context 0.
+const decodedAs = (side, value, code = 'FXC10') => {
   const s = structuredClone(side);
-  const coded = (o) => ({ ...o, paramCode: 'FXC10', type: '\u0003', value, valueStr: value, rawValue: 'POS' });
+  const coded = (o) => ({ ...o, paramCode: code, type: '\u0003', value, valueStr: value, rawValue: 'POS' });
   s.observations.all = s.observations.all.map(coded);
   s.observations.kept = s.observations.kept.map(coded);
-  s.payload.lab_results = s.payload.lab_results.map((x) => ({ ...x, observation_code: { concept_code: 'FXC10' }, result_value: value, numeric_value: null, raw_result: { disa_type_code: 3, raw_value: 'POS' } }));
+  s.payload.lab_results = s.payload.lab_results.map((x) => ({
+    ...x, observation_code: { concept_code: code }, result_value: value, numeric_value: null, coded_value: 'POS',
+    raw_result: { disa_type_code: 3, ...(value === 'POS' ? {} : { raw_value: 'POS' }) },
+  }));
+  for (const x of s.fhir.resources.filter((r) => r.resourceType === 'Observation')) {
+    delete x.valueQuantity;
+    x.code = { coding: [{ code }] };
+    x.valueCodeableConcept = { coding: [{ code: 'POS', display: value }], text: value };
+  }
   return s;
 };
 const STILL_DECODED = { tool: decodedAs(STILL.tool, 'POS'), plugin: decodedAs(STILL.plugin, 'Made up ten positive') };
+const TWICE_DECODED = { tool: decodedAs(TWICE.tool, 'POS'), plugin: decodedAs(TWICE.plugin, 'Made up ten positive') };
 
-test('known cause, not fixed: a context fix on a request in the runs gate fails the runs rule', () => {
+test('runs-per-order: a context fix on a request in the runs gate is decided by the context rule', () => {
+  // Outside the gate (one order number) and inside it, the same change is allowed.
   const outside = explained(runsFolder([{ key: 'ZZFIX00001', c: STILL_DECODED, tests: testRows([2]) }]));
   sameAsPlain(outside);
   assert.equal(outside.r.status, 0, outside.r.stdout);
   assert.match(stageBlock(outside.r.stdout, 'observations'), /allowed context-9-to-13: requests 1, fields 4/);
   assert.deepEqual(outside.rows, []);
-
-  const inside = explained(runsFolder([{ key: 'ZZFIX00001', c: STILL_DECODED }]));
-  sameAsPlain(inside);
-  assert.equal(inside.r.status, 1);
-  assert.match(stageBlock(inside.r.stdout, 'observations'), runsNotHeld(1));
-  assert.match(stageBlock(inside.r.stdout, 'payload'), runsNotHeld(1));
-  // Every differing field is one the context rule allows on its own.
-  assert.match(stageBlock(inside.r.stdout, 'observations'), /differs 1 of 1 {2}\.all\[\]\.value {2}\[string vs string x1\]/);
-  const obs = inside.rows.find((l) => l.stage === 'observations');
-  assert.equal(obs.rule, 'runs-per-order');
-  assert.ok(obs.paths.every((p) => p.allowed_by === 'context-9-to-13'), JSON.stringify(obs.paths));
-  assert.deepEqual(obs.paths.find((p) => p.path === '.all[].value'), {
-    path: '.all[].value', types: 'string vs string', count: 1, allowed_by: 'context-9-to-13',
-    type_code: 3, length_differs: true, case_only: false, classes: ['letters', 'mixed'],
-  });
-  // The kept runs are the recompute's; only the values of the kept items differ from it.
-  assert.equal(obs.runs.checks.kept_runs_match, true);
-  assert.equal(obs.runs.checks.dropped_match, true);
-  assert.deepEqual(obs.runs.checks.kept_differs_at, ['.value', '.valueStr']);
-  assert.deepEqual(obs.runs.checks.kept_unmatched, [0, 0]);
-  const pay = inside.rows.find((l) => l.stage === 'payload');
-  assert.equal(pay.runs.checks.findings_hold, true);
-  assert.equal(pay.runs.checks.results_hold, false);
-  assert.deepEqual(pay.runs.checks.moved_orders, []);
+  for (const c of [STILL_DECODED, TWICE_DECODED]) {
+    const inside = explained(runsFolder([{ key: 'ZZFIX00001', c }]));
+    sameAsPlain(inside);
+    assert.equal(inside.r.status, 0, inside.r.stdout);
+    for (const stage of RUNS_STAGES) assert.match(stageBlock(inside.r.stdout, stage), runsNotHeld(0), stage);
+    assert.deepEqual(inside.rows, []);
+  }
+  assert.match(stageBlock(explained(runsFolder([{ key: 'ZZFIX00001', c: STILL_DECODED }])).r.stdout, 'observations'), /allowed context-9-to-13: requests 1, fields 4/);
+  // The same values on a parameter that is not at context 9 to 13: no rule allows them, so the
+  // runs rule, which works them out again, fails where they are.
+  const wrong = { tool: decodedAs(STILL.tool, 'POS', 'FXN01'), plugin: decodedAs(STILL.plugin, 'Made up ten positive', 'FXN01') };
+  for (const stage of ['observations', 'payload', 'fhir']) failsAt(runsRun(wrong), stage);
+  const moved = { tool: decodedAs(TWICE.tool, 'POS', 'FXN01'), plugin: decodedAs(TWICE.plugin, 'Made up ten positive', 'FXN01') };
+  for (const stage of ['observations', 'payload']) failsAt(runsRun(moved), stage);
+  // A field the context rule does not list, on a result of an order that did not move, and
+  // another parameter code on the kept item: each still fails where it is.
+  failsAt(runsRun(STILL_DECODED, (p) => {
+    p.payload.lab_results[0].text_value = 'Made up ten positive';
+  }), 'payload');
+  failsAt(runsRun(STILL_DECODED, (p) => {
+    p.observations.kept[0].paramCode = 'FXN01';
+  }), 'observations');
 });
 
 test('explain: a request that fails at a difference no rule lists is counted, with its paths and no rule', () => {

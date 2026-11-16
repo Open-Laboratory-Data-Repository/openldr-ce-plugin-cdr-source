@@ -43,6 +43,7 @@ written exits with 2.
 """
 import base64
 import collections
+import decimal
 import json
 import os
 import re
@@ -1787,31 +1788,42 @@ def dictionary_facts(path):
     Latin-1, a control byte or DEL read as space, trimmed, the first record of a code winning, and
     its context byte 121, 0 or 32 being none. A user's code and description are `CODE` and
     `DESCRIPTION` trimmed, a blank description being the code, the first row of a code winning.
-    Returns { questionnaire: codes, antibiotic: codes, users: code -> name }: the parameters whose
-    context is a questionnaire context or an antibiotic one (79, 60), and the users. A dictionary
-    with no users holds none. None when the file cannot be read."""
+    A parameter's description is bytes 12 to 41 and its units bytes 126 to 135, read as its code
+    is (`parameter_from_bytes` in `src/dict.rs`). An organism is a comment row of context 50, its
+    code and description trimmed, the first row of a code winning (`Codebook::from_rows`).
+    Returns { questionnaire: codes, antibiotic: codes, users: code -> name, params: code ->
+    (description, units), organisms: code -> description }: the parameters whose context is a
+    questionnaire context or an antibiotic one (79, 60), the users, every parameter and every
+    organism. A dictionary with no users or comments holds none. None when the file cannot be
+    read."""
     try:
         with open(path, encoding='utf-8') as f:
             dicts = json.load(f)
-        seen, questionnaire, antibiotic = set(), set(), set()
+        seen, questionnaire, antibiotic, params = set(), set(), set(), {}
         for row in dicts['parameters']:
             record = base64.b64decode(row['PARMDICT_STATUS'])
-            code = js_trim(''.join(' ' if b <= 0x1f or b == 0x7f else chr(b) for b in record[4:11]))
+            field = lambda start, end: js_trim(''.join(' ' if b <= 0x1f or b == 0x7f else chr(b) for b in record[start:end]))
+            code = field(4, 11)
             if not code or code in seen:
                 continue
             seen.add(code)
+            params[code] = (field(12, 42), field(126, 136))
             context = record[121] if len(record) > 121 and record[121] not in (0, 32) else -1
             if context in QUESTIONNAIRE_CONTEXTS:
                 questionnaire.add(code)
             if context in ANTIBIOTIC_CONTEXTS:
                 antibiotic.add(code)
-        users = {}
+        users, organisms = {}, {}
+        text = lambda row, k: row.get(k) if isinstance(row.get(k), str) else ''
         for row in dicts.get('users') or []:
-            text = lambda k: row.get(k) if isinstance(row.get(k), str) else ''
-            code = js_trim(text('CODE'))
+            code = js_trim(text(row, 'CODE'))
             if code and code not in users:
-                users[code] = js_trim(text('DESCRIPTION')) or code
-        return {'questionnaire': questionnaire, 'antibiotic': antibiotic, 'users': users}
+                users[code] = js_trim(text(row, 'DESCRIPTION')) or code
+        for row in dicts.get('comments') or []:
+            code = js_trim(text(row, 'CODE'))
+            if row.get('CONTEXT') == 50 and code and code not in organisms:
+                organisms[code] = js_trim(text(row, 'DESCRIPTION'))
+        return {'questionnaire': questionnaire, 'antibiotic': antibiotic, 'users': users, 'params': params, 'organisms': organisms}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -1927,6 +1939,69 @@ def same_json(a, b):
 def same_items(a, b):
     """Two lists of flat items (`findings`) are equal item by item."""
     return len(a) == len(b) and all(set(x) == set(y) and all(same(x[k], y[k]) for k in x) for x, y in zip(a, b))
+
+
+def under(path, prefix):
+    """The path is `prefix` or a leaf inside it: `.kept[#len]` and `.kept[0].value` are under
+    `.kept`, `.kept_x` is not."""
+    return path == prefix or (path.startswith(prefix) and path[len(prefix):len(prefix) + 1] in ('.', '[', '{'))
+
+
+def replaced(flat, base, items, empty=True):
+    """A stage's flat fields with the list at `base` replaced by `items`, each a flat item as
+    `findings` gives it. With `empty` False an empty list is left out, as a list that is absent."""
+    out = {p: v for p, v in flat.items() if not under(p, base)}
+    if items or empty:
+        out[base + '[#len]'] = len(items)
+    for i, item in enumerate(items):
+        for k, v in item.items():
+            out[f'{base}[{i}]{k}'] = v
+    return out
+
+
+def holds_list(flat, base):
+    """The stage holds the list at `base`, empty or not."""
+    return any(under(p, base) for p in flat)
+
+
+def older_rules_allow(f, rebuilt, inside):
+    """`rebuilt` is the tool's side of the stage with what `runs-per-order` moves worked out
+    again. Each leaf whose path `inside` accepts, where the plugin's stage differs from
+    `rebuilt`, is a change the rule of another fault allows: an entry of the --allowed file for
+    this stage, not this fault's, lists its path, and that fault's rule holds on a field whose
+    tool side is `rebuilt`. So a value another fault moves, a decoded context code or a date with
+    no time, is still decided by that fault's own rule, on the rebuilt value, and anything else
+    that differs fails."""
+    entries = [e for e in f.run.get('allowed') or () if e['stage'] == f.stage and e['fault'] != RUNS_FAULT]
+    for p in sorted(p for p in set(rebuilt) | set(f.plugin) if inside(p)):
+        if p in rebuilt and p in f.plugin and same(rebuilt[p], f.plugin[p]):
+            continue
+        field = Field(f.stage, p, rebuilt, f.plugin, f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
+                      f.tool_stages, f.own_stages)
+        if not any(field.generic in e['paths'] and RULES[e['fault']](field) for e in entries):
+            return False
+    return True
+
+
+def parse_number(text):
+    """`parse_number` in `src/observations.rs:97-123`: JavaScript's `Number` of a trimmed text,
+    None for an empty text, `Infinity`, NaN or a number that is not finite."""
+    t = js_trim(text)
+    if not t:
+        return None
+    base = {'0x': 16, '0o': 8, '0b': 2}.get(t[:2].lower())
+    if base is not None:
+        return float(int(t[2:], base)) if RADIX_DIGITS[base].fullmatch(t[2:]) else None
+    unsigned = t[1:] if t[:1] in ('+', '-') else t
+    if not UNSIGNED_DECIMAL.fullmatch(unsigned):
+        return None
+    n = float(t)
+    return n if n not in (float('inf'), float('-inf')) else None
+
+
+# `is_unsigned_decimal` and `digits_value` in `src/observations.rs:50-95`.
+UNSIGNED_DECIMAL = re.compile(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', re.ASCII)
+RADIX_DIGITS = {16: re.compile(r'[0-9a-fA-F]+', re.ASCII), 8: re.compile(r'[0-7]+', re.ASCII), 2: re.compile(r'[01]+', re.ASCII)}
 
 
 class Recompute:
@@ -2142,15 +2217,40 @@ def sir(o):
     return s if s in ('S', 'I', 'R') else None
 
 
+# The tool's organism classes (`classify` in the toolchain's `codebook.ts:46-91`), which the plugin
+# reads differently on purpose (`organism-stems`). A stem must end a word here.
+TOOL_FUNGUS = ('candida|cryptoc|aspergillus|fusarium|trichoph|microsporum|histoplasm|mucor|yeast|fungi|mould|mold|absidia|acremonium|'
+               'alternaria|bipolaris|curvularia|exophiala|geotrichum|hansenula|madurella|malassezia|phialophora|pichia|rhizopus|'
+               'rhodotorula|sporothrix|torulopsis')
+TOOL_PARASITE = 'plasmodi|trypanos|leishman|schistos|filari|giardia|entamoeba|cryptosporid|toxoplasm|trichomon|ascaris|strongyl|hookworm|hymenolep|taenia|necator|enterobi'
+TOOL_CLASSES = [
+    (re.compile(r'^no\b|^nogrowth\b|\b(?:normal\s*flora|sterile)\b', re.I | re.ASCII), 'none'),
+    (re.compile(r'\bgram\s*(?:positive|negative)\b', re.I | re.ASCII), 'bacteria'),
+    (re.compile(r'\bnegative\b', re.I | re.ASCII), 'none'),
+    (re.compile(rf'\b(?:{TOOL_FUNGUS})\b', re.I | re.ASCII), 'fungus'),
+    (re.compile(rf'\b(?:{TOOL_PARASITE})\b', re.I | re.ASCII), 'parasite'),
+]
+NO_GROWTH_CODES = {'NBG', 'NF', 'NG', 'NFLO', 'NORGS', 'NOR'}
+
+
+def tool_organism_type(code, organisms):
+    """The tool's `organismCategory` of an organism code: the class of its description, and a
+    no-growth code where that says bacteria (`codebook.ts:290-301`)."""
+    d = js_trim(organisms.get(code) or '')
+    found = next((cls for pattern, cls in TOOL_CLASSES if pattern.search(d)), 'bacteria') if d else 'bacteria'
+    return 'none' if found == 'bacteria' and code.upper() in NO_GROWTH_CODES else found
+
+
 def isolates_of(f, links, kept, named):
     """`isolates` in `src/payload_results.rs:182-232`, without the fields of the request
     (`patient_age_days`, `patient_sex`, `ward`): one per kept observation that is not
     documentation, of parameter ORGS with a value text, linked to an order, by run index then slot,
     numbered from 1. The code is the raw text trimmed, else the value text. The display is the
     value text trimmed, else the organism's description, and the organism's type: both read from
-    `named`, the tool's own isolates by code, as the code book gives the same for a code. None when
-    an observation's documentation cannot be told, or a code the display or type is needed for is
-    not in `named`."""
+    `named`, the tool's own isolates by code, as the code book gives the same for a code. A code
+    no tool isolate names takes its description from the dictionary's organisms and the type the
+    tool's own classes give it (`tool_organism_type`), as the tool would have written it. None
+    when an observation's documentation cannot be told."""
     orgs = []
     for o in kept:
         doc = is_documentation(o, f)
@@ -2164,9 +2264,11 @@ def isolates_of(f, links, kept, named):
     for i, (o, obr) in enumerate(orgs, 1):
         code = js_trim(o['rawValue']) or o['valueStr']
         text = js_trim(o['value']) if isinstance(o['value'], str) else ''
-        if code not in named:
-            return None
-        display, kind_of = named[code]
+        if code in named:
+            display, kind_of = named[code]
+        else:
+            organisms = f.run['dictionary']['organisms']
+            display, kind_of = organisms.get(code), tool_organism_type(code, organisms)
         out.append({
             'isolate_index': i, 'obr_set_id': obr, 'source_test_code': o['panelCode'],
             'organism_code': {'system_id': 'DEFAULT_ORG', 'concept_code': code, 'display_name': text or display, 'concept_class': 'organism', 'datatype': 'coded'},
@@ -2201,14 +2303,65 @@ def result_isolate(o, isolates, f):
     return None
 
 
+def js_string(n):
+    """JavaScript's `String(n)` of a finite number: a whole number below 1e21 with no point, a
+    fraction in fixed notation down to 1e-6, else `<digits>e+<n>` or `<digits>e-<n>`."""
+    r = repr(float(n))
+    if float(n).is_integer() and abs(n) < 1e21:
+        return str(int(n))
+    if 'e' not in r:
+        return r
+    mantissa, exp = r.split('e')
+    e = int(exp)
+    if -7 < e < 21:
+        return format(decimal.Decimal(r), 'f')
+    return f'{mantissa.removesuffix(".0")}e{"+" if e > 0 else "-"}{abs(e)}'
+
+
+def test_method(units):
+    """`test_method` in `src/payload_results.rs:130-139`."""
+    u = units.lower()
+    return 'MIC' if u and 'mm' not in u and ('mg' in u or 'ug' in u or '\u00b5g' in u) else 'DISK'
+
+
+def tests_of(f, links, kept, isolates):
+    """`susceptibility_tests` in `src/payload_results.rs:351-387`: one per kept observation that
+    is not documentation, of an antibiotic parameter, with S, I or R as its raw text, linked to an
+    order, in observation order. Its isolate is the nearest isolate of `isolates`, and its
+    description and units are the parameter's in the dictionary (`dictionary_facts`). None when an
+    observation's documentation cannot be told."""
+    params = f.run['dictionary']['params']
+    out = []
+    for o in kept:
+        doc = is_documentation(o, f)
+        if doc is None:
+            return None
+        s, obr = sir(o), links.obr(o['panelCode'], o['panelIndex'])
+        if doc or o['paramCode'] not in f.run['dictionary']['antibiotic'] or s is None or obr is None:
+            continue
+        description, units = params.get(o['paramCode'], (None, ''))
+        v = o['value']
+        numeric = v if kind(v) == 'number' else parse_number(v) if isinstance(v, str) else None
+        out.append({
+            'isolate_index': nearest_isolate(o['panelIndex'], isolates), 'obr_set_id': obr, 'source_test_code': o['panelCode'],
+            'antibiotic_code': {'system_id': 'DEFAULT_ABX', 'concept_code': o['paramCode'], 'display_name': description, 'concept_class': 'antibiotic', 'datatype': 'coded'},
+            'test_method': test_method(units), 'disk_potency': None, 'result_raw': o['valueStr'], 'result_numeric': numeric,
+            'susceptibility_value': s, 'quantitative_value': None if numeric is None else js_string(numeric),
+            'guideline': 'CLSI', 'guideline_version': None,
+            'raw_result': {'units': units, 'panel_index': o['panelIndex'], 'decoded_value': o['valueStr']},
+        })
+    return out
+
+
 class OrderFacts:
     """What each order's runs give under both rules: `tool` and `now` are `order_facts` per order,
-    `tool_isolates` and `isolates` the isolates without the request's fields. The tool's side equals
-    the tool's own payload. `moved` is every order whose kept runs or whose lab request fields
-    differ between the two."""
+    `tool_isolates` and `isolates` the isolates without the request's fields, `tool_tests` and
+    `tests` the susceptibility tests. The tool's side equals the tool's own payload. `moved` is
+    every order whose kept runs or whose lab request fields differ between the two."""
 
-    def __init__(self, tool, now, tool_isolates, isolates, moved):
+    def __init__(self, tool, now, tool_isolates, isolates, moved, tool_tests=(), tests=()):
         self.tool, self.now, self.tool_isolates, self.isolates, self.moved = tool, now, tool_isolates, isolates, moved
+        self.tool_tests, self.tests = list(tool_tests), list(tests)
 
 
 def without_request_fields(iso):
@@ -2230,9 +2383,10 @@ def orders_of(f, r):
 def orders_of_why(f, r):
     """(`OrderFacts`, 'reproduced'), or (None, why) as a code: `no_tool_payload`, `no_dictionary`,
     `unreadable_item`, `no_header` (the site has no header slots here, or a header does not
-    decode), `isolates_not_worked_out`, `tool_orders_differ`, `tool_order_fields_differ` or
-    `tool_isolates_differ` (the tool's rule does not give the tool's own lab requests, their run
-    fields or its isolates). `--explain` prints the code."""
+    decode), `isolates_not_worked_out` (an observation's documentation cannot be told),
+    `tool_orders_differ`, `tool_order_fields_differ`, `tool_isolates_differ` or
+    `tool_tests_differ` (the tool's rule does not give the tool's own lab requests, their run
+    fields, its isolates or its susceptibility tests). `--explain` prints the code."""
     pay = (f.tool_stages or {}).get('payload')
     if not isinstance(pay, dict):
         return None, 'no_tool_payload'
@@ -2249,11 +2403,13 @@ def orders_of_why(f, r):
             named.setdefault(c['concept_code'], (c['display_name'], iso['organism_type']))
         tool_isolates = isolates_of(f, r.old, r.tool_kept, named)
         isolates = isolates_of(f, r.new, r.kept, named)
+        tool_tests = tests_of(f, r.old, r.tool_kept, tool_isolates) if tool_isolates is not None else None
+        tests = tests_of(f, r.new, r.kept, isolates) if isolates is not None else None
     except (TypeError, KeyError, AttributeError):
         return None, 'unreadable_item'
     if tool is None or now is None:
         return None, 'no_header'
-    if tool_isolates is None or isolates is None:
+    if tool_isolates is None or isolates is None or tool_tests is None or tests is None:
         return None, 'isolates_not_worked_out'
     rows = findings(flat, '.lab_requests')
     if [x.get('.obr_set_id') for x in rows] != list(tool):
@@ -2263,8 +2419,10 @@ def orders_of_why(f, r):
             return None, 'tool_order_fields_differ'
     if not same_items([without_request_fields(x) for x in findings(flat, '.isolates')], [flatten(i, '', {}) for i in tool_isolates]):
         return None, 'tool_isolates_differ'
+    if not same_items(findings(flat, '.susceptibility_tests'), [flatten(t, '', {}) for t in tool_tests]):
+        return None, 'tool_tests_differ'
     moved = set(r.moved) | {obr for obr in now if any(not same(now[obr][p], tool[obr][p]) for p in ORDER_PATHS)}
-    return OrderFacts(tool, now, tool_isolates, isolates, moved), 'reproduced'
+    return OrderFacts(tool, now, tool_isolates, isolates, moved, tool_tests, tests), 'reproduced'
 
 
 def js_number_text(n):
@@ -2285,10 +2443,41 @@ def superseded_finding(s, description):
     }, '', {})
 
 
+MISMATCH_CLASS = 'panel_specimen_mismatch'
+# The tool's message for a panel whose specimen kind disagrees and that has results
+# (`detectPanelSpecimenMismatch` in the toolchain's `detector.ts:165`).
+TOOL_MISMATCH = ('Panel "{}" implies {} but the recorded specimen "{}" is {}; the panel has {} resulted observation(s), so the test was '
+                 'performed \u2014 likely DISA\'s single-specimen-per-request limitation. Migrating with the recorded specimen.')
+
+
+def recounted(item, r):
+    """A tool's `panel_specimen_mismatch` finding with its panel's kept observations counted
+    again under the plugin's rule (`panel_specimen_mismatch` in `src/audit.rs:179-204`), in the
+    tool's own words, so the message's wording stays the rule of `neutral-messages`. A panel the
+    plugin keeps more of has results, so the finding is corroborated, a warning, and carries the
+    tool's message for that. None when the tool's count is not its own kept count of the panel."""
+    code = item.get('.panel_code')
+    old = sum(1 for o in r.tool_kept if o['panelCode'] == code)
+    new = sum(1 for o in r.kept if o['panelCode'] == code)
+    if not same(item.get('.details.observation_count'), old):
+        return None
+    if new == old:
+        return item
+    length = lambda name: int(item[name]) if kind(item.get(name)) == 'number' else 0
+    words = [[item.get(f'.details.{name}[{i}]') for i in range(length(f'.details.{name}[#len]'))] for name in ('panel_kinds', 'specimen_kinds')]
+    texts = [item.get('.details.panel_description'), item.get('.details.specimen_description')]
+    if not all(isinstance(w, str) for w in words[0] + words[1] + texts):
+        return None
+    out = dict(item, **{'.details.observation_count': new, '.details.corroborated': True, '.severity': 'warn'})
+    out['.message'] = TOOL_MISMATCH.format(texts[0], '/'.join(words[0]), texts[1], '/'.join(words[1]), new)
+    return out
+
+
 def runs_expected_findings(tool, r):
     """The tool's finding list with its dropped-run findings replaced, where they stood, by those
-    of the plugin's dropped runs. None when the tool's dropped-run findings are not one block, or
-    are not exactly the findings of the tool's own dropped list."""
+    of the plugin's dropped runs, and each `panel_specimen_mismatch` finding counted again
+    (`recounted`). None when the tool's dropped-run findings are not one block, or are not exactly
+    the findings of the tool's own dropped list, or a count is not the tool's own."""
     at = [i for i, x in enumerate(tool) if x.get('.class') == SUPERSEDED_CLASS]
     if at and at != list(range(at[0], at[0] + len(at))):
         return None
@@ -2296,19 +2485,26 @@ def runs_expected_findings(tool, r):
     if not same_items([tool[i] for i in at], [superseded_finding(s, described.get(s['panelCode'])) for s in r.tool_dropped]):
         return None
     start = at[0] if at else len(tool)
-    return tool[:start] + [superseded_finding(s, described[s['panelCode']]) for s in r.dropped] + tool[start + len(at):]
+    out = tool[:start] + [superseded_finding(s, described[s['panelCode']]) for s in r.dropped] + tool[start + len(at):]
+    out = [recounted(x, r) if x.get('.class') == MISMATCH_CLASS else x for x in out]
+    return None if any(x is None for x in out) else out
 
 
 def runs_findings_hold(f, r):
-    """The plugin's finding list, with the findings it adds at its end left out where each is its
-    own (`without_own_findings`), is `runs_expected_findings`. Each side's worst severity is the
-    worst of its own list. The audit's `scanned_observations` is the count of kept observations on
-    each side. In the payload the `data_quality` block is there exactly when the plugin has a
-    finding, and its `audited_at` is the tool's, or the `now` of run.json where the tool has none."""
+    """The plugin's finding list against `runs_expected_findings`: each finding that differs from
+    it, or that the plugin adds at its end, is the change the rule of another fault allows for it,
+    decided on the expected finding (`older_rules_allow`), and nothing else differs. Each side's
+    worst severity is the worst of its own list. The audit's `scanned_observations` is the count of
+    kept observations on each side. In the payload the `data_quality` block is there exactly when
+    the plugin has a finding, and its `audited_at` is the tool's, or the `now` of run.json where
+    the tool has none."""
     base = FINDING_LISTS[f.stage]
     tool, full = findings(f.tool, base), findings(f.plugin, base)
-    want, plugin = runs_expected_findings(tool, r), without_own_findings(f, base)
-    if want is None or plugin is None or not same_items(plugin, want):
+    want = runs_expected_findings(tool, r)
+    if want is None:
+        return False
+    rebuilt = replaced(f.tool, base, want, holds_list(f.plugin, base))
+    if not older_rules_allow(f, rebuilt, lambda p: under(p, base)):
         return False
     for side, items in ((f.tool, tool), (f.plugin, full)):
         shown = side.get(SEVERITY_PATHS[f.stage], MISSING)
@@ -2363,14 +2559,16 @@ def runs_results_hold(f, r, o):
 
     The two sides hold the same orders in the same order, and every lab request's fields that its
     order's runs give (`ORDER_PATHS`) are exactly the plugin's rule's (`order_facts`), whether or
-    not they differ from the tool's. The results of an order that did not move (`OrderFacts.moved`)
-    are the tool's, in order, but for `isolate_index`. Every result is, one for one, a kept
-    observation of the recompute that links to an order and is not documentation: its test code,
-    order, number in its run, parameter code, type byte, raw text and value text, and the isolate
-    `result_isolate` gives it. The isolates are the plugin's rule's (`isolates_of`), with the
-    request's sex and ward and one age on all. The susceptibility tests are the tool's, in order,
-    each with the isolate nearest its run among the plugin's isolates, as the tool's has among its
-    own: a test a moved run brings is not worked out here."""
+    not they differ from the tool's. Every result is, one for one, a kept observation of the
+    recompute that links to an order and is not documentation: its test code, order, number in
+    its run, parameter code and type byte, and the isolate `result_isolate` gives it. Against
+    that the results are rebuilt: a result of an order that did not move (`OrderFacts.moved`) is
+    the tool's, in order, but for `isolate_index`; one of an order that moved is the plugin's with
+    the raw text and value text of its kept observation, the tool's values (a result a limit
+    censored keeps its limit). The isolates are the plugin's rule's (`isolates_of`), with the
+    request's sex and ward and one age on all, and the susceptibility tests the plugin's rule's
+    (`tests_of`). Where the plugin differs from the rebuilt results, isolates or tests, the rule of
+    another fault must allow it (`older_rules_allow`)."""
     preq, treq = findings(f.plugin, '.lab_requests'), findings(f.tool, '.lab_requests')
     if [x.get('.obr_set_id') for x in preq] != list(o.now) or [x.get('.obr_set_id') for x in treq] != list(o.now):
         return False
@@ -2378,9 +2576,6 @@ def runs_results_hold(f, r, o):
         if not all(same(p.get(path, MISSING), o.now[p['.obr_set_id']][path]) for path in ORDER_PATHS):
             return False
     tres, pres = findings(f.tool, '.lab_results'), findings(f.plugin, '.lab_results')
-    still = lambda items: [{k: v for k, v in x.items() if k != '.isolate_index'} for x in items if x.get('.obr_set_id') not in o.moved]
-    if not same_items(still(tres), still(pres)):
-        return False
     linked = []
     for ob in r.kept:
         obr = r.new.obr(ob['panelCode'], ob['panelIndex'])
@@ -2390,35 +2585,54 @@ def runs_results_hold(f, r, o):
         if obr is not None and not doc:
             linked.append((ob, obr))
     # A result's test code, order and number in its run name one kept observation, so each is
-    # matched by those six fields. A result a limit censored holds the limit, not the value text.
+    # matched by those five fields.
     want = {}
     for ob, obr in linked:
         number = 1 + sum(1 for x, _ in linked if x['panelCode'] == ob['panelCode'] and x['panelIndex'] == ob['panelIndex'] and x['orderIndex'] < ob['orderIndex'])
         t = result_skeleton(ob, obr, number)
-        want[t[:6]] = (t[6], result_isolate(ob, o.isolates, f))
-    got = [(result_of(x), x.get('.isolate_index', MISSING)) for x in pres]
-    if len(got) != len(want) or len({t[:6] for t, _ in got}) != len(got):
+        want[t[:5]] = (t[5], t[6], result_isolate(ob, o.isolates, f))
+    got = [result_of(x) for x in pres]
+    if len(got) != len(want) or len({t[:5] for t in got}) != len(got):
         return False
-    for t, iso in got:
-        value, isolate = want.get(t[:6], (MISSING, MISSING))
-        if not (t[6] == value or (t[6] == 'censored' and value is not MISSING)) or not same(iso, isolate):
+    still = iter([x for x in tres if x.get('.obr_set_id') not in o.moved])
+    rebuilt = []
+    for x, t in zip(pres, got):
+        if t[:5] not in want:
             return False
-    plugin_isolates = findings(f.plugin, '.isolates')
-    if not same_items([without_request_fields(x) for x in plugin_isolates], [without_request_fields(x) for x in request_isolates(o.isolates, f.plugin)]):
+        raw, value, isolate = want[t[:5]]
+        if not same(x.get('.isolate_index', MISSING), isolate):
+            return False
+        if x.get('.obr_set_id') in o.moved:
+            y = {k: v for k, v in x.items() if k != '.raw_result.raw_value'}
+            if raw is not MISSING:
+                y['.raw_result.raw_value'] = raw
+            if t[6] != 'censored':
+                y['.result_value'] = value
+        else:
+            y = next(still, None)
+            if y is None:
+                return False
+            y = {k: v for k, v in y.items() if k != '.isolate_index'}
+            if '.isolate_index' in x:
+                y['.isolate_index'] = x['.isolate_index']
+        rebuilt.append(y)
+    if next(still, None) is not None:
         return False
-    if not same_items([{k: v for k, v in x.items() if k in ('.patient_sex', '.ward')} for x in plugin_isolates],
-                      [{k: v for k, v in x.items() if k in ('.patient_sex', '.ward')} for x in request_isolates(o.isolates, f.plugin)]):
+    if not older_rules_allow(f, replaced(f.tool, '.lab_results', rebuilt, holds_list(f.plugin, '.lab_results')), lambda p: under(p, '.lab_results')):
+        return False
+    plugin_isolates = findings(f.plugin, '.isolates')
+    isolates = request_isolates(o.isolates, f.plugin)
+    # The age is left to the rules of the date of birth, and is one value on every isolate.
+    for i, x in enumerate(isolates):
+        x.pop('.patient_age_days', None)
+        if i < len(plugin_isolates) and '.patient_age_days' in plugin_isolates[i]:
+            x['.patient_age_days'] = plugin_isolates[i]['.patient_age_days']
+    if not older_rules_allow(f, replaced(f.tool, '.isolates', isolates, holds_list(f.plugin, '.isolates')), lambda p: under(p, '.isolates')):
         return False
     if len({json.dumps(x.get('.patient_age_days', MISSING), default=str) for x in plugin_isolates}) > 1:
         return False
-    ttests, ptests = findings(f.tool, '.susceptibility_tests'), findings(f.plugin, '.susceptibility_tests')
-    if not same_items([{k: v for k, v in x.items() if k != '.isolate_index'} for x in ttests], [{k: v for k, v in x.items() if k != '.isolate_index'} for x in ptests]):
-        return False
-    for t, p in zip(ttests, ptests):
-        run = p.get('.raw_result.panel_index')
-        if not same(t.get('.isolate_index'), nearest_isolate(run, o.tool_isolates)) or not same(p.get('.isolate_index'), nearest_isolate(run, o.isolates)):
-            return False
-    return True
+    tests = [flatten(t, '', {}) for t in o.tests]
+    return older_rules_allow(f, replaced(f.tool, '.susceptibility_tests', tests, holds_list(f.plugin, '.susceptibility_tests')), lambda p: under(p, '.susceptibility_tests'))
 
 
 def fhir_value_holds(ob, lr):
@@ -2508,50 +2722,170 @@ def service_request_holds(t, p, lr, f):
     return p.get('status') == status
 
 
-def isolate_resource(iso, report, root, tests):
-    """`isolate` in `src/fhir.rs:519-531` of one isolate of the plugin's payload, with `hasMember`
-    the susceptibility tests that name it (:666-677). The subject, specimen and time are the
-    report's, as every Observation here shares them."""
-    coding = [{'system': 'http://loinc.org', 'code': '634-6', 'display': 'Bacteria identified'}]
-    if fhir_text(iso.get('source_test_code')) is not None:
-        coding.append({'system': 'urn:openldr:default_test', 'code': fhir_text(iso.get('source_test_code'))})
-    c = iso.get('organism_code') if isinstance(iso.get('organism_code'), dict) else None
-    if c is not None and fhir_text(c.get('concept_code')) is not None:
-        system = fhir_text(c.get('system_id'))
-        code = {k: v for k, v in (('system', None if system is None else 'urn:openldr:' + system.lower()), ('code', fhir_text(c.get('concept_code'))), ('display', fhir_text(c.get('display_name')))) if v is not None}
-        value = {'coding': [code], **({'text': code['display']} if 'display' in code else {})}
-    else:
-        value = {'coding': [{'system': 'http://terminology.hl7.org/CodeSystem/data-absent-reason', 'code': 'unknown'}], 'text': 'unknown'}
-    out = {'resourceType': 'Observation', 'id': f'{root}-iso-{js_number_text(iso["isolate_index"])}', 'status': 'final',
-           'code': {'coding': coding, 'text': 'Bacteria identified'}}
+def codeable_of(c):
+    """`codeable` in `src/fhir.rs:145-155` of a concept, else `unknown_code` (:158-163)."""
+    c = c if isinstance(c, dict) else None
+    if c is None or fhir_text(c.get('concept_code')) is None:
+        return {'coding': [{'system': 'http://terminology.hl7.org/CodeSystem/data-absent-reason', 'code': 'unknown'}], 'text': 'unknown'}
+    system = fhir_text(c.get('system_id'))
+    code = {k: v for k, v in (('system', None if system is None else 'urn:openldr:' + system.lower()), ('code', fhir_text(c.get('concept_code'))), ('display', fhir_text(c.get('display_name')))) if v is not None}
+    return {'coding': [code], **({'text': code['display']} if 'display' in code else {})}
+
+
+def leaf_resource(kind_of, index, item, report, root, code):
+    """The head every Observation of a payload item carries (`observation`, `isolate` and
+    `susceptibility` in `src/fhir.rs:476-487`): its id, status and code, and the report's subject,
+    specimen and time, as every Observation here shares them, with `basedOn` its own order."""
+    out = {'resourceType': 'Observation', 'id': f'{root}-{kind_of}-{js_number_text(index)}', 'status': 'final', 'code': code}
     if report.get('subject') is not None:
         out['subject'] = report['subject']
-    out['basedOn'] = [{'reference': f'ServiceRequest/{root}-obr{js_number_text(iso["obr_set_id"])}'}]
+    out['basedOn'] = [{'reference': f'ServiceRequest/{root}-obr{js_number_text(item["obr_set_id"])}'}]
     for k, v in (('specimen', (report.get('specimen') or [None])[0]), ('effectiveDateTime', report.get('effectiveDateTime'))):
         if v is not None:
             out[k] = v
-    out['valueCodeableConcept'] = value
+    return out
+
+
+def isolate_resource(iso, report, root, tests):
+    """`isolate` in `src/fhir.rs:519-531` of one isolate of the plugin's payload, with `hasMember`
+    the susceptibility tests that name it (:666-677)."""
+    coding = [{'system': 'http://loinc.org', 'code': '634-6', 'display': 'Bacteria identified'}]
+    if fhir_text(iso.get('source_test_code')) is not None:
+        coding.append({'system': 'urn:openldr:default_test', 'code': fhir_text(iso.get('source_test_code'))})
+    out = leaf_resource('iso', iso['isolate_index'], iso, report, root, {'coding': coding, 'text': 'Bacteria identified'})
+    out['valueCodeableConcept'] = codeable_of(iso.get('organism_code'))
     members = [{'reference': f'Observation/{a["id"]}'} for a, s in tests if same(s.get('isolate_index'), iso['isolate_index'])]
     if members:
         out['hasMember'] = members
     return out
 
 
-def runs_fhir_holds(f, o):
+INTERPRETATION_SYSTEM = 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation'
+
+
+def test_resource(s, index, report, root):
+    """`susceptibility` in `src/fhir.rs:535-562` of one susceptibility test of a payload, the
+    `index`-th."""
+    out = leaf_resource('ast', index, s, report, root, codeable_of(s.get('antibiotic_code')))
+    if s.get('susceptibility_value') is not None:
+        out['interpretation'] = [{'coding': [{'system': INTERPRETATION_SYSTEM, 'code': s['susceptibility_value']}]}]
+    if fhir_text(s.get('result_raw')) is not None:
+        out['valueString'] = fhir_text(s.get('result_raw'))
+    method = s.get('test_method') is not None
+    if method:
+        out['method'] = {'text': s['test_method']}
+    if s.get('result_numeric') is not None:
+        label = 'MIC' if s.get('test_method') == 'MIC' else 'Zone diameter'
+        out['component'] = [{**({'code': {'text': label}} if method else {}), 'valueQuantity': {'value': s['result_numeric']}}]
+    if fhir_text(s.get('guideline')) is not None:
+        out['note'] = [{'text': fhir_text(s.get('guideline'))}]
+    return out
+
+
+# The site's form of each form panel (`forms` in `src/site.rs`).
+FORMS = {'tanzania': {'ARTID': 'hiv_art_documentation', 'EIDID': 'eid_documentation', 'VLID': 'hiv_vl_documentation'}}
+
+
+def fhir_id(raw):
+    """`fhir_id` in `src/text.rs:92-114`: trimmed, each character that is not an ASCII letter, digit
+    or `.` a `-`, a run of `-` one, cut to 64, then `-` trimmed at both ends. None when empty."""
+    out, last = '', False
+    for c in js_trim(raw):
+        c = c if (c.isascii() and c.isalnum()) or c == '.' else '-'
+        if c == '-' and last:
+            continue
+        last = c == '-'
+        out += c
+    return out[:64].strip('-') or None
+
+
+def docs_of(f, kept, head):
+    """`documentation_resources` in `src/fhir.rs:684-737` of the documentation among `kept`:
+    every Questionnaire, then every QuestionnaireResponse, one of each per form in first-seen
+    order, a form panel's form being the site's (`FORMS`) and any other panel its own code. Each
+    answer is the observation's own value: a number of a numeric type as `valueDecimal`, else its
+    value text (`answer_for`), and each item's text the parameter's description in the
+    dictionary. `head` gives the patient's id, the `basedOn` and `authored` every response shares.
+    None when the site is not known or an observation's documentation cannot be told."""
+    forms, params = FORMS.get(f.run.get('site')), f.run['dictionary']['params']
+    if forms is None:
+        return None
+    groups = {}
+    for o in kept:
+        doc = is_documentation(o, f)
+        if doc is None:
+            return None
+        if doc:
+            groups.setdefault(forms.get(o['panelCode'], o['panelCode']), []).append(o)
+    questionnaires, responses = [], []
+    for form, group in groups.items():
+        url = 'urn:openldr:form:' + form
+        q = {'resourceType': 'Questionnaire', **({'id': fhir_id(form)} if fhir_id(form) else {}), 'url': url, 'name': form, 'status': 'active'}
+        items = []
+        for o in group:
+            if fhir_text(o['paramCode']) is None:
+                continue
+            item = {'linkId': o['paramCode']}
+            text = fhir_text((params.get(o['paramCode']) or (None,))[0])
+            if text is not None:
+                item['text'] = text
+            if ord(o['type']) in NUMERIC_TYPES and kind(o['value']) == 'number':
+                item['answer'] = [{'valueDecimal': o['value']}]
+            elif fhir_text(o['valueStr']) is not None:
+                item['answer'] = [{'valueString': fhir_text(o['valueStr'])}]
+            items.append(item)
+        rid = fhir_id(f'{head["patient_id"]}-{form}')
+        response = {'resourceType': 'QuestionnaireResponse', **({'id': rid} if rid else {}), 'status': 'completed', 'questionnaire': url,
+                    'subject': {'reference': f'Patient/{head["patient_id"]}'}}
+        if head['authored'] is not None:
+            response['authored'] = head['authored']
+        response['basedOn'] = [{'reference': head['based_on']}]
+        response['item'] = items
+        questionnaires.append(q)
+        responses.append(response)
+    return questionnaires + responses
+
+
+def docs_head(payload, docs, tz):
+    """What every QuestionnaireResponse of one side shares (`documentation` in
+    `src/fhir.rs:742-761`): the patient's id and the first lab request's ServiceRequest from that
+    side's payload, and `authored`, the side's own where it has a response, else the first lab
+    request's received, collected or taken time as `fhir_datetime` writes it."""
+    first = (payload.get('lab_requests') or [{}])[0]
+    root = fhir_id(first.get('request_id') or '') or ''
+    patient = payload.get('patient') if isinstance(payload.get('patient'), dict) else {}
+    patient_id = fhir_id(patient.get('patient_guid') or '') if isinstance(patient.get('patient_guid'), str) else None
+    own = [x for x in docs if x.get('resourceType') == 'QuestionnaireResponse']
+    if own:
+        authored = own[0].get('authored')
+    else:
+        at = next((first[k] for k in ('received_at', 'collected_datetime', 'taken_datetime') if first.get(k) is not None), None)
+        t = fhir_text(at)
+        authored = None if t is None or tz is None else t if re.fullmatch(r'\d{4}(?:-\d{2}){0,2}', t) else t.replace(' ', 'T', 1) + tz if re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}', t) else None
+    return {'patient_id': patient_id or root, 'based_on': f'ServiceRequest/{root}-obr{js_number_text(first.get("obr_set_id", 0))}', 'authored': authored}
+
+
+def runs_fhir_holds(f, o, r):
     """The FHIR resources, against each side's own payload. Each side is its head (Patient,
     Specimen, Organizations, and one ServiceRequest and DiagnosticReport per lab request), one
     Observation per lab result, one per isolate, one per susceptibility test, then documentation.
 
-    The documentation and the susceptibility tests are the tool's, but for `effectiveDateTime`,
-    which on every Observation of the plugin is that of its first report. Each Observation of a
-    result of an order that did not move is the tool's, in order, but for its `id`. Each of an
-    order that moved names its order, its number in its run and its parameter code, and holds its
-    result's value. Each `id` is its place in the list. Each isolate is `isolate_resource` of the
-    plugin's own isolate. Each ServiceRequest passes `service_request_holds`. Each report's
-    `status` is the one its lab request's `result_status` gives (`to_report_status`), its `issued`
-    the authorised time and its `resultsInterpreter` the authoriser, and its `result` lists its own
-    result Observations, in order, then its own isolates. A report's other fields stay in place,
-    so each is left to the rule of its own fault."""
+    Every Observation of the plugin has the `effectiveDateTime` of its first report. Each
+    Observation of a result of an order that moved names its order, its number in its run and its
+    parameter code, and holds its result's value. Each `id` is its place in the list. Each
+    ServiceRequest passes `service_request_holds`. Each report's `status` is the one its lab
+    request's `result_status` gives (`to_report_status`), its `issued` the authorised time and its
+    `resultsInterpreter` the authoriser, and its `result` lists its own result Observations, in
+    order, then its own isolates. A report's other fields stay in place, so each is left to the
+    rule of its own fault.
+
+    After the head the resources are rebuilt: a result of an order that did not move is the
+    tool's Observation, in order, with the plugin's id and time; one of an order that moved is the
+    plugin's; each isolate and test is `isolate_resource` and `test_resource` of the plugin's own
+    payload; and the documentation is `docs_of` the recompute's kept observations, the tool's
+    values, with the tool's patient, order and `authored`. The tool's own documentation and tests
+    must be what the same functions give on its side. Where the plugin differs from the rebuilt
+    resources, the rule of another fault must allow it (`older_rules_allow`)."""
     tool_stages, own = f.tool_stages or {}, f.own_stages or {}
     tf, pf, tp, pp = tool_stages.get('fhir'), own.get('fhir'), tool_stages.get('payload'), own.get('payload')
     try:
@@ -2564,24 +2898,25 @@ def runs_fhir_holds(f, o):
         if head(PR) != h or len(TR) < h + len(tl) + len(t_iso) + len(t_ast) or len(PR) < h + len(pl) + len(p_iso) + len(p_ast):
             return False
         p_obs, t_obs = PR[h:h + len(pl)], TR[h:h + len(tl)]
-        p_isos = PR[h + len(pl):h + len(pl) + len(p_iso)]
-        t_asts, p_asts = TR[h + len(tl) + len(t_iso):h + len(tl) + len(t_iso) + len(t_ast)], PR[h + len(pl) + len(p_iso):h + len(pl) + len(p_iso) + len(p_ast)]
-        t_docs, p_docs = TR[h + len(tl) + len(t_iso) + len(t_ast):], PR[h + len(pl) + len(p_iso) + len(p_ast):]
+        t_asts = TR[h + len(tl) + len(t_iso):h + len(tl) + len(t_iso) + len(t_ast)]
+        t_docs = TR[h + len(tl) + len(t_iso) + len(t_ast):]
         reports = [x for x in PR[:h] if x.get('resourceType') == 'DiagnosticReport']
-        if not reports:
+        t_reports = [x for x in TR[:h] if x.get('resourceType') == 'DiagnosticReport']
+        if not reports or not t_reports:
             return not PR[h:] and not TR[h:]
         root = re.fullmatch(r'(.*)-obr\d+', reports[0]['id'])[1]
+        t_root = re.fullmatch(r'(.*)-obr\d+', t_reports[0]['id'])[1]
         effective = reports[0].get('effectiveDateTime', MISSING)
-        bare = lambda x: {k: v for k, v in x.items() if k not in ('id', 'effectiveDateTime')}
-        timeless = lambda x: {k: v for k, v in x.items() if k != 'effectiveDateTime'}
-        if not same_json([timeless(x) for x in t_asts + t_docs], [timeless(x) for x in p_asts + p_docs]):
-            return False
         if any(x.get('effectiveDateTime', MISSING) != effective for x in PR[h:] if x.get('resourceType') == 'Observation' and 'effectiveDateTime' in x):
             return False
-        still_t = [bare(x) for x, lr in zip(t_obs, tl) if lr.get('obr_set_id') not in o.moved]
-        still_p = [bare(x) for x, lr in zip(p_obs, pl) if lr.get('obr_set_id') not in o.moved]
-        if not same_json(still_t, still_p):
+        # The tool's own tests and documentation are what the functions here give on its side.
+        if not same_json(t_asts, [test_resource(s, i, t_reports[0], t_root) for i, s in enumerate(t_ast, 1)]):
             return False
+        t_head = docs_head(tp, t_docs, f.tz)
+        if not same_json(t_docs, docs_of(f, r.tool_kept, t_head)):
+            return False
+        still = iter([x for x, lr in zip(t_obs, tl) if lr.get('obr_set_id') not in o.moved])
+        rebuilt = []
         for i, (x, lr) in enumerate(zip(p_obs, pl), 1):
             if x.get('resourceType') != 'Observation' or x.get('id') != f'{root}-obs-{i}':
                 return False
@@ -2591,10 +2926,24 @@ def runs_fhir_holds(f, o):
                     return False
                 if x.get('identifier') != [{'system': 'urn:openldr:obx-set-id', 'value': js_number_text(lr['obx_set_id'])}] or not fhir_value_holds(x, lr):
                     return False
-        tests = list(zip(p_asts, p_ast))
-        for x, iso in zip(p_isos, p_iso):
-            if not same_json(x, isolate_resource(iso, reports[0], root, tests)):
+                rebuilt.append(x)
+                continue
+            y = next(still, None)
+            if y is None:
                 return False
+            y = {k: v for k, v in y.items() if k not in ('id', 'effectiveDateTime')}
+            y['id'] = x['id']
+            if 'effectiveDateTime' in x:
+                y['effectiveDateTime'] = x['effectiveDateTime']
+            rebuilt.append(y)
+        if next(still, None) is not None:
+            return False
+        tests = [test_resource(s, i, reports[0], root) for i, s in enumerate(p_ast, 1)]
+        rebuilt += [isolate_resource(iso, reports[0], root, list(zip(tests, p_ast))) for iso in p_iso] + tests
+        docs = docs_of(f, r.kept, t_head)
+        if docs is None:
+            return False
+        rebuilt += docs
         for t, p in zip(TR[:h], PR[:h]):
             if t.get('resourceType') != p.get('resourceType') or t.get('id') != p.get('id'):
                 return False
@@ -2617,24 +2966,32 @@ def runs_fhir_holds(f, o):
             if p.get('resultsInterpreter', None) != (None if by is None else [{'display': by}]):
                 return False
             mine = [{'reference': f'Observation/{x["id"]}'} for x in p_obs if x.get('basedOn') == [{'reference': f'ServiceRequest/{p["id"]}'}]]
-            mine += [{'reference': f'Observation/{x["id"]}'} for x, iso in zip(p_isos, p_iso) if iso.get('obr_set_id') == obr]
+            mine += [{'reference': f'Observation/{x["id"]}'} for x, iso in zip(PR[h + len(pl):], p_iso) if iso.get('obr_set_id') == obr]
             if p.get('result', []) != mine:
                 return False
     except (TypeError, KeyError, AttributeError, IndexError, ValueError):
         return False
-    return True
+    # The head is left to each field's own rule; from `h` on every resource is rebuilt.
+    after = lambda p: p == '.resources[#len]' or (re.match(r'\.resources\[(\d+)\]', p) is not None and int(re.match(r'\.resources\[(\d+)\]', p)[1]) >= h)
+    flat = replaced(f.tool, '.resources', [flatten(x, '', {}) for x in TR[:h] + rebuilt])
+    return older_rules_allow(f, flat, after)
 
 
 def runs_stage_holds(f):
-    """Every check of `runs-per-order` for the field's stage holds on the request."""
-    if 'holds:' + f.stage in f.facts.cache:
-        return f.facts.cache['holds:' + f.stage]
+    """Every check of `runs-per-order` for the field's stage holds on the request. A rule of
+    another fault that a check asks (`older_rules_allow`) and that asks back (`runs_vouch`) while
+    the check runs is told no."""
+    key = 'holds:' + f.stage
+    if key in f.facts.cache:
+        return f.facts.cache[key]
+    f.facts.cache[key] = False
     r = runs_recompute(f)
     o = runs_orders(f, r) if r is not None and f.stage in ('payload', 'fhir') else None
     if r is None:
         holds = False
     elif f.stage == 'observations':
-        holds = leaves_hold(f.plugin, '.kept', r.kept) and leaves_hold(f.plugin, '.superseded', r.dropped)
+        rebuilt = replaced(replaced(f.tool, '.kept', [flatten(x, '', {}) for x in r.kept]), '.superseded', [flatten(x, '', {}) for x in r.dropped])
+        holds = older_rules_allow(f, rebuilt, lambda p: under(p, '.kept') or under(p, '.superseded'))
     elif f.stage == 'audit':
         holds = runs_findings_hold(f, r)
     elif f.stage == 'payload':
@@ -2644,10 +3001,10 @@ def runs_stage_holds(f):
         pay = lambda stages: flatten((stages or {}).get('payload'), '', {}) if isinstance((stages or {}).get('payload'), dict) else {}
         probe = Field('payload', '', pay(f.tool_stages), pay(f.own_stages), f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
                       f.tool_stages, f.own_stages)
-        holds = o is not None and runs_fhir_holds(f, o) and runs_stage_holds(probe)
+        holds = o is not None and runs_fhir_holds(f, o, r) and runs_stage_holds(probe)
     else:
         holds = False
-    f.facts.cache['holds:' + f.stage] = holds
+    f.facts.cache[key] = holds
     return holds
 
 
@@ -2656,12 +3013,6 @@ def runs_vouch(f):
     then the fields an order's runs give are worked out, and the rule of another fault that reads
     the same list or object leaves them out."""
     return f.facts.runs_gate and f.stage in ('payload', 'fhir') and f.tool_stages is not None and runs_stage_holds(f)
-
-
-def leaves_hold(flat, prefix, value):
-    """The plugin's leaves under `prefix` are those of `value`, numbers as numbers."""
-    got, want = leaves_under(flat, prefix), flatten(value, '', {})
-    return set(got) == set(want) and all(same(got[k], want[k]) for k in want)
 
 
 # The part of each stage `runs-per-order` moves: a differing path must start with one of these.
@@ -2679,12 +3030,11 @@ def runs_per_order(f):
     """A test code holds runs in two or more order numbers and is ordered (`Facts.runs_gate`). The
     field is in the part of its stage this fault moves, and every check of the stage holds
     (`runs_stage_holds`). In the payload a lab request may differ only at a field its runs give
-    (`ORDER_PATHS`) and a susceptibility test only at its isolate; in FHIR see `fhir_field_moves`."""
+    (`ORDER_PATHS`); the susceptibility tests are worked out again whole (`tests_of`); in FHIR see
+    `fhir_field_moves`."""
     if not f.facts.runs_gate or not f.path.startswith(RUNS_PARTS.get(f.stage, ())):
         return False
     if f.stage == 'payload' and f.path.startswith('.lab_requests[') and f.generic not in ORDER_GENERIC:
-        return False
-    if f.stage == 'payload' and f.path.startswith('.susceptibility_tests[') and f.generic != '.susceptibility_tests[].isolate_index':
         return False
     if f.stage == 'fhir' and not fhir_field_moves(f):
         return False
@@ -3582,7 +3932,7 @@ def runs_shape(f, code):
                 if f.stage == 'payload':
                     checks['results_hold'] = runs_results_hold(f, r, o)
                 else:
-                    checks['fhir_holds'] = runs_fhir_holds(f, o)
+                    checks['fhir_holds'] = runs_fhir_holds(f, o, r)
     return shape
 
 
@@ -3680,6 +4030,8 @@ def main():
     births = birth_counts(d + '/raw.ndjson')
     regs = registration_facts(d + '/raw.ndjson')
     run = run_clock(d + '/run.json')
+    # The runs rule asks the rules of the other faults about the values it works out again.
+    run['allowed'] = allowed
     if any(e['fault'] == RUNS_FAULT for e in allowed):
         run['dictionary'] = dictionary_facts(d + '/dict.json')
         if run['dictionary'] is None:
