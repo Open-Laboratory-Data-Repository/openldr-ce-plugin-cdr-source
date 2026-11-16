@@ -181,6 +181,9 @@ What each file holds:
   check run on `check_input` and `twins`, in the same form as `check`. It is written under a
   `.partial` name and renamed when whole, so a run that stops leaves no half file.
 
+A new dump, by `dump.mjs` or `dump-twins.mjs`, removes any `rs.ndjson` and `rs-check.ndjson` in its
+folder, and their `.partial` files, before it writes. They were made from the older rows.
+
 `compare.py` sees a twin run when a `ts.ndjson` line has `check` or `rs-check.ndjson` exists. It
 then prints two more blocks after the five stages:
 

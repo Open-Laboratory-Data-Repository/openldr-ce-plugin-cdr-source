@@ -3,7 +3,7 @@
 // The parts of dump-twins.mjs that need no database. The statements themselves are proven on a
 // scratch server (README, "The twin run").
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -220,4 +220,17 @@ test('commitRun writes the prefixed count into run.json', async () => {
   const runFile = join(d, 'run.json');
   await commitRun({ outputs, runFile, now: '2026-01-01T00:00:00.000Z', options: { site: 'tanzania' }, failed: 0, prefixed: 4 });
   assert.deepEqual(JSON.parse(readFileSync(runFile, 'utf8')), { now: '2026-01-01T00:00:00.000Z', options: { site: 'tanzania' }, failed: 0, prefixed: 4 });
+});
+
+// `dump.mjs` and `dump-twins.mjs` both open their files with `openOutputs`, so this covers both.
+test('a new dump removes the older Rust output and its .partial files', async () => {
+  const d = temp();
+  const older = ['rs.ndjson', 'rs-check.ndjson', 'rs.ndjson.partial', 'rs-check.ndjson.partial'];
+  for (const name of older) writeFileSync(join(d, name), 'older\n');
+  const outputs = openOutputs(d);
+  for (const name of older) assert.equal(existsSync(join(d, name)), false, name);
+  outputs.writeDict({});
+  await outputs.commit();
+  for (const name of ['dict.json', 'raw.ndjson', 'ts.ndjson']) assert.equal(existsSync(join(d, name)), true, name);
+  for (const name of older) assert.equal(existsSync(join(d, name)), false, name);
 });

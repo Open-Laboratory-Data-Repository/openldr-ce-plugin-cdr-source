@@ -1,17 +1,19 @@
-// The three files `dump.mjs` writes. They are written under a `.partial` name and renamed to the
+// The three files `dump.mjs` and `dump-twins.mjs` write. They are written under a `.partial` name and renamed to the
 // final name only when the whole run has succeeded, so a failed run leaves nothing for
 // `compare.py` or `decode_file` to read as if it were complete.
 import { createWriteStream, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const FINAL = ['dict.json', 'raw.ndjson', 'ts.ndjson'];
+// The Rust output of an earlier run. It was made from the older rows, so a new dump removes it.
+const OLDER = ['rs.ndjson', 'rs-check.ndjson'];
 
 const ended = (stream) => new Promise((resolve) => (stream.closed ? resolve() : stream.end(resolve)));
 
 export function openOutputs(dir) {
   const path = (name) => join(dir, name);
   const remove = () => {
-    for (const name of FINAL) {
+    for (const name of [...FINAL, ...OLDER]) {
       rmSync(path(name), { force: true });
       rmSync(path(name) + '.partial', { force: true });
     }
