@@ -107,10 +107,14 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
 }
 
 /// The laboratory a request comes from: the first `len` characters of its lab number, trimmed.
-/// None unless that is 1 to 32 letters, digits, dots, underscores or hyphens. It comes from the
+/// None unless that is 1 to 32 letters, digits, dots, underscores or hyphens. A key shorter than
+/// `len` gives `{ "code": null }`: no whole code, so CE counts it as unassigned. It comes from the
 /// key alone, so a group with an error carries it too. Only CE's counts read it.
 fn laboratory(key: &str, len: usize) -> Option<Value> {
     let lead: String = key.chars().take(len).collect();
+    if len > 0 && lead.chars().count() < len {
+        return Some(json!({ "code": null }));
+    }
     let code = lead.trim();
     let fits = (1..=32).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     fits.then(|| json!({ "code": code }))
@@ -546,7 +550,17 @@ mod tests {
         let got: Vec<Value> = groups(&out).iter().map(|g| g.get("laboratory").cloned().unwrap_or(Value::Null)).collect();
         assert_eq!(
             got,
-            [json!({ "code": "AB" }), json!({ "code": "TDS" }), json!({ "code": "ab" }), Value::Null, json!({ "code": "x.y" }), Value::Null, Value::Null, Value::Null, Value::Null]
+            [
+                json!({ "code": "AB" }),
+                json!({ "code": "TDS" }),
+                json!({ "code": null }),
+                Value::Null,
+                json!({ "code": "x.y" }),
+                json!({ "code": null }),
+                Value::Null,
+                Value::Null,
+                Value::Null
+            ]
         );
     }
 
@@ -554,7 +568,10 @@ mod tests {
     fn a_profile_with_no_code_length_names_no_laboratory() {
         assert_eq!(laboratory("TDS0001", 0), None);
         assert_eq!(laboratory("TDS0001", 3), Some(json!({ "code": "TDS" })));
-        assert_eq!(laboratory("TDS0001", 40), Some(json!({ "code": "TDS0001" })));
+        // A key shorter than the length has no whole code: the request is unassigned, not given a short one.
+        assert_eq!(laboratory("TDS0001", 40), Some(json!({ "code": null })));
+        assert_eq!(laboratory("TD", 3), Some(json!({ "code": null })));
+        assert_eq!(laboratory("9", 3), Some(json!({ "code": null })));
         assert_eq!(laboratory(&"A".repeat(40), 32), Some(json!({ "code": "A".repeat(32) })));
         assert_eq!(laboratory(&"A".repeat(40), 33), None);
     }
