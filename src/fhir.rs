@@ -1222,6 +1222,35 @@ mod tests {
     }
 
     #[test]
+    fn a_date_of_birth_from_the_age_leaves_as_the_last_request_attribute() {
+        let input = fixture_input("plain-numeric");
+        let opts = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+        let mut req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let pctx = PayloadCtx { opts: &opts, cb: &cb, audit: None, now_iso: input["now"].as_str().unwrap() };
+        let extensions = |req: &Request| -> Vec<Value> {
+            let payload = to_payload(req, &pctx);
+            let out = resources(req, &payload, &pctx).unwrap();
+            let sr: Vec<&Value> = out.iter().filter(|r| r["resourceType"] == "ServiceRequest").collect();
+            assert_eq!(sr.len(), 1);
+            sr[0]["extension"].as_array().cloned().unwrap_or_default()
+        };
+        let mark = json!({ "url": "urn:openldr:ext:request-attribute", "extension": [
+            { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": "birth-date-estimated" } },
+            { "url": "value", "valueBoolean": true }] });
+        req.dob_from_age = false;
+        let before = extensions(&req);
+        assert!(!before.contains(&mark));
+        req.dob_from_age = true;
+        let after = extensions(&req);
+        // The same list with the mark added last, in the shape `newborn` has.
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(&after[..before.len()], &before[..]);
+        assert_eq!(after.last(), Some(&mark));
+    }
+
+    #[test]
     fn a_coded_answer_whose_code_is_a_digit_is_coded_with_a_context_and_a_number_without() {
         use crate::observations::ObsValue;
         // Context 10: the description replaces the code, so the answer stays coded.

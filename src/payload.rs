@@ -651,6 +651,9 @@ pub fn lab_requests(req: &Request, ctx: &PayloadCtx, kept_all: &[Obs]) -> Vec<Va
     if let (Some(code), true) = (codes.newborn, registration.newborn) {
         attributes.push(serde_json::json!({ "code": code, "valueBoolean": true }));
     }
+    if let (Some(code), true) = (codes.birth_date_estimated, req.dob_from_age) {
+        attributes.push(serde_json::json!({ "code": code, "valueBoolean": true }));
+    }
     let registered_by = person(nz(req.registered_by.as_deref()).as_deref());
     let point_of_care = req.ward_resolved.clone().or_else(|| nz(req.ward_clinic.as_deref()));
     let test_orders: Vec<Value> =
@@ -1372,6 +1375,49 @@ mod tests {
         let facts = lab_requests(&d.req, &c, &all)[0]["source_payload"]["request_facts"].clone();
         assert!(facts.get("attributes").is_none(), "{facts}");
         assert!(facts.get("request_type").is_none(), "{facts}");
+    }
+
+    #[test]
+    fn a_date_of_birth_from_the_age_is_the_last_attribute_and_only_when_set() {
+        let mut d = fixture("plain-numeric");
+        d.req.therapy_text = None;
+        d.req.therapy = Some("T".into());
+        d.req.folder_no = None;
+        d.req.reference_number = None;
+        d.req.unique_id = None;
+        let mut blob = vec![0u8; 420];
+        blob[409] = 2;
+        d.req.registration_blob = latin1(&blob);
+        d.req.dob_from_age = true;
+        let all = kept(&d.req);
+        let attributes = |d: &Decoded| lab_requests(&d.req, &ctx(d, None), &all)[0]["source_payload"]["request_facts"].get("attributes").cloned();
+        assert_eq!(
+            attributes(&d),
+            Some(json!([
+                { "code": "therapy", "valueString": "T" },
+                { "code": "newborn", "valueBoolean": true },
+                { "code": "birth-date-estimated", "valueBoolean": true },
+            ]))
+        );
+        // The only attribute.
+        d.req.therapy = None;
+        d.req.registration_blob = Vec::new();
+        assert_eq!(attributes(&d), Some(json!([{ "code": "birth-date-estimated", "valueBoolean": true }])));
+        // Not set: not sent, and no `false` either.
+        d.req.dob_from_age = false;
+        assert_eq!(attributes(&d), None);
+        d.req.therapy = Some("T".into());
+        assert_eq!(attributes(&d), Some(json!([{ "code": "therapy", "valueString": "T" }])));
+        // Every lab request of the request carries it.
+        let mut two = fixture("documentation-panel-beside-real-panel");
+        two.req.dob_from_age = true;
+        let all = kept(&two.req);
+        let requests = lab_requests(&two.req, &ctx(&two, None), &all);
+        assert!(requests.len() >= 2, "{}", requests.len());
+        for r in &requests {
+            let list = r["source_payload"]["request_facts"]["attributes"].as_array().unwrap();
+            assert_eq!(list.last(), Some(&json!({ "code": "birth-date-estimated", "valueBoolean": true })));
+        }
     }
 
     #[test]

@@ -297,6 +297,7 @@ all its differing fields are listed under `fields different`.
 | `no-age-no-birth-date` | No birth row holds a date and the record holds no stored age (below). A date of birth (`.DobAge`, `date_of_birth`, `dob_or_age_raw`, `birthDate`): `a` is the same calendar date as the tool's own collected date in that stage, and `b` is null or absent. An age: `b` null or absent, and the date of birth on the same request passed. `patient_data{#len}`: `a` absent, `b` 0, and the date of birth passed. A finding: see below |
 | `dates-out-of-order` | The plugin's finding list ends with one `dates_out_of_order` finding and the tool's has none. That finding equals, in every key and value, the one the tool works out again from the plugin's own request stage (the four request dates) and payload stage (each `lab_requests[]` row's `analysis_at`, `authorised_at` and panel code). Two timed steps are out of order only when more than 10 minutes apart. A row on panel ARTID, EIDID, VLID, TBCOL or COL gives no pair. The worst severity is the worst of each side's own list. In the payload the `data_quality` block may come with the finding, its `audited_at` the `now` of `run.json` |
 | `age-in-days` | The record holds days above 0 at bytes 417 and 418, and a collected date the plugin reads (with or without a time), and the birth rows give no date. The date of birth is the collected day less the days. A date of birth: `b` is that date as the path writes it (`MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and FHIR, the raw text only for a year that is not four digits), whatever `a` is. An age: `b` is the age the plugin's own date of birth and reference date give, and the stage's date of birth passed. A finding: see below |
+| `birth-date-estimated` | The birth rows give no date, and the stored age gives a date of birth from a collected date the plugin reads: days above 0, or days 0 and years above 0, with or without a time. The field is in a lab request's `source_payload.request_facts` (payload) or a ServiceRequest's `extension` (FHIR). That object or list on the plugin's side is the tool's with exactly one item added last to the list: `{ code: "birth-date-estimated", valueBoolean: true }` in `attributes`, or the `urn:openldr:ext:request-attribute` extension with the code `birth-date-estimated` in `urn:openldr:cs:request-attribute` and `valueBoolean` true. A request facts object the tool has empty may gain `attributes` with that one item. Nothing else in it may change |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -304,7 +305,7 @@ the Observation's `.code.coding[0].code` in FHIR. It needs `<dir>/dict.json`, wh
 writes. When the allowed file names this fault and `dict.json` cannot be read, the run stops with
 exit code 2.
 
-The `date-with-no-time`, `no-age-no-birth-date` and `age-in-days` rules read the request's own
+The `date-with-no-time`, `no-age-no-birth-date`, `age-in-days` and `birth-date-estimated` rules read the request's own
 rows in `<dir>/raw.ndjson`, which the dump writes: the first registration row and the birth rows. A long
 date is day, month, year low byte, year high byte, read with JavaScript's date rollover. It has a
 zero time when its four date bytes are not all NUL or space and its two time bytes are both NUL.
@@ -380,7 +381,7 @@ finding may also be `dates_out_of_order`, when it equals the one the tool works 
 plugin's own request and payload stages. Any other change in the findings fails.
 
 A rule runs only for a field that differs. So a finding or a fix that stops appearing would be the
-same on both sides, and pass. Three checks run on every request to catch that, and each prints its
+same on both sides, and pass. Four checks run on every request to catch that, and each prints its
 count:
 
 - `dates_out_of_order missing: N requests`, in the audit and payload stages when the allowed file
@@ -394,6 +395,10 @@ count:
   `age-in-days` for, on each request in that fault's gate. The plugin's value at a date-of-birth
   path or an age that either side holds is not the one the rule works out, its worst severity is
   not the worst of its own list, or its findings that read the date of birth are not its own.
+- `mark of a date of birth from the age not held: N requests`, in the payload and FHIR stages
+  when the allowed file names `birth-date-estimated` for them, on each request in that fault's
+  gate. A lab request of the plugin's payload, or a ServiceRequest of its FHIR, whose list is not
+  the tool's with the mark added last. A request with no lab request has nothing to check.
 
 Any count above 0 fails the run.
 

@@ -595,6 +595,15 @@ const LONG_DATES = [['CollectedDateTime', 159, 163], ['ReceivedInLabDateTime', 6
 
 /** `req` is the request stage of both sides: the plugin's own dates and date of birth, which a finding is worked out from. */
 const one = (ts, rs, reg, stage, births, req) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg, births, req }], stage ? { stage } : undefined), ownAllowed);
+/**
+ * The mark the plugin adds where the date of birth comes from the age (birth-date-estimated), and
+ * a lab request's source payload that holds only it. The plugin side of a payload in that gate
+ * carries it on every lab request.
+ */
+const MARK = { code: 'birth-date-estimated', valueBoolean: true };
+const MARKED = { source_payload: { request_facts: { attributes: [MARK] } } };
+/** A payload with the mark on every lab request. */
+const marked = (payload) => ({ ...payload, lab_requests: payload.lab_requests.map((lr) => ({ ...lr, ...MARKED })) });
 /** A request stage with the four values the audit reads. */
 const asked = (dob, taken, collected, received) => ({ DobAge: dob ?? null, TakenDateTime: taken ?? null, CollectedDateTime: collected ?? null, ReceivedInLabDateTime: received ?? null });
 
@@ -675,7 +684,7 @@ test('date-with-no-time: a date of birth is gained only as the collected date mi
 test('date-with-no-time: an age follows a gained date of birth or a date that moved, never alone', () => {
   const r = regRecord([[159, MARCH_4], [666, MARCH_5], [414, [30]]]);
   const ts = { patient: { date_of_birth: null, patient_data: {} }, lab_requests: [{ received_at: null }], isolates: [{ patient_age_days: null }] };
-  const rs = { patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: 30 } }, lab_requests: [{ received_at: '2019-03-05' }], isolates: [{ patient_age_days: 10958 }] };
+  const rs = { patient: { date_of_birth: '1989-03-04', patient_data: { age_years_at_received: 30 } }, lab_requests: [{ received_at: '2019-03-05', ...MARKED }], isolates: [{ patient_age_days: 10958 }] };
   const ok = one(ts, rs, r);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed date-with-no-time: requests 1, fields 5/);
@@ -936,18 +945,18 @@ test('I3 C: an age is the plugin\'s own date of birth to its own reference date'
     isolates: [{ patient_age_days: days }],
   });
   const tool = side('2019-03-04T07:05:00', 30, 10957);
-  const ok = one(tool, side('2019-03-05', 30, 10958), reg);
+  const ok = one(tool, marked(side('2019-03-05', 30, 10958)), reg);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.equal(one(tool, side('2019-03-05', 999, -5), reg).status, 1);
-  assert.equal(one(tool, side('2019-03-05', 30, 10957 + 2), reg).status, 1);
-  assert.equal(one(tool, side('2019-03-05', 31, 10958), reg).status, 1);
+  assert.equal(one(tool, marked(side('2019-03-05', 999, -5)), reg).status, 1);
+  assert.equal(one(tool, marked(side('2019-03-05', 30, 10957 + 2)), reg).status, 1);
+  assert.equal(one(tool, marked(side('2019-03-05', 31, 10958)), reg).status, 1);
   // The right ages beside a received date at 00:00 fail at the date.
-  assert.equal(one(tool, side('2019-03-05T00:00:00', 30, 10958), reg).status, 1);
+  assert.equal(one(tool, marked(side('2019-03-05T00:00:00', 30, 10958)), reg).status, 1);
   // A birth after the reference date gives no age.
   const late = (years, days) => ({ ...side('2019-03-05', years, days), patient: { date_of_birth: '2019-03-06', patient_data: { age_years_at_received: years } } });
   const lateTool = { ...late(null, null), lab_requests: [{ received_at: '2019-03-04T07:05:00', collected_datetime: '2019-03-04T07:05:00' }] };
-  assert.equal(one(lateTool, late(null, null), reg).status, 0);
-  assert.equal(one(lateTool, late(0, 0), reg).status, 1);
+  assert.equal(one(lateTool, marked(late(null, null)), reg).status, 0);
+  assert.equal(one(lateTool, marked(late(0, 0)), reg).status, 1);
 });
 
 test('I3 D: a gained date of birth is a whole date and nothing else', () => {
@@ -1316,7 +1325,7 @@ test('age-in-days: the payload date of birth and the ages from it', () => {
   // The tool: born 3 March 2019, 0 years and 2 days at the received date. The plugin: born 5
   // October 2010, 8 years (March is before October) and 3,072 + 1 = 3,073 whole days.
   const ts = { patient: { date_of_birth: '2019-03-03', patient_data: { age_years_at_received: 0 } }, lab_requests: lab, isolates: [{ patient_age_days: 2 }] };
-  const rs = { patient: { date_of_birth: '2010-10-05', patient_data: { age_years_at_received: 8 } }, lab_requests: lab, isolates: [{ patient_age_days: 3073 }] };
+  const rs = { patient: { date_of_birth: '2010-10-05', patient_data: { age_years_at_received: 8 } }, lab_requests: [{ ...lab[0], ...MARKED }], isolates: [{ patient_age_days: 3073 }] };
   const ok = one(ts, rs, AGE_REG);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /allowed age-in-days: requests 1, fields 3/);
@@ -1335,8 +1344,8 @@ test('age-in-days: the payload date of birth and the ages from it', () => {
   assert.match(old.stdout, ageNotHeld(1));
   // An age the tool's values left while the date of birth moved.
   assert.equal(one(ts, { ...rs, isolates: [{ patient_age_days: 2 }] }, AGE_REG).status, 1);
-  // The same right values outside the gate: a birth row that holds a date.
-  assert.equal(one(ts, rs, AGE_REG, 'payload', [{ DOBDATE: '2010-10-05T00:00:00.000' }]).status, 1);
+  // The same right values outside the gate, with no mark: a birth row that holds a date.
+  assert.equal(one(ts, { ...rs, lab_requests: lab }, AGE_REG, 'payload', [{ DOBDATE: '2010-10-05T00:00:00.000' }]).status, 1);
 });
 
 test('age-in-days: the FHIR birth date', () => {
@@ -1404,4 +1413,111 @@ test('age-in-days: a finding that reads the date of birth is the plugin\'s own',
   const stays = run(block([toolFinding]), block([toolFinding]), 'payload');
   assert.equal(stays.status, 1, stays.stdout);
   assert.match(stays.stdout, ageNotHeld(1));
+});
+
+// ---- birth-date-estimated: a date of birth from the age carries a mark ----
+//
+// Where no birth row gives a date and the stored age gives one, the plugin adds one request
+// attribute, `birth-date-estimated` with value true, last in each lab request's attributes and so
+// last in each ServiceRequest's extensions. The tool has no such attribute.
+
+const markExt = (code, value) => ({
+  url: 'urn:openldr:ext:request-attribute',
+  extension: [{ url: 'code', valueCoding: { system: 'urn:openldr:cs:request-attribute', code } }, { url: 'value', ...value }],
+});
+const MARK_EXT = markExt('birth-date-estimated', { valueBoolean: true });
+const THERAPY = { code: 'therapy', valueString: 'T' };
+const THERAPY_EXT = markExt('therapy', { valueString: 'T' });
+/** A payload whose lab requests hold `attributes` each, beside a made-up registered-by fact. */
+const facts = (...lists) => ({ lab_requests: lists.map((attributes) => ({ source_payload: { request_facts: { registered_by: 'Fake user', ...(attributes ? { attributes } : {}) } } })) });
+/** A FHIR output with one ServiceRequest per list of extensions. */
+const requests = (...lists) => ({ resources: [{ resourceType: 'Patient' }, ...lists.map((extension) => ({ resourceType: 'ServiceRequest', ...(extension ? { extension } : {}) }))] });
+const markNotHeld = (n) => new RegExp(`mark of a date of birth from the age not held: ${n} requests`);
+/** Years only: 30 years at 414, no days, collected 4 March 2019 07:05. */
+const YEARS_REG = regRecord([...COLLECTED_TIMED, [414, [30]]]);
+
+test('birth-date-estimated: the mark added last where the date of birth comes from the age passes', () => {
+  for (const [label, reg] of [['days', AGE_REG], ['years only', YEARS_REG], ['collected with no time', regRecord([[159, MARCH_4], ...AGE_DAYS])]]) {
+    const pay = one(facts([THERAPY]), facts([THERAPY, MARK]), reg);
+    assert.equal(pay.status, 0, label + pay.stdout + pay.stderr);
+    assert.match(pay.stdout, /allowed birth-date-estimated: requests 1, fields 3/);
+    assert.match(pay.stdout, markNotHeld(0));
+    const fhir = one(requests([THERAPY_EXT]), requests([THERAPY_EXT, MARK_EXT]), reg, 'fhir');
+    assert.equal(fhir.status, 0, label + fhir.stdout + fhir.stderr);
+    assert.match(fhir.stdout, /allowed birth-date-estimated: requests 1, fields 8/);
+  }
+  // A birth row whose date cannot be read leaves the age's date, and so the mark.
+  assert.equal(one(facts([THERAPY]), facts([THERAPY, MARK]), AGE_REG, 'payload', [{ DOBDATE: null }]).status, 0);
+  // The mark as the only attribute, the only extension, and the first request fact.
+  assert.equal(one(facts(null), facts([MARK]), AGE_REG).status, 0);
+  assert.equal(one(requests(null), requests([MARK_EXT]), AGE_REG, 'fhir').status, 0);
+  const empty = { lab_requests: [{ source_payload: { request_facts: {} } }] };
+  const first = one(empty, { lab_requests: [{ source_payload: { request_facts: { attributes: [MARK] } } }] }, AGE_REG);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  // Every lab request and every ServiceRequest carries it.
+  assert.equal(one(facts([THERAPY], null), facts([THERAPY, MARK], [MARK]), AGE_REG).status, 0);
+  assert.equal(one(requests([THERAPY_EXT], null), requests([THERAPY_EXT, MARK_EXT], [MARK_EXT]), AGE_REG, 'fhir').status, 0);
+});
+
+test('birth-date-estimated: a mark missing where it should be fails', () => {
+  // Neither side has it: no field differs, and the run still fails.
+  const pay = one(facts([THERAPY]), facts([THERAPY]), AGE_REG);
+  assert.equal(pay.status, 1, pay.stdout);
+  assert.match(pay.stdout, markNotHeld(1));
+  const years = one(facts([THERAPY]), facts([THERAPY]), YEARS_REG);
+  assert.equal(years.status, 1, years.stdout);
+  assert.match(years.stdout, markNotHeld(1));
+  const fhir = one(requests([THERAPY_EXT]), requests([THERAPY_EXT]), AGE_REG, 'fhir');
+  assert.equal(fhir.status, 1, fhir.stdout);
+  assert.match(fhir.stdout, markNotHeld(1));
+  assert.equal(one(requests(null), requests(null), AGE_REG, 'fhir').status, 1);
+  // One lab request or one ServiceRequest of two without it.
+  assert.equal(one(facts([THERAPY], null), facts([THERAPY, MARK], null), AGE_REG).status, 1);
+  assert.equal(one(requests([THERAPY_EXT], null), requests([THERAPY_EXT, MARK_EXT], null), AGE_REG, 'fhir').status, 1);
+});
+
+test('birth-date-estimated: a mark where the date of birth does not come from the age fails', () => {
+  const run = (reg, births, stage = 'payload') =>
+    stage === 'payload' ? one(facts([THERAPY]), facts([THERAPY, MARK]), reg, stage, births) : one(requests([THERAPY_EXT]), requests([THERAPY_EXT, MARK_EXT]), reg, stage, births);
+  for (const stage of ['payload', 'fhir']) {
+    // A birth row that holds a date.
+    assert.equal(run(AGE_REG, [{ DOBDATE: '2010-10-05T00:00:00.000' }], stage).status, 1, stage);
+    // No stored age (414, 417 and 418 are 0; 416 is not part of it), no collected date, a record
+    // too short to hold byte 418, and no registration row.
+    assert.equal(run(regRecord(COLLECTED_TIMED), undefined, stage).status, 1, stage);
+    assert.equal(run(regRecord([...COLLECTED_TIMED, [416, [12]]]), undefined, stage).status, 1, stage);
+    assert.equal(run(regRecord(AGE_DAYS), undefined, stage).status, 1, stage);
+    assert.equal(run(AGE_REG.subarray(0, 418), undefined, stage).status, 1, stage);
+    assert.equal(run(null, undefined, stage).status, 1, stage);
+  }
+});
+
+test('birth-date-estimated: a mark of another value, code, shape or place fails', () => {
+  const pay = (attributes) => one(facts([THERAPY]), facts(attributes), AGE_REG).status;
+  for (const value of [false, 'true', 1, null]) assert.equal(pay([THERAPY, { ...MARK, valueBoolean: value }]), 1, String(value));
+  assert.equal(pay([THERAPY, { code: 'birth-date-estimated', valueString: 'true' }]), 1);
+  assert.equal(pay([THERAPY, { ...MARK, code: 'newborn' }]), 1);
+  assert.equal(pay([THERAPY, { ...MARK, extra: 1 }]), 1);
+  // Not last, twice, or in place of the tool's attribute.
+  assert.equal(pay([MARK, THERAPY]), 1);
+  assert.equal(pay([THERAPY, MARK, MARK]), 1);
+  assert.equal(pay([MARK]), 1);
+  // Another fact changed beside it.
+  assert.equal(one(facts([THERAPY]), { lab_requests: [{ source_payload: { request_facts: { registered_by: 'Other user', attributes: [THERAPY, MARK] } } }] }, AGE_REG).status, 1);
+
+  const fhir = (extension, resourceType = 'ServiceRequest') =>
+    one(requests([THERAPY_EXT]), { resources: [{ resourceType: 'Patient' }, { resourceType, extension }] }, AGE_REG, 'fhir').status;
+  for (const value of [{ valueBoolean: false }, { valueBoolean: 'true' }, { valueString: 'true' }]) {
+    assert.equal(fhir([THERAPY_EXT, markExt('birth-date-estimated', value)]), 1, JSON.stringify(value));
+  }
+  assert.equal(fhir([THERAPY_EXT, { ...MARK_EXT, url: 'urn:openldr:ext:other' }]), 1);
+  assert.equal(fhir([THERAPY_EXT, { ...MARK_EXT, extension: [{ ...MARK_EXT.extension[0], valueCoding: { system: 'urn:other', code: 'birth-date-estimated' } }, MARK_EXT.extension[1]] }]), 1);
+  assert.equal(fhir([MARK_EXT, THERAPY_EXT]), 1);
+  assert.equal(fhir([THERAPY_EXT, MARK_EXT, MARK_EXT]), 1);
+  assert.equal(fhir([THERAPY_EXT, { ...MARK_EXT, extension: [...MARK_EXT.extension, { url: 'note', valueString: 'x' }] }]), 1);
+  // On a resource that is not a ServiceRequest.
+  assert.equal(fhir([THERAPY_EXT, MARK_EXT], 'DiagnosticReport'), 1);
+  // A request facts object the tool has empty gains the mark and another attribute.
+  const empty = { lab_requests: [{ source_payload: { request_facts: {} } }] };
+  assert.equal(one(empty, { lab_requests: [{ source_payload: { request_facts: { attributes: [THERAPY, MARK] } } }] }, AGE_REG).status, 1);
 });

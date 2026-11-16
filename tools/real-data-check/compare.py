@@ -17,9 +17,9 @@ the rule of that entry's fault, in RULES below, holds for the field's two values
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
 rule reads <dir>/dict.json, and exits with 2 when that file cannot be read. The date-with-no-time,
-no-age-no-birth-date and age-in-days rules read each request's registration record and birth rows
-in <dir>/raw.ndjson. The dates-out-of-order and age-in-days rules read the plugin's own request and
-payload stages of the same request.
+no-age-no-birth-date, age-in-days and birth-date-estimated rules read each request's registration
+record and birth rows in <dir>/raw.ndjson. The dates-out-of-order and age-in-days rules read the
+plugin's own request and payload stages of the same request.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -301,6 +301,17 @@ class Facts:
         reads (with or without a time), and the birth rows give no date (`birth_date`). Then the
         date of birth is the collected day minus the days, (year, month, day). Else None."""
         if not self.readable or self.birth is not None or self.age is None or self.age[1] <= 0:
+            return None
+        collected = self.datetimes.get('collected')
+        return None if collected is None else dob_from_age(collected[:3], self.age)
+
+    @property
+    def estimated_dob(self):
+        """The gate of `birth-date-estimated`: the birth rows give no date (`birth_date`) and the
+        stored age gives one from a collected date the plugin reads (`dob_from_age`), days or years
+        alone, with or without a time. Then the plugin's date of birth was worked out from the age,
+        (year, month, day). Else None. Unlike `age_dob`, an age of years with no days is in it."""
+        if not self.readable or self.birth is not None:
             return None
         collected = self.datetimes.get('collected')
         return None if collected is None else dob_from_age(collected[:3], self.age)
@@ -1091,6 +1102,94 @@ def age_dob_wrong(f):
     return (None if absent(shown) else shown) != worst(plugin) or not age_dob_findings_hold(f, plugin)
 
 
+# ---- birth-date-estimated ----
+#
+# The plugin marks a date of birth it worked out from the stored age: one request attribute, code
+# `birth-date-estimated`, value true, last in each lab request's `attributes` (`lab_requests` in
+# `src/payload.rs`), and so the last extension of each ServiceRequest (`request_extensions` in
+# `src/fhir.rs`). The tool has no such attribute. The rule is gated on the request's own raw rows
+# (`Facts.estimated_dob`), and holds when the plugin's list is the tool's with exactly that item
+# added last. Outside the gate it allows nothing. `estimated_mark_wrong` checks every lab request
+# and every ServiceRequest of a request in the gate, whether or not a field differs, so a mark that
+# stops appearing fails the run.
+
+MARK_FAULT = 'birth-date-estimated'
+# The added item as `flatten` gives it, per stage, keyed by the path from the item.
+MARK_ITEM = {
+    'payload': {'.code': MARK_FAULT, '.valueBoolean': True},
+    'fhir': {
+        '.url': 'urn:openldr:ext:request-attribute',
+        '.extension[#len]': 2,
+        '.extension[0].url': 'code',
+        '.extension[0].valueCoding.system': 'urn:openldr:cs:request-attribute',
+        '.extension[0].valueCoding.code': MARK_FAULT,
+        '.extension[1].url': 'value',
+        '.extension[1].valueBoolean': True,
+    },
+}
+# Where the list that holds the mark sits: the lab request's request facts, the resource's extension.
+MARK_LIST = {
+    'payload': (re.compile(r'\.lab_requests\[\d+\]\.source_payload\.request_facts'), '.attributes'),
+    'fhir': (re.compile(r'\.resources\[\d+\]\.extension'), ''),
+}
+
+
+def leaves_under(flat, prefix):
+    """The leaves of `flat` under `prefix`, keyed by the rest of their path."""
+    return {p[len(prefix):]: v for p, v in flat.items() if p.startswith(prefix) and p[len(prefix):len(prefix) + 1] in ('.', '[', '{')}
+
+
+def marked_list_holds(f, holder):
+    """The plugin's leaves under `holder` (a lab request's request facts, or a resource's extension
+    list) are the tool's with the mark added last to the list, and nothing else changed. A request
+    facts object the tool has empty gains the list with the mark alone. A FHIR resource must be a
+    ServiceRequest."""
+    if f.stage == 'fhir' and f.plugin.get(holder[:-len('.extension')] + '.resourceType') != 'ServiceRequest':
+        return False
+    tool, plugin = leaves_under(f.tool, holder), leaves_under(f.plugin, holder)
+    rel = MARK_LIST[f.stage][1]
+    want = {k: v for k, v in tool.items() if k != '{#len}'}
+    n = tool.get(rel + '[#len]', 0)
+    if kind(n) != 'number':
+        return False
+    want[rel + '[#len]'] = n + 1
+    for k, v in MARK_ITEM[f.stage].items():
+        want[f'{rel}[{n}]{k}'] = v
+    return set(plugin) == set(want) and all(same(plugin[k], want[k]) for k in want)
+
+
+def birth_date_estimated(f):
+    """The birth rows give no date and the stored age gives one (`Facts.estimated_dob`). The field
+    is in a list that holds the mark, and that list is the tool's with the mark added last."""
+    if f.facts.estimated_dob is None or f.stage not in MARK_LIST:
+        return False
+    m = MARK_LIST[f.stage][0].match(f.path)
+    return m is not None and marked_list_holds(f, m[0])
+
+
+def estimated_mark_wrong(f):
+    """True when a request in the `birth-date-estimated` gate does not carry the mark in this stage:
+    a lab request of the plugin's payload, or a ServiceRequest of its FHIR, whose list is not the
+    tool's with the mark added last. `f` is a probe of the request; a rule runs only for a field
+    that differs, so a mark missing on both sides would pass without this."""
+    if f.facts.estimated_dob is None:
+        return False
+    if f.stage == 'payload':
+        count, holder = f.plugin.get('.lab_requests[#len]', 0), '.lab_requests[{}].source_payload.request_facts'
+    elif f.stage == 'fhir':
+        count, holder = f.plugin.get('.resources[#len]', 0), '.resources[{}].extension'
+    else:
+        return False
+    if kind(count) != 'number':
+        return True
+    for i in range(count):
+        if f.stage == 'fhir' and f.plugin.get(f'.resources[{i}].resourceType') != 'ServiceRequest':
+            continue
+        if not marked_list_holds(f, holder.format(i)):
+            return True
+    return False
+
+
 # ---- dates-out-of-order ----
 #
 # The plugin's audit adds one finding the tool has no rule for: `dates_out_of_order`
@@ -1304,6 +1403,7 @@ RULES = {
     'no-age-no-birth-date': no_age_no_birth_date,
     'dates-out-of-order': dates_out_of_order,
     AGE_FAULT: age_in_days,
+    MARK_FAULT: birth_date_estimated,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -1549,7 +1649,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_dates = stage in FINDING_LISTS and any(e['fault'] == 'dates-out-of-order' for e in here)
     check_zero_time = stage == 'request' and any(e['fault'] == 'date-with-no-time' for e in here)
     check_age = any(e['fault'] == AGE_FAULT for e in here)
-    dates_missing = zero_time_missing = age_missing = 0
+    check_mark = any(e['fault'] == MARK_FAULT for e in here)
+    dates_missing = zero_time_missing = age_missing = mark_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -1582,6 +1683,11 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
             probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'))
             if age_dob_wrong(probe):
                 age_missing += 1
+                missing = True
+        if check_mark:
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run)
+            if estimated_mark_wrong(probe):
+                mark_missing += 1
                 missing = True
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
@@ -1654,6 +1760,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'zero-time date missing: {zero_time_missing} requests')
     if check_age:
         print(f'date of birth from the age days not held: {age_missing} requests')
+    if check_mark:
+        print(f'mark of a date of birth from the age not held: {mark_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -1669,6 +1777,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not dates_missing
         and not zero_time_missing
         and not age_missing
+        and not mark_missing
     )
 
 

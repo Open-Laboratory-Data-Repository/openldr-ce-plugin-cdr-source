@@ -125,6 +125,18 @@ A request that is saved has one request attribute on its ServiceRequest. It is t
 `urn:openldr:ext:request-attribute` with the code `v1-check`, in the code system
 `urn:openldr:cs:request-attribute`, and a text value: `passed` or `unchecked`.
 
+### A date of birth worked out from the age
+
+Where no birth row gives a date of birth, the plugin works one out from the stored age: the
+collected date less the stored days, or less the years when only years are stored. Such a date is
+an estimate, and the request says so. Each lab request's `request_facts.attributes` ends with
+`{ "code": "birth-date-estimated", "valueBoolean": true }`, and each ServiceRequest has the same
+attribute as a request-attribute extension, in the code system `urn:openldr:cs:request-attribute`,
+after the other request attributes and before the `v1-check` mark. It is sent only when set, as
+`newborn` is. A date of birth from a birth row, or no date of birth, has no such attribute. It is
+set whether the age looks typed (a round number of years) or exact. The old tool has no such
+attribute, so the request stage does not print it.
+
 ### Twin keys
 
 `source_twin_keys` tells the host which v1 requests to fetch, so the host never learns the prefix

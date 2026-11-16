@@ -119,5 +119,277 @@
     "path": ".resources[0].birthDate",
     "was": "2019-03-04",
     "now": "2018-05-08"
+  },
+  {
+    "fault": "birth-date-estimated",
+    "stage": "payload",
+    "path": ".lab_requests[0].source_payload.request_facts.attributes",
+    "was": [
+      {
+        "code": "therapy",
+        "valueString": "ZZTH"
+      },
+      {
+        "code": "ordering-notes",
+        "valueString": "FOLD0001"
+      },
+      {
+        "code": "reference-numbers",
+        "valueString": "ZZREF0001"
+      },
+      {
+        "code": "unique-id",
+        "valueString": "ZZU000001"
+      },
+      {
+        "code": "newborn",
+        "valueBoolean": true
+      }
+    ],
+    "now": [
+      {
+        "code": "therapy",
+        "valueString": "ZZTH"
+      },
+      {
+        "code": "ordering-notes",
+        "valueString": "FOLD0001"
+      },
+      {
+        "code": "reference-numbers",
+        "valueString": "ZZREF0001"
+      },
+      {
+        "code": "unique-id",
+        "valueString": "ZZU000001"
+      },
+      {
+        "code": "newborn",
+        "valueBoolean": true
+      },
+      {
+        "code": "birth-date-estimated",
+        "valueBoolean": true
+      }
+    ]
+  },
+  {
+    "fault": "birth-date-estimated",
+    "stage": "fhir",
+    "path": ".resources[4].extension",
+    "was": [
+      {
+        "url": "urn:openldr:ext:registered-by",
+        "valueString": "Fake user"
+      },
+      {
+        "url": "urn:openldr:ext:request-type",
+        "valueCode": "E"
+      },
+      {
+        "url": "urn:openldr:ext:age-at-request",
+        "extension": [
+          {
+            "url": "days",
+            "valueInteger": 300
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "therapy"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "ZZTH"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "ordering-notes"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "FOLD0001"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "reference-numbers"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "ZZREF0001"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "unique-id"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "ZZU000001"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "newborn"
+            }
+          },
+          {
+            "url": "value",
+            "valueBoolean": true
+          }
+        ]
+      }
+    ],
+    "now": [
+      {
+        "url": "urn:openldr:ext:registered-by",
+        "valueString": "Fake user"
+      },
+      {
+        "url": "urn:openldr:ext:request-type",
+        "valueCode": "E"
+      },
+      {
+        "url": "urn:openldr:ext:age-at-request",
+        "extension": [
+          {
+            "url": "days",
+            "valueInteger": 300
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "therapy"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "ZZTH"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "ordering-notes"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "FOLD0001"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "reference-numbers"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "ZZREF0001"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "unique-id"
+            }
+          },
+          {
+            "url": "value",
+            "valueString": "ZZU000001"
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "newborn"
+            }
+          },
+          {
+            "url": "value",
+            "valueBoolean": true
+          }
+        ]
+      },
+      {
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+          {
+            "url": "code",
+            "valueCoding": {
+              "system": "urn:openldr:cs:request-attribute",
+              "code": "birth-date-estimated"
+            }
+          },
+          {
+            "url": "value",
+            "valueBoolean": true
+          }
+        ]
+      }
+    ]
   }
 ]

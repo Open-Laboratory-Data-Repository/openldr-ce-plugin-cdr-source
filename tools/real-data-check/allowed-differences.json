@@ -339,5 +339,28 @@
     "paths": [
       ".resources[].birthDate"
     ]
+  },
+  {
+    "fault": "birth-date-estimated",
+    "stage": "payload",
+    "paths": [
+      ".lab_requests[].source_payload.request_facts.attributes[#len]",
+      ".lab_requests[].source_payload.request_facts.attributes[].code",
+      ".lab_requests[].source_payload.request_facts.attributes[].valueBoolean",
+      ".lab_requests[].source_payload.request_facts{#len}"
+    ]
+  },
+  {
+    "fault": "birth-date-estimated",
+    "stage": "fhir",
+    "paths": [
+      ".resources[].extension[#len]",
+      ".resources[].extension[].extension[#len]",
+      ".resources[].extension[].extension[].url",
+      ".resources[].extension[].extension[].valueBoolean",
+      ".resources[].extension[].extension[].valueCoding.code",
+      ".resources[].extension[].extension[].valueCoding.system",
+      ".resources[].extension[].url"
+    ]
   }
 ]

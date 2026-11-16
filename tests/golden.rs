@@ -728,7 +728,11 @@ fn date_only(stage: &str, path: &str, mdy: &str) -> Option<String> {
 /// the real tool and plugin read the same record. A path inside a `dates_out_of_order` finding
 /// goes to `dates` instead: the tool has no such finding, so on real data that finding is the
 /// dates-out-of-order fault's, which works it out again from the plugin's own dates.
-fn moved_by_a_zero_time(years: u8, dates: &mut BTreeSet<(String, String)>) -> BTreeMap<(String, String), BTreeSet<String>> {
+///
+/// A path of the `birth-date-estimated` request attribute goes to `marks`: a date of birth
+/// gained from the age with the date also gains its mark, and on real data that is the
+/// birth-date-estimated fault's, which works the mark out again from the record and birth rows.
+fn moved_by_a_zero_time(years: u8, dates: &mut BTreeSet<(String, String)>, marks: &mut BTreeSet<(String, String)>) -> BTreeMap<(String, String), BTreeSet<String>> {
     let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut fields_seen = 0;
     let mut checked = BTreeSet::new();
@@ -763,6 +767,10 @@ fn moved_by_a_zero_time(years: u8, dates: &mut BTreeSet<(String, String)>) -> BT
                     }
                     if in_dates_finding(&p, &before, &built) {
                         dates.insert((stage.to_string(), generic(&p)));
+                        continue;
+                    }
+                    if in_estimated_mark(&p, &before, &built) {
+                        marks.insert((stage.to_string(), generic(&p)));
                         continue;
                     }
                     let g = generic(&p);
@@ -804,6 +812,35 @@ fn in_dates_finding(path: &str, before: &Value, after: &Value) -> bool {
     false
 }
 
+const MARK_FAULT: &str = "birth-date-estimated";
+
+/// True for a payload request attribute or a FHIR request-attribute extension whose code is
+/// `birth-date-estimated`.
+fn is_mark(v: &Value) -> bool {
+    v["code"] == MARK_FAULT || v["extension"][0]["valueCoding"]["code"] == MARK_FAULT
+}
+
+/// A compare path as a JSON pointer: `.a[2].b` gives `/a/2/b`.
+fn pointer(path: &str) -> String {
+    path.replace('[', "/").replace(']', "").replace('.', "/")
+}
+
+/// True when a path that moved between two payloads or two FHIR outputs belongs to the
+/// `birth-date-estimated` mark: the list it is in (a lab request's `attributes`, a resource's
+/// `extension`) is, on the `after` side, the `before` list with the mark added last, and the
+/// path is that list's length or inside the added item.
+fn in_estimated_mark(path: &str, before: &Value, after: &Value) -> bool {
+    let split = |key: &str| path.find(key).map(|at| at + key.len()).map(|end| (&path[..end], &path[end..]));
+    let Some((list, rest)) = split(".request_facts.attributes").or_else(|| split(".extension")) else { return false };
+    let empty = Vec::new();
+    let a = before.pointer(&pointer(list)).and_then(Value::as_array).unwrap_or(&empty);
+    let Some(b) = after.pointer(&pointer(list)).and_then(Value::as_array) else { return false };
+    if b.len() != a.len() + 1 || b[..a.len()] != a[..] || !is_mark(&b[a.len()]) {
+        return false;
+    }
+    rest == "[#len]" || rest.starts_with(&format!("[{}]", a.len()))
+}
+
 /// The fixture's `expected.request` with its override file applied.
 fn expected_request(name: &str, f: &Value) -> Value {
     let mut e = f["expected"]["request"].clone();
@@ -831,8 +868,9 @@ fn real_data_only() -> BTreeSet<(String, String)> {
 #[test]
 fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
     let mut dates = BTreeSet::new();
-    let mut moved = moved_by_a_zero_time(0, &mut dates);
-    for (k, v) in moved_by_a_zero_time(30, &mut dates) {
+    let mut marks = BTreeSet::new();
+    let mut moved = moved_by_a_zero_time(0, &mut dates, &mut marks);
+    for (k, v) in moved_by_a_zero_time(30, &mut dates, &mut marks) {
         moved.entry(k).or_default().extend(v);
     }
     // A zero time also moves the values and pairs of a dates finding. Those paths are the
@@ -841,6 +879,12 @@ fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
     let dates_allowed = allowed_paths("dates-out-of-order");
     let unlisted: Vec<_> = dates.difference(&dates_allowed).collect();
     assert!(unlisted.is_empty(), "dates finding paths not listed for dates-out-of-order: {unlisted:?}");
+    // A date of birth gained from the age comes with its mark. Those paths are the
+    // birth-date-estimated fault's, and that fault lists every one.
+    assert!(!marks.is_empty(), "no zero time moved a mark of a date of birth from the age");
+    let marks_allowed = allowed_paths(MARK_FAULT);
+    let unlisted: Vec<_> = marks.difference(&marks_allowed).collect();
+    assert!(unlisted.is_empty(), "mark paths not listed for birth-date-estimated: {unlisted:?}");
     let allowed = allowed_paths("date-with-no-time");
     assert!(!allowed.is_empty(), "allowed-differences.json lists nothing for date-with-no-time");
     let shown: BTreeSet<(String, String)> = moved.keys().cloned().collect();
@@ -1001,4 +1045,43 @@ fn the_age_in_days_moves_the_paths_the_real_data_check_allows() {
     // The paths left for the real data: ten in the audit, eleven of the payload's block, and two
     // more of the payload.
     assert_eq!(allowed.iter().filter(|(s, p)| age_real_data_only(s, p)).count(), 23);
+}
+
+/// The path `birth-date-estimated` lists for the real data that no fixture moves: every fixture
+/// whose date of birth comes from the age has other request facts, so none gains its first one.
+const MARK_REAL_DATA_ONLY: (&str, &str) = ("payload", ".lab_requests[].source_payload.request_facts{#len}");
+
+#[test]
+fn the_estimated_birth_date_mark_moves_the_paths_the_real_data_check_allows() {
+    // Each fixture with a birth-date-estimated operation, against its expected value with only the
+    // other faults' operations applied: every path that differs from the plugin's value. The
+    // dates-out-of-order operations replace whole finding lists, so they are left out, and the
+    // dates finding taken off the build.
+    let mut shown = BTreeSet::new();
+    let mut moved_fixtures = BTreeSet::new();
+    for (name, f) in fixtures() {
+        let ops = overrides_for(&name).unwrap();
+        if !ops.iter().any(|op| op["fault"] == MARK_FAULT) {
+            continue;
+        }
+        moved_fixtures.insert(name.clone());
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != MARK_FAULT && op["fault"] != DATES_FAULT).collect();
+        for (stage, build) in BUILDS {
+            let mut e = f["expected"][stage].clone();
+            apply_overrides(&mut e, &others, stage).unwrap();
+            let built = without_dates_finding(build(&f["input"]).unwrap());
+            for p in moved(&e, &built) {
+                assert!(in_estimated_mark(&p, &e, &built), "{name} {stage} {p}: moved and not the mark");
+                shown.insert((stage.to_string(), generic(&p)));
+            }
+        }
+    }
+    // The two fixtures with a stored age, a collected date and no birth row (generate-fixtures.mts).
+    let expected: BTreeSet<String> = ["dates-day-ten-minute-32", "registration-request-facts"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(moved_fixtures, expected, "fixtures the mark moves");
+    let real = BTreeSet::from([(MARK_REAL_DATA_ONLY.0.to_string(), MARK_REAL_DATA_ONLY.1.to_string())]);
+    let allowed = allowed_paths(MARK_FAULT);
+    assert!(real.is_subset(&allowed));
+    let listed: BTreeSet<(String, String)> = allowed.difference(&real).cloned().collect();
+    assert_eq!(listed, shown);
 }

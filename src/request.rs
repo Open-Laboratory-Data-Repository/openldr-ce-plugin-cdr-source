@@ -141,6 +141,9 @@ pub struct Request {
     pub receipt: Option<String>,
     pub paid_by: Option<String>,
     pub dob_age: Option<String>,
+    /// True when `dob_age` was worked out from the registration's stored age, false when it came
+    /// from a birth row or is empty. Not printed: the request stage keeps the old tool's keys.
+    pub dob_from_age: bool,
     pub test_orders: Vec<String>,
     pub test_runs: Vec<TestRun>,
     /// `WardDictResolver.resolve` for this facility and ward.
@@ -467,12 +470,15 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
     let middle_name = non_empty_opt(audit_middle).or_else(|| non_empty(reg.middle_name.clone()));
     let first_name = non_empty_opt(audit_first).or_else(|| non_empty(reg.first_name.clone()));
 
-    let dob_age = rows
-        .of("births", key)
-        .first()
-        .and_then(|r| datetime(r, "DOBDATE"))
-        .and_then(|s| birth_date(&s))
-        .or_else(|| non_empty(reg.dob_age.clone()));
+    let birth_row = rows.of("births", key).first().and_then(|r| datetime(r, "DOBDATE")).and_then(|s| birth_date(&s));
+    let (dob_age, dob_from_age) = match birth_row {
+        Some(d) => (Some(d), false),
+        None => {
+            let from_age = non_empty(reg.dob_age.clone());
+            let set = from_age.is_some();
+            (from_age, set)
+        }
+    };
 
     let taken = non_empty_opt(reg.taken.clone())
         .or_else(|| rows.of("taken", key).first().and_then(|r| datetime(r, "TAKENDATE")).and_then(|s| date_only(&s)));
@@ -547,6 +553,7 @@ pub fn decode_request(key: &str, rows: &PageRows, dict: &Dictionaries) -> Result
         receipt: non_empty(reg.receipt.clone()),
         paid_by: non_empty(reg.paid_by.clone()),
         dob_age,
+        dob_from_age,
         test_orders: reg.ordered_panels.clone(),
         test_runs,
         ward_resolved,
@@ -782,6 +789,73 @@ mod tests {
         // A row with no DOBDATE at all falls back too, as it always did.
         let no_column = json!([{ "__key": "ZZFIX00012", "LABNO": "ZZFIX00012" }]);
         assert_eq!(decoded_with_births(no_column).dob_age, own);
+    }
+
+    /// The `birth-row` fixture's request with its birth rows replaced by `births` and the stored
+    /// age set to `years` at byte 414 and `days` at bytes 417 and 418. The record's collected date
+    /// is 4 March 2019 07:05.
+    fn decoded_with_age(births: Value, years: u8, days: u16) -> Request {
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/birth-row.json")).unwrap();
+        let input = &f["input"];
+        let mut rows = input["rows"].clone();
+        rows["births"] = births;
+        let mut record = bytes(rows["registration"][0].as_object().unwrap(), "REGDAT4_STATUS");
+        assert_eq!(&record[159..165], &[4, 3, 0xe3, 0x07, 5, 7], "collected 4 March 2019 07:05");
+        record[414] = years;
+        record[417..419].copy_from_slice(&days.to_le_bytes());
+        rows["registration"][0]["REGDAT4_STATUS"] = json!(b64(&record));
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        decode_request(input["key"].as_str().unwrap(), &PageRows::new(&rows), &dict).unwrap()
+    }
+
+    #[test]
+    fn a_date_of_birth_from_the_age_is_marked() {
+        // Years only: 4 March 2019 less 30 years.
+        let years = decoded_with_age(json!([]), 30, 0);
+        assert_eq!(years.dob_age.as_deref(), Some("03/04/1989"));
+        assert!(years.dob_from_age);
+        // Days: 4 March 2019 is day 63 of its year, and 63 - 300 = -237 is day 365 - 237 = 128
+        // of 2018, 8 May 2018. Days that are a round number of years (365 x 2 = 730, no 29
+        // February between: 4 March 2017) are marked the same way.
+        let days = decoded_with_age(json!([]), 0, 300);
+        assert_eq!(days.dob_age.as_deref(), Some("05/08/2018"));
+        assert!(days.dob_from_age);
+        let typed = decoded_with_age(json!([]), 2, 730);
+        assert_eq!(typed.dob_age.as_deref(), Some("03/04/2017"));
+        assert!(typed.dob_from_age);
+        // A birth row whose date cannot be read leaves the age's date, and so the mark.
+        let unread = decoded_with_age(birth(json!("1990-13-06T00:00:00.000")), 0, 300);
+        assert_eq!(unread.dob_age.as_deref(), Some("05/08/2018"));
+        assert!(unread.dob_from_age);
+        // The request stage prints exactly the old tool's keys: the mark is not one of them.
+        let f: Value = serde_json::from_str(include_str!("../tests/fixtures/birth-row.json")).unwrap();
+        let old: Vec<&String> = f["expected"]["request"].as_object().unwrap().keys().collect();
+        let j = days.to_toolchain_json();
+        let now: Vec<&String> = j.as_object().unwrap().keys().collect();
+        assert_eq!(now, old);
+    }
+
+    #[test]
+    fn a_date_of_birth_from_a_birth_row_is_not_marked() {
+        // The stored age gives a date too, and the birth row wins.
+        let row = decoded_with_age(birth(json!("1990-05-06T00:00:00.000")), 30, 300);
+        assert_eq!(row.dob_age.as_deref(), Some("05/06/1990"));
+        assert!(!row.dob_from_age);
+        let no_age = decoded_with_age(birth(json!("1990-05-06T00:00:00.000")), 0, 0);
+        assert_eq!(no_age.dob_age.as_deref(), Some("05/06/1990"));
+        assert!(!no_age.dob_from_age);
+    }
+
+    #[test]
+    fn no_date_of_birth_is_not_marked() {
+        let none = decoded_with_age(json!([]), 0, 0);
+        assert_eq!(none.dob_age, None);
+        assert!(!none.dob_from_age);
+        // An age with no collected date gives no date of birth either.
+        let v = json!({ "registration": [{ "__key": "K", "REGDAT4_STATUS": null }] });
+        let r = decode_request("K", &PageRows::new(&v), &Dictionaries::default()).unwrap();
+        assert_eq!(r.dob_age, None);
+        assert!(!r.dob_from_age);
     }
 
     #[test]
