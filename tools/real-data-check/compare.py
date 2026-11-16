@@ -28,18 +28,21 @@ each request's text rows in <dir>/raw.ndjson, and the plugin's own request stage
 same request. The number-not-comment rule reads each request's test rows and text rows in
 <dir>/raw.ndjson, the parameters and comments in <dir>/dict.json (it exits with 2 when that file
 cannot be read), and every stage of both sides of the same request, the plugin's check among
-them.
+them. The pairs-latest-runs rule reads, in the two check blocks only, the tool's check, the
+tool's line's `check_input.kept` and the plugin's own observations stage.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
 `check` with `check_alone` in rs-check.ndjson, the Rust check run alone on the tool's own inputs
-(layer 2). It must be identical for every request, with no exception of any kind. `check`
-compares the tool's `check` with the `check` of rs.ndjson, the whole plugin (layer 3). Its
-differences are reported, with a table of verdicts and, for the requests whose verdict differs,
-the differing fields by name. Under the requests the tool failed and the plugin passed, it counts
-each request field that went from not a match to a match. They do not fail the run. A request
-missing on either side does, and so does one with a verdict on one side only, or one that passed in
-the tool and failed in the plugin. An --allowed entry naming either check stage exits with 2.
+(layer 2). It must be identical for every request, except for the pairing of pairs-latest-runs,
+worked out again. `check` compares the tool's `check` with the `check` of rs.ndjson, the whole
+plugin (layer 3). Its differences are reported, with a table of verdicts and, for the requests
+whose verdict differs, the differing fields by name. Under the requests the tool failed and the
+plugin passed, it counts each request field that went from not a match to a match. They do not
+fail the run. A request missing on either side does, and so does one with a verdict on one side
+only, or one that passed in the tool and failed in the plugin, unless it failed only for that
+pairing (`pairs_forgive`). An --allowed entry naming either check stage for another fault exits
+with 2.
 
 --explain <file> writes one JSON line per request, stage and rule on which a value rule did not
 hold, and a summary line last (`Explainer`). It holds no value, no key and no lab number. The
@@ -50,6 +53,7 @@ import base64
 import collections
 import decimal
 import json
+import math
 import os
 import re
 import struct
@@ -4090,6 +4094,612 @@ def number_wrong(f):
     return f.stage == 'request' and number_check_wrong(f.check, slots)
 
 
+# ---- pairs-latest-runs ----
+#
+# The check pairs each kept source row of a panel and parameter with a v1 row (`diff_results` in
+# `src/check_results.rs`). The tool paired the first source rows first, so where the source kept
+# more runs than v1 holds, v1's row met an earlier run. The plugin now pairs v1's N rows with the
+# source's last N rows, and each earlier row stands alone with its own reason (`pair_bucket`). The
+# rule is gated on a bucket where the kept rows outnumber v1's and v1 holds at least one. It works
+# the result level out again from the kept rows and v1's rows, with a port of the check's result
+# level below (`pairs_results`), never from the plugin's check. The kept rows are the ones the
+# check in that block was given: `check_input.kept` of the tool's line in the check alone, the
+# plugin's own observations stage `kept` in the whole plugin (which the observations block holds
+# to the tool's). v1's rows are the tool's own check's `v1.observations`.
+
+PAIRS_FAULT = 'pairs-latest-runs'
+# The texts of `src/check_results.rs`, word for word.
+PAIRS_EARLIER = 'earlier run; v1 holds only the latest runs'
+PAIRS_OVERFLOW = 'v1 multi-occurrence overflow row (DISA stored single final value)'
+PAIRS_V1_SYNTHESISED = 'v1 below-detection synthesis from DISA SCOM'
+PAIRS_SOURCE_SYNTHESISED = 'DISA below-detection zero; v1 dropped per SCOM'
+# `BELOW_DETECTION` in `src/check_results.rs`.
+BELOW_COMMENTS = ('SCOM', 'VCOM')
+BELOW_QUANTITATIVE = ('HIVVQ', 'HIVVM', 'HIVTL', 'HIVTM')
+# `type_name` in `src/check_results.rs`.
+TYPE_NAMES = {0: 'Extended', 1: 'Real/Integer', 2: 'Accounting', 3: 'Coded Comment', 4: 'Short Text', 5: 'Text', 6: 'Graphic',
+              7: 'Date', 8: 'Time', 9: 'Header', 11: 'Snomed', 12: 'ICD10'}
+SUMMARY_KEYS = ['observations_total', 'observations_match', 'observations_mismatch', 'observations_only_disa', 'observations_only_v1',
+                'fields_total', 'fields_match', 'fields_mismatch', 'fields_only_disa', 'fields_only_v1']
+FAILING = ('mismatch', 'only_v1')
+
+
+class PairsObs:
+    """One kept source observation, read from its toolchain JSON (`obs_from_toolchain_json`)."""
+
+    def __init__(self, item):
+        value = item['value']
+        if value is None:
+            value = float('nan')
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ValueError('value')
+        self.value = float(value) if not isinstance(value, str) else value
+        self.item = item
+        self.panel, self.param = item['panelCode'], item['paramCode']
+        self.panel_index, self.order_index = item['panelIndex'], item['orderIndex']
+        self.desc, self.value_str, self.raw = item['paramDesc'], item['valueStr'], item['rawValue']
+        self.type, self.resulted = item['type'], item['isResulted']
+        texts = [self.panel, self.param, self.value_str, self.raw, self.type]
+        if not all(isinstance(t, str) for t in texts) or len(self.type) != 1 or not (self.desc is None or isinstance(self.desc, str)) \
+                or kind(self.panel_index) != 'number' or kind(self.order_index) != 'number' or not isinstance(self.resulted, bool):
+            raise ValueError('kept item')
+        self.panel_index = float(self.panel_index)
+
+    def code(self):
+        """`type_code`: the first UTF-16 unit of the type, as `charCodeAt(0)`."""
+        c = ord(self.type)
+        return c if c < 0x10000 else 0xD800 + ((c - 0x10000) >> 10)
+
+
+class PairsV1:
+    """One v1 row, read from the tool's check `v1.observations` (`V1Obs::to_json`)."""
+
+    NUMBERS = ('obrSetId', 'obxSetId', 'obxSubId', 'siValue')
+    TEXTS = ('paramDesc', 'rptResult', 'codedValue', 'resultType', 'abnormalFlag', 'rptRange', 'siUnits')
+
+    def __init__(self, item):
+        if not isinstance(item.get('panelCode'), str) or not isinstance(item.get('paramCode'), str):
+            raise ValueError('v1 row')
+        for k in self.NUMBERS:
+            if item.get(k) is not None and kind(item.get(k)) != 'number':
+                raise ValueError(k)
+        for k in self.TEXTS:
+            if item.get(k) is not None and not isinstance(item.get(k), str):
+                raise ValueError(k)
+        self.item = item
+        self.panel, self.param = item['panelCode'], item['paramCode']
+        self.obr, self.obx, self.sub, self.si = (None if item.get(k) is None else float(item[k]) for k in self.NUMBERS)
+        self.desc, self.rpt, self.coded, self.result_type = item.get('paramDesc'), item.get('rptResult'), item.get('codedValue'), item.get('resultType')
+
+    def json(self):
+        """`v1_obs_json` in `src/check_results.rs`."""
+        names = {'panelCode': 'panel_code', 'obrSetId': 'obr_set_id', 'obxSetId': 'obx_set_id', 'obxSubId': 'obx_sub_id', 'paramCode': 'param_code',
+                 'paramDesc': 'param_desc', 'rptResult': 'rpt_result', 'codedValue': 'coded_value', 'resultType': 'result_type',
+                 'abnormalFlag': 'abnormal_flag', 'rptRange': 'rpt_range', 'siValue': 'si_value', 'siUnits': 'si_units'}
+        return {snake: self.item.get(camel) for camel, snake in names.items()}
+
+
+def pairs_finite(x):
+    return isinstance(x, float) and x == x and x not in (float('inf'), float('-inf'))
+
+
+def pairs_js_number(x):
+    """`js_number`: a number that is not finite is null."""
+    return x if pairs_finite(x) else None
+
+
+def pairs_js_text(x):
+    """`String(x)` of a candidate: null, a text, or a number as JavaScript prints it."""
+    if x is None:
+        return 'null'
+    if isinstance(x, str):
+        return x
+    if x != x:
+        return 'NaN'
+    if x in (float('inf'), float('-inf')):
+        return 'Infinity' if x > 0 else '-Infinity'
+    return js_string(x)
+
+
+def pairs_js_round(x):
+    """`js_round`: a half goes toward positive infinity."""
+    if not pairs_finite(x):
+        return x
+    f = float(math.floor(x))
+    return f + 1 if x - f >= 0.5 else f
+
+
+def pairs_numbers_match(a, b):
+    """`numbers_match` in `src/check_results.rs`."""
+    if a == b:
+        return True
+    diff = abs(a - b)
+    if diff < 1e-6:
+        return True
+    scale = max(abs(a), abs(b))
+    if scale == 0:
+        return diff < 1e-6
+    if diff / scale < 5e-3:
+        return True
+    if pairs_js_round(a * 100) == pairs_js_round(b * 100):
+        return True
+    return pairs_js_round(a) == pairs_js_round(b) and diff / scale < 0.1
+
+
+PAIRS_INEQUALITY = re.compile('(<=|>=|<|>)[' + re.escape(JS_SPACE) + ']*(-?[0-9]+(?:\\.[0-9]+)?)', re.ASCII)
+PAIRS_OPS = {'<': lambda x, b: x < b, '<=': lambda x, b: x <= b, '>': lambda x, b: x > b, '>=': lambda x, b: x >= b}
+
+
+def pairs_inequality(text):
+    """`parse_inequality`: after a JavaScript trim, the whole text is a bound, ASCII digits."""
+    m = PAIRS_INEQUALITY.fullmatch(js_trim(text))
+    if not m:
+        return None
+    bound = float(m[2])
+    return (m[1], bound) if pairs_finite(bound) else None
+
+
+def pairs_empty(c):
+    """`is_empty`: null, or a text that is only whitespace. A number never is."""
+    return c is None or (isinstance(c, str) and not js_trim(c))
+
+
+def pairs_fold(c):
+    return js_trim(pairs_js_text(c)).lower()
+
+
+def pairs_ci_loose(d, v):
+    """`string_ci_loose`: equal, or one inside the other, after a trim and lower-casing."""
+    if pairs_empty(d) or pairs_empty(v):
+        return ('match' if pairs_empty(d) and pairs_empty(v) else 'only_v1' if pairs_empty(d) else 'only_disa'), None
+    s, w = pairs_fold(d), pairs_fold(v)
+    if s == w:
+        return 'match', None
+    if w in s or s in w:
+        return 'match', 'substring match'
+    return 'mismatch', 'string differs (no substring overlap)'
+
+
+def pairs_number_of(c):
+    if isinstance(c, float):
+        return c if pairs_finite(c) else None
+    return parse_number(c) if isinstance(c, str) else None
+
+
+def pairs_normal(c):
+    return c.replace('`', "'") if isinstance(c, str) else c
+
+
+def pairs_loose(source, v1):
+    """`loose_multi_candidate`: (status, reason)."""
+    source = [c for c in source if not pairs_empty(c)]
+    v1 = [c for c in v1 if not pairs_empty(c)]
+    if not source or not v1:
+        return ('match' if not source and not v1 else 'only_v1' if not source else 'only_disa'), None
+    last = ('mismatch', 'no candidate pair matched')
+    for d in source:
+        d_num = pairs_number_of(d)
+        d_bound = pairs_inequality(d) if isinstance(d, str) else None
+        for v in v1:
+            v_num = pairs_number_of(v)
+            v_bound = pairs_inequality(v) if isinstance(v, str) else None
+            if d_num is not None and v_num is not None and pairs_numbers_match(d_num, v_num):
+                return 'match', 'numeric match within tolerance'
+            if d_num is not None and v_bound is not None and PAIRS_OPS[v_bound[0]](d_num, v_bound[1]):
+                return 'match', f'DISA {js_string(d_num)} satisfies v1 bound {v_bound[0]}{js_string(v_bound[1])}'
+            if v_num is not None and d_bound is not None and PAIRS_OPS[d_bound[0]](v_num, d_bound[1]):
+                return 'match', f'v1 {js_string(v_num)} satisfies DISA bound {d_bound[0]}{js_string(d_bound[1])}'
+            r = pairs_ci_loose(pairs_normal(d), pairs_normal(v))
+            if r[0] == 'match':
+                return r
+            last = r
+    return last
+
+
+def pairs_si(r):
+    """`si_plausible`: finite, and from 1e-6 to 1e12."""
+    return r.si is not None and pairs_finite(r.si) and 1e-6 <= abs(r.si) <= 1e12
+
+
+def pairs_result_source(o):
+    out = [o.value_str]
+    if o.raw and o.raw != o.value_str:
+        out.append(o.raw)
+    if o.desc:
+        out.append(o.desc)
+    return out
+
+
+def pairs_result_v1(r):
+    out = [x for x in (r.rpt, r.coded) if x is not None] + ([stringify_num(r.si)] if pairs_si(r) else [])
+    return out or [None]
+
+
+def pairs_numeric_v1(r):
+    out = [r.si] if pairs_si(r) else []
+    if r.rpt is not None:
+        t = js_trim(r.rpt)
+        if t and (parse_number(t) is not None or pairs_inequality(t) is not None):
+            out.append(t)
+    return out or [None]
+
+
+def pairs_coded_source(o):
+    if not isinstance(o.value, str) or o.code() not in (0, 3, 4, 11, 12):
+        return [None]
+    return [o.value_str] + ([o.raw] if o.raw and o.raw != o.value_str else [])
+
+
+def pairs_coded_v1(r):
+    return [r.rpt, r.coded] if r.coded is not None and js_trim(r.coded) else [None]
+
+
+def pairs_text_source(o):
+    return [o.value_str] if isinstance(o.value, str) and o.code() in (5, 6) else [None]
+
+
+def pairs_text_v1(r):
+    if r.rpt is None:
+        return [None]
+    t = js_trim(r.rpt)
+    if not t or (r.coded is not None and js_trim(r.coded)):
+        return [None]
+    typed_text = r.result_type is not None and js_trim(r.result_type).upper() == 'T'
+    if not typed_text and (parse_number(t) is not None or pairs_inequality(t) is not None):
+        return [None]
+    return [r.rpt]
+
+
+# `RESULT_FIELDS` in `src/check_results.rs`: (field, skip when both are empty, source, v1).
+PAIRS_FIELDS = [
+    ('result', False, pairs_result_source, pairs_result_v1),
+    ('observation_desc', False, lambda o: ([o.desc] if o.desc is not None else []) + [o.param],
+     lambda r: ([r.desc] if r.desc is not None else []) + [r.param]),
+    ('numeric_value', True, lambda o: [o.value] if isinstance(o.value, float) else [None], pairs_numeric_v1),
+    ('coded_value', True, pairs_coded_source, pairs_coded_v1),
+    ('text_value', True, pairs_text_source, pairs_text_v1),
+]
+
+
+def pairs_value_text(v):
+    return v if isinstance(v, str) else pairs_js_text(v)
+
+
+def pairs_marked_panels(kept):
+    """`synthesis_panels`: the panels a below-detection comment marks, first seen first."""
+    out = []
+    for o in kept:
+        if o.param not in BELOW_COMMENTS or not o.resulted:
+            continue
+        if (js_trim(o.raw).upper() == 'TLINT' or js_trim(pairs_value_text(o.value)).lower().startswith('taqman log')) and o.panel not in out:
+            out.append(o.panel)
+    return out
+
+
+def pairs_v1_synthesised(panel, param, r, panels):
+    if panel not in panels or param not in BELOW_QUANTITATIVE:
+        return False
+    rpt = js_trim(r.rpt or '')
+    return bool(rpt) and (pairs_inequality(rpt) is not None or parse_number(rpt) == 0.0)
+
+
+def pairs_source_synthesised(panel, param, o, panels):
+    if panel not in panels or param not in BELOW_QUANTITATIVE:
+        return False
+    return o.value == 0.0 if isinstance(o.value, float) else parse_number(o.value) == 0.0
+
+
+def pairs_order(a, b):
+    """`by_difference`: the sign of `a - b`, NaN as equal."""
+    d = a - b
+    return 1 if d > 0 else -1 if d < 0 else 0
+
+
+def pairs_v1_level(a, b):
+    """`v1_level`: None when equal (null and 0 differ), else `a - b` with null as 0."""
+    return None if a == b else pairs_order(a or 0.0, b or 0.0)
+
+
+def pairs_insertion_sort(items, cmp):
+    """`insertion_sort`: stable, and it never fails, whatever the order says."""
+    items = list(items)
+    for i in range(1, len(items)):
+        j = i
+        while j > 0 and cmp(items[j - 1], items[j]) > 0:
+            items[j - 1], items[j] = items[j], items[j - 1]
+            j -= 1
+    return items
+
+
+def pairs_v1_cmp(x, y):
+    for a, b in ((x.obr, y.obr), (x.obx, y.obx)):
+        level = pairs_v1_level(a, b)
+        if level is not None:
+            return level
+    return pairs_order(x.sub or 0.0, y.sub or 0.0)
+
+
+def pairs_source_cmp(x, y):
+    return pairs_order(x.panel_index, y.panel_index) or (x.order_index > y.order_index) - (x.order_index < y.order_index)
+
+
+def pairs_align(source, v1):
+    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches, else
+    the first unused one; unused v1 rows follow."""
+    used = [False] * len(v1)
+    out = []
+    for d in source:
+        best = next((i for i in range(len(v1)) if not used[i] and pairs_loose(pairs_result_source(d), pairs_result_v1(v1[i]))[0] == 'match'), None)
+        if best is None:
+            best = next((i for i in range(len(v1)) if not used[i]), None)
+        if best is None:
+            out.append((d, None))
+        else:
+            used[best] = True
+            out.append((d, v1[best]))
+    return out + [(None, v1[i]) for i in range(len(v1)) if not used[i]]
+
+
+def pairs_bucket(source, v1):
+    """`pair_bucket`: (pairs, the count of earlier runs first). v1's N rows meet the last N source
+    rows where 1 <= N < the source's count; else the tool's pairing."""
+    if not v1 or len(v1) >= len(source):
+        return pairs_align(source, v1), 0
+    n = len(source) - len(v1)
+    return [(d, None) for d in source[:n]] + pairs_align(source[n:], v1), n
+
+
+def pairs_source_json(o):
+    """`source_obs_json` in `src/check_results.rs`."""
+    code = o.code()
+    return {'panel_code': o.panel, 'panel_index': pairs_js_number(o.panel_index), 'order_index': o.item['orderIndex'], 'param_code': o.param,
+            'param_desc': o.desc, 'value': o.value if isinstance(o.value, str) else pairs_js_number(o.value), 'type': o.type,
+            'type_name': TYPE_NAMES.get(code, f'code:{code}'), 'is_resulted': o.resulted}
+
+
+def pairs_cell(c):
+    return pairs_js_number(c) if isinstance(c, float) else c
+
+
+def pairs_row(panel, param, i, d, v, earlier, panels, source_bucket):
+    """One row of `diff_results` in the tool's JSON form."""
+    if d is None:
+        synthesised = pairs_v1_synthesised(panel, param, v, panels)
+    elif v is None:
+        synthesised = pairs_source_synthesised(panel, param, d, panels)
+    else:
+        synthesised = False
+    overflow = d is None and v is not None and not synthesised and bool(source_bucket)
+    earlier = earlier and not synthesised
+    fields = []
+    for name, skip_when_empty, of_source, of_v1 in PAIRS_FIELDS:
+        sc = of_source(d) if d is not None else [None]
+        vc = of_v1(v) if v is not None else [None]
+        if skip_when_empty:
+            s_empty, v_empty = all(pairs_empty(c) for c in sc), all(pairs_empty(c) for c in vc)
+            if (s_empty and v_empty) or (s_empty and d is not None and v is not None):
+                continue
+        if d is not None and v is not None:
+            status, reason = pairs_loose(sc, vc)
+        elif d is None:
+            reason = PAIRS_V1_SYNTHESISED if synthesised else PAIRS_OVERFLOW if overflow else None
+            status = 'match' if reason else 'only_v1'
+        else:
+            reason = PAIRS_SOURCE_SYNTHESISED if synthesised else PAIRS_EARLIER if earlier else None
+            status = 'match' if synthesised else 'only_disa'
+        field = {'field': name, 'status': status, 'disa': pairs_cell(sc[0]), 'openldr_v1': pairs_cell(vc[0])}
+        if reason is not None:
+            field['reason'] = reason
+        fields.append(field)
+    if synthesised or overflow:
+        status = 'match'
+    elif d is None:
+        status = 'only_v1'
+    elif v is None:
+        status = 'only_disa'
+    else:
+        status = next((s for s in ('mismatch', 'only_disa', 'only_v1') if any(x['status'] == s for x in fields)), 'match')
+    row = {'panel_code': panel, 'param_code': param, 'occurrence': i, 'status': status,
+           'disa': pairs_source_json(d) if d is not None else None, 'openldr_v1': v.json() if v is not None else None, 'fields': fields}
+    if overflow or earlier:
+        row['reason'] = PAIRS_OVERFLOW if overflow else PAIRS_EARLIER
+    return row
+
+
+def pairs_results(kept_items, v1_items, every=False):
+    """The result level of the check with the plugin's pairing, worked out again from the kept
+    rows and v1's rows: (rows, the (panel, param) of each gated bucket). The rows are those of the
+    gated buckets only, or of every bucket with `every`. None when a row cannot be read as the check
+    reads it."""
+    try:
+        kept = [PairsObs(x) for x in kept_items]
+        v1 = [PairsV1(x) for x in v1_items]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    panels = pairs_marked_panels(kept)
+    groups_s, groups_v = {}, {}
+    for o in kept:
+        groups_s.setdefault(f'{o.panel}\t{o.param}', []).append(o)
+    for r in v1:
+        groups_v.setdefault(f'{r.panel}\t{r.param}', []).append(r)
+    keys = sorted(set(groups_s) | set(groups_v), key=lambda k: k.encode('utf-16-be', 'surrogatepass'))
+    rows, gated = [], set()
+    for k in keys:
+        parts = k.split('\t')
+        panel, param = parts[0], parts[1] if len(parts) > 1 else ''
+        if not every and not 1 <= len(groups_v.get(k, [])) < len(groups_s.get(k, [])):
+            continue
+        source = pairs_insertion_sort(groups_s.get(k, []), pairs_source_cmp)
+        v1_bucket = pairs_insertion_sort(groups_v.get(k, []), pairs_v1_cmp)
+        pairs, earlier = pairs_bucket(source, v1_bucket)
+        if earlier:
+            gated.add((panel, param))
+        rows += [pairs_row(panel, param, i, d, v, i < earlier, panels, source) for i, (d, v) in enumerate(pairs)]
+    return rows, gated
+
+
+def pairs_summary(rows):
+    """`ResultSummary` counted from the rows, in the tool's names."""
+    out = dict.fromkeys(SUMMARY_KEYS, 0)
+    for row in rows:
+        out['observations_total'] += 1
+        out[f"observations_{row.get('status')}"] = out.get(f"observations_{row.get('status')}", 0) + 1
+        for x in row.get('fields') or []:
+            out['fields_total'] += 1
+            out[f"fields_{x.get('status')}"] = out.get(f"fields_{x.get('status')}", 0) + 1
+    return out
+
+
+def pairs_results_pass(summary):
+    """`ResultDiff::passed`: no mismatch and nothing only in v1, at either level."""
+    return all(summary.get(f'{level}_{s}') == 0 for level in ('observations', 'fields') for s in FAILING)
+
+
+def pairs_request_pass(check):
+    """`RequestDiff::passed`, read from the check's request summary: nothing but matches."""
+    request = check.get('request') if isinstance(check.get('request'), dict) else {}
+    summary = request.get('summary') if isinstance(request.get('summary'), dict) else {}
+    return all(summary.get(k) == 0 for k in ('mismatch', 'only_disa', 'only_v1'))
+
+
+def pairs_check_rows(check):
+    """The result rows of a check, or None when it has none to read."""
+    results = check.get('results') if isinstance(check, dict) and isinstance(check.get('results'), dict) else None
+    rows = results.get('observations') if results is not None else None
+    return rows if isinstance(rows, list) and all(isinstance(r, dict) for r in rows) else None
+
+
+def pairs_worked_out(f):
+    """(rows, gated buckets) worked out again for the request of the probe or field `f`, from the
+    kept rows the check of its block was given and the tool's own check's v1 rows; None when they
+    cannot be read or the tool found no twin. Cached on the request's two lines."""
+    key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
+    hit = PAIRS_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
+        return hit[3]
+    tool_check = (f.tool_stages or {}).get('check')
+    v1 = tool_check.get('v1') if isinstance(tool_check, dict) else None
+    v1_items = v1.get('observations') if isinstance(v1, dict) and v1.get('found') is True else None
+    if f.rs_stage == 'check_alone':
+        kept = (f.check_input or {}).get('kept') if isinstance(f.check_input, dict) else None
+    else:
+        obs = (f.own_stages or {}).get('observations')
+        kept = obs.get('kept') if isinstance(obs, dict) else None
+    out = None
+    if f.rs_stage in CHECK_STAGES and isinstance(v1_items, list) and isinstance(kept, list):
+        out = pairs_results(kept, v1_items)
+    PAIRS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
+    return out
+
+
+PAIRS_CACHE = {}
+
+
+def pairs_bucket_rows(rows, bucket):
+    return [r for r in rows if (r.get('panel_code'), r.get('param_code')) == bucket]
+
+
+def pairs_rebuilt(f):
+    """The tool's check, flat, with each gated bucket's rows replaced by the rows worked out again,
+    the summary counted again from the rows and `passed` decided again. None when nothing is gated,
+    or the tool's check does not hold each gated bucket's source rows in place."""
+    worked = pairs_worked_out(f)
+    if worked is None or not worked[1]:
+        return None
+    rows, gated = worked
+    tool_check = f.tool_stages.get('check')
+    tool_rows = pairs_check_rows(tool_check)
+    if tool_rows is None:
+        return None
+    new_rows = list(tool_rows)
+    for bucket in gated:
+        want = pairs_bucket_rows(rows, bucket)
+        at = [i for i, r in enumerate(tool_rows) if (r.get('panel_code'), r.get('param_code')) == bucket]
+        if len(at) != len(want) or not all(same_json(tool_rows[i].get('disa'), w['disa']) for i, w in zip(at, want)):
+            return None
+        for i, w in zip(at, want):
+            new_rows[i] = w
+    summary = pairs_summary(new_rows)
+    rebuilt = dict(tool_check)
+    rebuilt['results'] = {**tool_check['results'], 'observations': new_rows, 'summary': summary}
+    rebuilt['passed'] = pairs_request_pass(tool_check) and pairs_results_pass(summary)
+    return flatten(rebuilt, '', {})
+
+
+def pairs_latest_runs(f):
+    """A field of the check alone or of the whole plugin's check that the pairing moves: the
+    rebuild of the tool's check (`pairs_rebuilt`) changes it, and the plugin holds the rebuilt
+    value."""
+    if f.rs_stage not in CHECK_STAGES:
+        return False
+    rebuilt = pairs_rebuilt(f)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def pairs_holds(want, got):
+    """Both missing, or both there and the same."""
+    return (want is MISSING) == (got is MISSING) and (want is MISSING or same(want, got))
+
+
+def pairs_check_wrong(check, rows, gated):
+    """True when a check does not hold the result level worked out again for each gated bucket:
+    no twin, a gated bucket's rows not those worked out, or a summary or verdict that its own rows
+    do not give."""
+    if not isinstance(check, dict) or not isinstance(check.get('v1'), dict) or check['v1'].get('found') is not True:
+        return True
+    own = pairs_check_rows(check)
+    if own is None:
+        return True
+    for bucket in gated:
+        want, got = pairs_bucket_rows(rows, bucket), pairs_bucket_rows(own, bucket)
+        if len(want) != len(got) or not all(same_json(w, g) for w, g in zip(want, got)):
+            return True
+    summary = pairs_summary(own)
+    if not same_json(check['results'].get('summary'), summary):
+        return True
+    return not held(check.get('passed', MISSING), pairs_request_pass(check) and pairs_results_pass(summary))
+
+
+def pairs_wrong(f):
+    """True when a request with a gated bucket does not hold the pairing worked out again
+    (`pairs_check_wrong`), and in the check alone also when a field the rebuild of the tool's check
+    moves does not hold its rebuilt value. `f` is a probe of the request; a rule runs only for a
+    field that differs, so a request that did not move would pass without this."""
+    worked = pairs_worked_out(f)
+    if worked is None or not worked[1]:
+        return False
+    if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), *worked):
+        return True
+    if f.rs_stage != 'check_alone':
+        return False
+    rebuilt = pairs_rebuilt(f)
+    if rebuilt is None:
+        return True
+    return any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
+               for p in set(rebuilt) | set(f.tool))
+
+
+def pairs_failing(row):
+    """A result row that fails the check: its status, or a field's, is a mismatch or only in v1."""
+    return row.get('status') in FAILING or any(isinstance(x, dict) and x.get('status') in FAILING for x in row.get('fields') or [])
+
+
+def pairs_forgive(f):
+    """True when the whole plugin's check failed only for the pairing: the request has a gated
+    bucket, the plugin's check holds the pairing worked out again (`pairs_check_wrong`), its request
+    level passes, and each failing result row is in a gated bucket."""
+    worked = pairs_worked_out(f)
+    if worked is None or not worked[1]:
+        return False
+    check = (f.own_stages or {}).get(f.rs_stage)
+    if pairs_check_wrong(check, *worked) or not pairs_request_pass(check):
+        return False
+    failing = [r for r in pairs_check_rows(check) if pairs_failing(r)]
+    return bool(failing) and all((r.get('panel_code'), r.get('param_code')) in worked[1] for r in failing)
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -4107,6 +4717,7 @@ RULES = {
     RUNS_FAULT: runs_per_order,
     FRAME11_FAULT: frame_11_clinical_info,
     NUMBER_FAULT: number_not_comment,
+    PAIRS_FAULT: pairs_latest_runs,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
@@ -4137,7 +4748,7 @@ class Field:
     """One differing field, as a rule sees it."""
 
     def __init__(self, stage, path, tool, plugin, births, codes, facts=NO_FACTS, run=None, request=None, payload=None, check=None,
-                 tool_stages=None, own_stages=None):
+                 tool_stages=None, own_stages=None, rs_stage=None, check_input=None):
         self.stage, self.path, self.generic = stage, path, generic(path)
         self.a, self.b = tool.get(path, MISSING), plugin.get(path, MISSING)
         self.tool, self.plugin, self.births, self.context_codes = tool, plugin, births, codes
@@ -4151,6 +4762,9 @@ class Field:
         self.check = check
         # Every stage of the request on each side, as it is: the tool's line and the plugin's.
         self.tool_stages, self.own_stages = tool_stages, own_stages
+        # The block's stage on the Rust side (`check_alone` for the check alone), and the tool's
+        # line's `check_input` (the kept rows the check alone was given). None outside a twin run.
+        self.rs_stage, self.check_input = rs_stage or stage, check_input
         # The clock and the site's zone from run.json: what the plugin stamps and the offset FHIR
         # puts after a local time. None when run.json does not give them.
         self.now = self.run.get('now')
@@ -4160,7 +4774,7 @@ class Field:
     def at(self, path):
         """The same request's field at another path of the same stage."""
         return Field(self.stage, path, self.tool, self.plugin, self.births, self.context_codes, self.facts, self.run, self.request, self.payload, self.check,
-                     self.tool_stages, self.own_stages)
+                     self.tool_stages, self.own_stages, self.rs_stage, self.check_input)
 
 
 def load_allowed(path):
@@ -4184,7 +4798,7 @@ def load_allowed(path):
             return None, 'the --allowed file is not a list of { fault, stage, paths }'
         if e['fault'] not in RULES:
             return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
-        if e['stage'] in CHECK_STAGES:
+        if e['stage'] in CHECK_STAGES and e['fault'] != PAIRS_FAULT:
             return None, f"the --allowed file names the stage {e['stage']}: the check stages cannot be allowed away"
     return entries, None
 
@@ -4271,15 +4885,20 @@ def now_matching(tool_check, plugin_check):
     return {str(k) for k, v in tool.items() if v != 'match' and plugin.get(k) == 'match'}
 
 
-def print_verdicts(pairs, differing_names, failures, fixed):
+def print_verdicts(pairs, differing_names, failures, fixed, forgiven=None):
     """The verdict table of layer 3, then the differing fields of the requests whose verdict
     differs, then what the tool's check found on the requests it failed. Under the requests the
     tool failed and the plugin passed, each request field that went from not a match to a match.
     Counts and names only. Returns True when no verdict is missing on a side and no request went
-    from passed in the tool to failed in the plugin. Each such count above 0 gets its own line."""
+    from passed in the tool to failed in the plugin. Each such count above 0 gets its own line.
+    `forgiven`, given when `pairs-latest-runs` is allowed for the stage, counts the requests that
+    passed in the tool and failed in the plugin only for that pairing (`pairs_forgive`); they are
+    printed under that line and do not fail the run."""
     counted = collections.Counter(pairs)
     for pair, label in VERDICTS:
         print(f'verdict {label}: {counted[pair]}')
+        if pair == (True, False) and forgiven is not None:
+            print(f'  of which only for the pairing of the latest runs ({PAIRS_FAULT}): {forgiven}')
         if pair == (False, True):
             print('  by request field that went from not a match to a match:')
             print_counts(fixed, '    ')
@@ -4290,7 +4909,7 @@ def print_verdicts(pairs, differing_names, failures, fixed):
     failures.print()
     # In a twin run every request has a twin, so a verdict on one side only is a request one
     # side did not check. A request the tool passed and the plugin failed goes to the operator.
-    newly_failed = sum(n for p, n in counted.items() if both_verdicts(p) and p == (True, False))
+    newly_failed = sum(n for p, n in counted.items() if both_verdicts(p) and p == (True, False)) - (forgiven or 0)
     if one_sided:
         print(f'layer 3 fails: {one_sided} requests have a verdict on one side only')
     if newly_failed:
@@ -4345,8 +4964,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     different_fields = collections.Counter()
     kinds = collections.defaultdict(collections.Counter)
     compared = identical = allowed_requests = allowed_fields = 0
-    here = [e for e in allowed if e['stage'] == stage]
-    faults = list(dict.fromkeys(e['fault'] for e in allowed))
+    here = [e for e in allowed if e['stage'] == rs_stage]
+    # A check block names only the faults allowed in it.
+    faults = list(dict.fromkeys(e['fault'] for e in (here if rs_stage in CHECK_STAGES else allowed)))
     fault_requests = collections.Counter()
     fault_fields = collections.Counter()
     finding_requests = collections.Counter()
@@ -4365,8 +4985,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_runs = any(e['fault'] == RUNS_FAULT for e in here)
     check_frame11 = any(e['fault'] == FRAME11_FAULT for e in here)
     check_number = any(e['fault'] == NUMBER_FAULT for e in here)
+    check_pairs = rs_stage in CHECK_STAGES and any(e['fault'] == PAIRS_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = number_missing = 0
+    frame11_missing = number_missing = pairs_missing = pairs_forgiven = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -4446,9 +5067,19 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 number_missing += 1
                 missing = True
                 failed_rules.add(NUMBER_FAULT)
+        pairs_probe = None
+        if check_pairs:
+            pairs_probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, None, None, None,
+                                stages_of(line), stages_of(other), rs_stage, line.get('check_input'))
+            if pairs_wrong(pairs_probe):
+                pairs_missing += 1
+                missing = True
+                failed_rules.add(PAIRS_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
+            if pair == (True, False) and pairs_probe is not None and pairs_forgive(pairs_probe):
+                pairs_forgiven += 1
             if pair[0] != pair[1] or not isinstance(pair[0], bool):
                 differing_names.update({field_name(p, a, b) for p in differing})
             if pair[0] is False:
@@ -4463,7 +5094,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         refused = set()
         for p in differing:
             field = Field(stage, p, a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, stages_of(other).get('request'), stages_of(other).get('payload'),
-                          None, stages_of(line), stages_of(other))
+                          None, stages_of(line), stages_of(other), rs_stage, line.get('check_input'))
             tried = []
             for e in here:
                 if field.generic in e['paths']:
@@ -4533,11 +5164,13 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'clinical text of frame 11 not held: {frame11_missing} requests')
     if check_number:
         print(f'number read from its own bytes not held: {number_missing} requests')
+    if check_pairs:
+        print(f'pairing of the latest runs not held: {pairs_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
         print(f'  differs {n} of {n + identical_fields[path]}  {path}  [{types}]')
-    verdicts_clean = print_verdicts(pairs, differing_names, failures, fixed) if verdicts else True
+    verdicts_clean = print_verdicts(pairs, differing_names, failures, fixed, pairs_forgiven if check_pairs else None) if verdicts else True
     return (
         compared > 0
         and verdicts_clean
@@ -4554,6 +5187,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not runs_missing
         and not frame11_missing
         and not number_missing
+        and not pairs_missing
     )
 
 
@@ -4901,11 +5535,11 @@ def main():
         clean = compare_stage(stage, ts, rs, births, allowed, codes, regs=regs, run=run, explain=explain) and clean
     if twin_run:
         clean = not alone_unreadable and not alone_errors and clean
-        # Layer 2: nothing is allowed.
+        # Layer 2: nothing is allowed but the pairing of the latest runs, worked out again.
         note = "the check alone, on the tool's own inputs (rs-check.ndjson)"
-        clean = compare_stage('check', ts, alone, births, [], set(), rs_stage='check_alone', note=note) and clean
+        clean = compare_stage('check', ts, alone, births, allowed, set(), rs_stage='check_alone', note=note) and clean
         # Layer 3: differences are reported; a missing request still fails.
-        clean = compare_stage('check', ts, rs, births, [], set(), note='the whole plugin (rs.ndjson)', verdicts=True) and clean
+        clean = compare_stage('check', ts, rs, births, allowed, set(), note='the whole plugin (rs.ndjson)', verdicts=True) and clean
     print('result: ' + ('pass' if clean else 'FAIL'))
     if explain is not None:
         explain.write()

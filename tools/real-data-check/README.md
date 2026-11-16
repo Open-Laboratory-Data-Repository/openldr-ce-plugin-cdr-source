@@ -201,8 +201,9 @@ folder, and their `.partial` files, before it writes. They were made from the ol
 `compare.py` sees a twin run when a `ts.ndjson` line has `check` or `rs-check.ndjson` exists. It
 then prints two more blocks after the five stages:
 
-- `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here.
-  `--allowed` cannot name this stage or `check`: an entry that does stops the run with exit code 2.
+- `check_alone` compares the tool's `check` with `check_alone`. Nothing is allowed here but the
+  pairing of `pairs-latest-runs` (below). `--allowed` can name this stage or `check` for that fault
+  only: an entry of another fault that does stops the run with exit code 2.
 - `check` compares the tool's `check` with the plugin's. Besides the usual counts it prints how many
   requests passed on both sides, failed on both, passed in the tool and failed in the plugin, and the
   reverse. Under the reverse, the requests the tool failed and the plugin passed, it counts the
@@ -217,8 +218,9 @@ The header of `compare.py` also prints the `prefixed` count when `run.json` has 
 
 A twin run passes when the five stages pass as above, `check_alone` is identical for every request,
 no request is missing from either side of `check`, every request has a verdict on both sides, and
-no request passed in the tool and failed in the plugin. Each of the last two counts, when above 0,
-gets its own line that starts `layer 3 fails:`. In a twin run every request has a twin, so a
+no request passed in the tool and failed in the plugin, unless it failed only for the pairing of
+`pairs-latest-runs` (below). Each of the last two counts, when above 0, gets its own line that
+starts `layer 3 fails:`. In a twin run every request has a twin, so a
 verdict on one side only is a request that side did not check. A request the tool passed and the
 plugin failed goes to the operator. Any other difference in `check` does not fail the run. A request
 the tool failed and the plugin passed is reported and does not fail it. It is the evidence of
@@ -316,6 +318,7 @@ all its differing fields are listed under `fields different`.
 | `runs-per-order` | A test code whose `tests` rows hold two or more order numbers (`TESTINDEX`, less 100 above 100) is ordered on the registration at least once. The kept runs and the dropped runs are worked out again from the tool's own `observations.all` (below). The field is in the part of its stage this fault moves, and the whole of that part holds: the observations' `kept` and `superseded`; the audit's and the payload block's findings, worst severity and `scanned_observations`; each lab request's run fields (status, times, tester, authoriser, analyzer, rejection), `lab_results`, `isolates` and `susceptibility_tests`; in FHIR the reports' `status`, `issued`, `resultsInterpreter` and `result`, the ServiceRequests' `status` and run extensions, the Observations of the results, isolates and tests, and the documentation after them. A value another fault's fix moves in that part is left to that fault's rule, run on the value worked out again |
 | `frame-11-clinical-info` | The request has a text row whose `TESTCODE` is `.....` and whose `FRAMEREF` is 11 (the last such row), and its text is not blank and not code-shaped: a clinical text. The text is the row's `TXT1DATA_STATUS` from byte 16, Latin-1, NUL read as space, trimmed. Code-shaped: at least one part, and every part one ASCII letter, two digits, then nothing or a point and one or two digits, the parts split on commas, semicolons, slashes and spaces. `.ICD10`: `a` is the frame 11 text and `b` is null. `.ClinicalDiagnosisText`: `a` is the frame 12 text (null with no frame 12 row), and `b` is the frame 11 text, `; `, the frame 12 text when frame 12 is not blank, else the frame 11 text alone. A lab request's `icd10_codes`: `b` is null. Its `clinical_info`: `b` is that diagnosis text trimmed, else the plugin's own request stage's `ClinicalDiagnosis` trimmed, else null. A ServiceRequest's `note[#len]` and `note[0].text`: one note holding that `clinical_info`, or no note when it is null. A blank or code-shaped frame 11 moves nothing and is outside the gate, so any difference there fails |
 | `number-not-comment` | A slot of type 1 or 2 in the request's `tests` rows (bytes 80 on of `TESTDATA_STATUS`, trimmed, 12-byte slots: code, type, entered flag, five raw bytes) that the tool looked up as a comment: the run's `TESTCODE` is not blank, `<dir>/dict.json` has the parameter (by its `CODE`) with a comment context, the slot's first text row (same `TESTCODE`, `TESTINDEX` and `FRAMEREF`) is absent or blank, and the context holds a comment, not blank, whose code is the raw bytes trimmed with the NULs dropped. The tool's number is the comment's first four characters read as a little-endian float32, the plugin's the raw bytes' first four. The tool's side is rebuilt with the plugin's number, and a field the rebuild changes must equal the plugin's, or be a change another fault's rule allows on the rebuilt value: the request's `Value`; the observations' `value` and `valueStr`; a lab result's `numeric_value`, `result_value`, `numeric_comparator` and `raw_value`, a limit at the site's offsets censoring each number as the payload does; an Observation's `valueQuantity` `value` and `comparator`; in the audit and the payload's block, the slot's `result_unrealistic_numeric` and `result_format_microscopy_count` findings worked out for the plugin's number in place of the tool's, the worst severity of the list, and the block gone with its last finding. A finding the plugin's number gives where the tool's gave none, or a number that is not finite, fails |
+| `pairs-latest-runs` | The two check blocks only, `check_alone` and `check`. A (panel code, parameter code) group of the check's result level where the kept source rows outnumber v1's rows and v1 holds at least one. The kept rows are those the block's check was given: the tool's line's `check_input.kept` in `check_alone`, the plugin's own observations stage `kept` in `check` (the observations block holds it to the tool's). v1's rows are the tool's own check's `v1.observations`. The group's rows are worked out again with a port of the check's result level (`pairs_results`), never read from the plugin's check: each earlier source row first, only in the source, with the reason `earlier run; v1 holds only the latest runs` (a below-detection zero keeps its own reason and status), then v1's N rows paired with the last N source rows by the tool's own pairing (first unused v1 row whose `result` matches, else the first unused). The tool's check is rebuilt with each such group's rows put in place of its own, the result summary counted again from the rows and `passed` decided again from the request summary and the rows. A field the rebuild changes must equal the plugin's. Where the tool's check does not hold the same source rows in the group (in `check`, the plugin kept other runs), nothing is rebuilt and the field is not allowed. A group with v1 rows as many as the source's or more, or with none, is outside the gate: any difference there fails |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -616,12 +619,28 @@ count:
   source that is the number's text, the raw text or the description. A request whose numbers
   should move and that equals the tool fails here. `dict.json` must be readable, or the run
   stops with exit code 2.
+- `pairing of the latest runs not held: N requests`, in each check block the allowed file names
+  `pairs-latest-runs` for, on each request with a group in that fault's gate. The block's check
+  found no twin; a group's rows are not those worked out again, in count, order or any value; its
+  result summary is not the count of its own rows; or its `passed` is not what its own request
+  summary and result rows give. In `check_alone` also a field the rebuild of the tool's check
+  changes does not hold. A request whose group should move and that equals the tool fails here.
 
 Any count above 0 fails the run.
 
+In `check`, a request that passed in the tool and failed in the plugin does not fail the run when
+it failed only for the pairing of `pairs-latest-runs`: it has a group in the gate, the plugin's
+check holds the rows worked out again (the count above), its request level passes (its request
+summary has no mismatch and nothing only on one side), and each result row that fails (its status,
+or a field's status, is `mismatch` or `only_v1`) is in a group in the gate. Such requests are
+counted under that verdict line as `of which only for the pairing of the latest runs
+(pairs-latest-runs): N`. Any other such request fails layer 3 as before. The port of the result
+level was checked against the Rust check on made-up requests only, not on real data.
+
 Each field counts under the first entry, in file order, whose path and rule both match. Every
 stage block prints `allowed <fault>: requests N, fields M` for every fault in the file, so an
-entry that matched nothing shows `requests 0`.
+entry that matched nothing shows `requests 0`. A check block prints only the faults the file
+allows in it.
 
 Without `--allowed` nothing is allowed. A file that is not such a list, or that names a fault
 with no rule in `compare.py`, stops the run with exit code 2. A new fault needs a new rule.

@@ -6,6 +6,10 @@
 //! The code is the reference, not its comments. The header comment of `result-diff.ts:263-276`
 //! says results pair by position; the code pairs by best match (`alignBucket`, `:175-206`).
 //!
+//! One deliberate difference from the tool (fault `pairs-latest-runs`, catalogue A12): where a
+//! panel and parameter hold more kept source rows than v1 rows, and v1 holds at least one, v1's
+//! rows meet the latest source rows (`pair_bucket`). Everywhere else the pairing is the tool's.
+//!
 //! A reason text is kept word for word in the tool form, source name and all, because the
 //! fixtures compare it. The output form runs every reason through `output_reason`.
 
@@ -434,9 +438,12 @@ fn result_matches(d: &Obs, v: &V1Obs) -> bool {
     loose_multi_candidate(&(def.source)(d), &(def.v1)(v)).status == Status::Match
 }
 
+/// One pair of a bucket: a source row, a v1 row, or both.
+type Pair<'a> = (Option<&'a Obs>, Option<&'a V1Obs>);
+
 /// `alignBucket` (`result-diff.ts:175-206`): for each source row in order, the first unused v1
 /// row whose `result` matches, else the first unused v1 row, else none. Unused v1 rows follow.
-fn align_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Vec<(Option<&'a Obs>, Option<&'a V1Obs>)> {
+fn align_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Vec<Pair<'a>> {
     let mut used = vec![false; v1.len()];
     let mut pairs = Vec::new();
     for &d in source {
@@ -451,6 +458,19 @@ fn align_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> Vec<(Option<&'a Obs
     }
     pairs.extend((0..v1.len()).filter(|&i| !used[i]).map(|i| (None, Some(v1[i]))));
     pairs
+}
+
+/// The pairs of one sorted bucket, and how many of its first pairs are earlier runs. Where the
+/// source keeps more rows than v1 and v1 holds at least one, v1 holds only the latest runs: its N
+/// rows meet the source's last N rows by `align_bucket`, and each earlier row stands alone, first.
+/// Otherwise `align_bucket` on the whole bucket, as the tool pairs, with no earlier runs.
+fn pair_bucket<'a>(source: &[&'a Obs], v1: &[&'a V1Obs]) -> (Vec<Pair<'a>>, usize) {
+    if v1.is_empty() || v1.len() >= source.len() {
+        return (align_bucket(source, v1), 0);
+    }
+    let (earlier, latest) = source.split_at(source.len() - v1.len());
+    let pairs = earlier.iter().map(|&d| (Some(d), None)).chain(align_bucket(latest, v1)).collect();
+    (pairs, earlier.len())
 }
 
 /// `a - b` as a sort answer. NaN, which JavaScript reads as equal, is equal.
@@ -518,7 +538,8 @@ pub struct ObservationRow {
     pub source: Option<Obs>,
     pub v1: Option<V1Obs>,
     pub fields: Vec<ResultFieldRow>,
-    /// Set only for a v1 overflow row (`result-diff.ts:455`).
+    /// Set only for a v1 overflow row (`result-diff.ts:455`), and for an earlier run that v1
+    /// does not hold (`EARLIER_RUN`).
     pub reason: Option<String>,
 }
 
@@ -559,6 +580,9 @@ pub struct OutputObservation {
 const OVERFLOW: &str = "v1 multi-occurrence overflow row (DISA stored single final value)";
 const V1_SYNTHESISED: &str = "v1 below-detection synthesis from DISA SCOM";
 const SOURCE_SYNTHESISED: &str = "DISA below-detection zero; v1 dropped per SCOM";
+/// An earlier run of a panel and parameter where v1 holds only the latest runs. Not the tool's: it
+/// names no source system, so it leaves the plugin as it is.
+const EARLIER_RUN: &str = "earlier run; v1 holds only the latest runs";
 
 fn first(cs: Vec<Cell>) -> Cell {
     cs.into_iter().next().unwrap_or(Cell::Null)
@@ -582,7 +606,8 @@ fn count(status: Status, m: &mut usize, mm: &mut usize, s: &mut usize, v: &mut u
 }
 
 /// `diffResults` (`result-diff.ts:336-472`) on the kept source observations
-/// (`supersede(flatten(req, false))`) and the twin's v1 observations.
+/// (`supersede(flatten(req, false))`) and the twin's v1 observations, each bucket paired by
+/// `pair_bucket`.
 pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
     let panels = synthesis_panels(kept);
     let key = |panel: &str, param: &str| format!("{panel}\t{param}");
@@ -615,13 +640,16 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
         let param = parts.next().unwrap_or("").to_string();
         let source_bucket = bucket(&source_groups, k);
         let v1_bucket = bucket(&v1_groups, k);
-        for (i, (d, v)) in align_bucket(source_bucket, v1_bucket).into_iter().enumerate() {
+        let (pairs, earlier_runs) = pair_bucket(source_bucket, v1_bucket);
+        for (i, (d, v)) in pairs.into_iter().enumerate() {
             let synthesised = match (d, v) {
                 (None, Some(v)) => v1_synthesised(&panel, &param, v, &panels),
                 (Some(d), None) => source_synthesised(&panel, &param, d, &panels),
                 _ => false,
             };
             let overflow = d.is_none() && v.is_some() && !synthesised && !source_bucket.is_empty();
+            // A below-detection zero keeps its own reason, as the tool gives it.
+            let earlier = i < earlier_runs && !synthesised;
             let mut fields = Vec::new();
             for def in &RESULT_FIELDS {
                 if should_skip(def, d, v) {
@@ -654,7 +682,11 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
                         status: if synthesised { Status::Match } else { Status::OnlySource },
                         source: first((def.source)(d)),
                         v1: Cell::Null,
-                        reason: synthesised.then(|| SOURCE_SYNTHESISED.to_string()),
+                        reason: if synthesised {
+                            Some(SOURCE_SYNTHESISED.to_string())
+                        } else {
+                            earlier.then(|| EARLIER_RUN.to_string())
+                        },
                     },
                 };
                 fields.push(row);
@@ -682,7 +714,11 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
                 source: d.cloned(),
                 v1: v.cloned(),
                 fields,
-                reason: overflow.then(|| OVERFLOW.to_string()),
+                reason: if overflow {
+                    Some(OVERFLOW.to_string())
+                } else {
+                    earlier.then(|| EARLIER_RUN.to_string())
+                },
             });
         }
     }
@@ -1158,6 +1194,140 @@ mod tests {
                 assert_eq!(run(&kept, rows).summary.observations_total, n);
             }
         }
+    }
+
+    // ---- the pairing of v1's rows with the latest runs (`pairs-latest-runs`) ----
+    //
+    // One panel and parameter, made-up numbers. Each run is its own panel iteration: the bucket
+    // sorts by panel index, so the runs are in the order given. Expected rows worked out by hand
+    // from `align_bucket`, the five field definitions and `loose_multi_candidate`.
+
+    const EARLIER: &str = "earlier run; v1 holds only the latest runs";
+    const NUM: &str = "numeric match within tolerance";
+
+    /// One run of P1/FXA holding `n`, in panel iteration `iteration`.
+    fn run_of(iteration: f64, n: f64) -> Obs {
+        let mut o = obs("P1", 0, "FXA", 1, ObsValue::Number(n), "", None);
+        o.panel_index = iteration;
+        o
+    }
+
+    /// A v1 row of P1/FXA holding `n` as its text and its SI value.
+    fn v1_of(obx: f64, text: &str, n: f64) -> V1Obs {
+        let mut o = v1("P1", 1.0, obx, "FXA", Some(text));
+        o.si_value = Some(n);
+        o
+    }
+
+    #[test]
+    fn v1_with_one_row_meets_the_latest_run() {
+        let d = run(&[run_of(1.0, 4.1), run_of(2.0, 5.2)], vec![v1_of(1.0, "5.2", 5.2)]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXA",0,"only_disa",EARLIER,[["result","only_disa","4.1",null,EARLIER],["observation_desc","only_disa","FXA",null,EARLIER],["numeric_value","only_disa",4.1,null,EARLIER]]],
+                ["P1","FXA",1,"match",null,[["result","match","5.2","5.2",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",5.2,5.2,NUM]]]
+            ])
+        );
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":2,"observations_match":1,"observations_mismatch":0,"observations_only_disa":1,"observations_only_v1":0,"fields_total":6,"fields_match":3,"fields_mismatch":0,"fields_only_disa":3,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+        // The reason leaves the plugin as it is: it names no source system.
+        let out = d.output_observations();
+        assert_eq!(out[0].status, "only_source");
+        assert_eq!(out[0].reason.as_deref(), Some(EARLIER));
+        assert_eq!(out[0].fields[0].reason.as_deref(), Some(EARLIER));
+    }
+
+    #[test]
+    fn v1_with_two_rows_meets_the_last_two_of_three() {
+        let d = run(&[run_of(1.0, 1.0), run_of(2.0, 2.0), run_of(3.0, 3.0)], vec![v1_of(1.0, "2", 2.0), v1_of(2.0, "3", 3.0)]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXA",0,"only_disa",EARLIER,[["result","only_disa","1",null,EARLIER],["observation_desc","only_disa","FXA",null,EARLIER],["numeric_value","only_disa",1,null,EARLIER]]],
+                ["P1","FXA",1,"match",null,[["result","match","2","2",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",2,2,NUM]]],
+                ["P1","FXA",2,"match",null,[["result","match","3","3",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",3,3,NUM]]]
+            ])
+        );
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":3,"observations_match":2,"observations_mismatch":0,"observations_only_disa":1,"observations_only_v1":0,"fields_total":9,"fields_match":6,"fields_mismatch":0,"fields_only_disa":3,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn the_same_count_pairs_as_before() {
+        let d = run(&[run_of(1.0, 1.0), run_of(2.0, 2.0)], vec![v1_of(1.0, "1", 1.0), v1_of(2.0, "2", 2.0)]);
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXA",0,"match",null,[["result","match","1","1",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",1,1,NUM]]],
+                ["P1","FXA",1,"match",null,[["result","match","2","2",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",2,2,NUM]]]
+            ])
+        );
+        assert!(d.passed());
+    }
+
+    /// Pinned from today's code (the commit before this fix), as the plan's row asks: v1's extra
+    /// row is an overflow row, forgiven, after the pair.
+    #[test]
+    fn v1_with_more_rows_pairs_as_before() {
+        let d = run(&[run_of(1.0, 5.0)], vec![v1_of(1.0, "4", 4.0), v1_of(2.0, "5", 5.0)]);
+        let overflow = "v1 multi-occurrence overflow row (DISA stored single final value)";
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXA",0,"match",null,[["result","match","5","5",NUM],["observation_desc","match","FXA","FXA",null],["numeric_value","match",5,5,NUM]]],
+                ["P1","FXA",1,"match",overflow,[["result","match",null,"4",overflow],["observation_desc","match",null,"FXA",overflow],["numeric_value","match",null,4,overflow]]]
+            ])
+        );
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":2,"observations_match":2,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"fields_total":6,"fields_match":6,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn a_latest_run_that_differs_still_fails() {
+        let d = run(&[run_of(1.0, 4.1), run_of(2.0, 5.2)], vec![v1_of(1.0, "6", 6.0)]);
+        let differs = "string differs (no substring overlap)";
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXA",0,"only_disa",EARLIER,[["result","only_disa","4.1",null,EARLIER],["observation_desc","only_disa","FXA",null,EARLIER],["numeric_value","only_disa",4.1,null,EARLIER]]],
+                ["P1","FXA",1,"mismatch",null,[["result","mismatch","5.2","6",differs],["observation_desc","match","FXA","FXA",null],["numeric_value","mismatch",5.2,6,differs]]]
+            ])
+        );
+        assert!(!d.passed());
+    }
+
+    /// A gated bucket whose earlier run is a below-detection zero keeps the synthesised status, as
+    /// today; nothing else in it moves.
+    #[test]
+    fn an_earlier_below_detection_zero_stays_synthesised() {
+        let mut zero = obs("VLP", 1, "HIVTL", 1, ObsValue::Number(0.0), "", None);
+        zero.panel_index = 1.0;
+        let mut later = obs("VLP", 1, "HIVTL", 1, ObsValue::Number(5.0), "", None);
+        later.panel_index = 2.0;
+        let mut comment = obs("VLP", 0, "SCOM", 3, ObsValue::Text("x".into()), "TLINT", None);
+        comment.panel_index = 2.0;
+        let mut v = v1("VLP", 1.0, 2.0, "HIVTL", Some("5"));
+        v.si_value = Some(5.0);
+        let d = run(&[comment, zero, later], vec![v]);
+        let syn = "DISA below-detection zero; v1 dropped per SCOM";
+        let hivtl: Vec<Value> = rows(&d).as_array().unwrap().iter().filter(|r| r[1] == "HIVTL").cloned().collect();
+        assert_eq!(
+            Value::Array(hivtl),
+            json!([
+                ["VLP","HIVTL",0,"match",null,[["result","match","0",null,syn],["observation_desc","match","HIVTL",null,syn],["numeric_value","match",0,null,syn]]],
+                ["VLP","HIVTL",1,"match",null,[["result","match","5","5",NUM],["observation_desc","match","HIVTL","HIVTL",null],["numeric_value","match",5,5,NUM]]]
+            ])
+        );
     }
 
     #[test]

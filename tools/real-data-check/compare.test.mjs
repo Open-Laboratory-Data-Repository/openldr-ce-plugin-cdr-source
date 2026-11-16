@@ -3854,3 +3854,280 @@ test('explain: a request where the number rule fails names the rule and holds no
   holdsNoSecret(out.text);
   assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['request context-9-to-13', 'request number-not-comment']);
 });
+
+// ---- pairs-latest-runs ----
+//
+// One panel and parameter, FXP01/FXN01, made-up numbers. Each kept run is its own panel
+// iteration. The tool paired v1's row with the first run that best matched it, else the first run;
+// the plugin pairs v1's N rows with the last N runs and reports each earlier run alone with its own
+// reason. Every row below is worked out by hand from `diff_results` in `src/check_results.rs`.
+
+const PAIRS_EARLIER = 'earlier run; v1 holds only the latest runs';
+const PAIRS_NUM = 'numeric match within tolerance';
+const PAIRS_DIFFERS = 'string differs (no substring overlap)';
+const PAIRS_ALLOWED = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault === 'pairs-latest-runs');
+
+/** A kept run of FXP01/FXN01 holding `n`, in panel iteration `iteration`, as the observations list writes it. */
+const keptRun = (iteration, n, param = 'FXN01') => ({
+  panelCode: 'FXP01', panelIndex: iteration, datestamp: null, orderIndex: 0, paramCode: param, paramDesc: null,
+  value: n, valueStr: String(n), rawValue: '', type: '\u0001', isResulted: true,
+});
+/** v1's row of FXP01/FXN01 holding `n`, as the tool's check writes it under `v1.observations`. */
+const v1Row = (obx, n, param = 'FXN01') => ({
+  panelCode: 'FXP01', obrSetId: 1, obxSetId: obx, obxSubId: 1, paramCode: param, paramDesc: null, rptResult: String(n),
+  codedValue: null, resultType: null, abnormalFlag: null, rptRange: null, siValue: n, siUnits: null,
+});
+const disaOf = (o) => ({
+  panel_code: o.panelCode, panel_index: o.panelIndex, order_index: o.orderIndex, param_code: o.paramCode, param_desc: null,
+  value: o.value, type: o.type, type_name: 'Real/Integer', is_resulted: true,
+});
+const openldrOf = (r) => ({
+  panel_code: r.panelCode, obr_set_id: r.obrSetId, obx_set_id: r.obxSetId, obx_sub_id: r.obxSubId, param_code: r.paramCode, param_desc: null,
+  rpt_result: r.rptResult, coded_value: null, result_type: null, abnormal_flag: null, rpt_range: null, si_value: r.siValue, si_units: null,
+});
+/** A run paired with a v1 row. The tests' numbers are equal or differ by more than any tolerance. */
+function pairedRow(i, o, r) {
+  const [status, reason] = o.value === r.siValue ? ['match', PAIRS_NUM] : ['mismatch', PAIRS_DIFFERS];
+  return {
+    panel_code: o.panelCode, param_code: o.paramCode, occurrence: i, status, disa: disaOf(o), openldr_v1: openldrOf(r),
+    fields: [
+      { field: 'result', status, disa: o.valueStr, openldr_v1: r.rptResult, reason },
+      { field: 'observation_desc', status: 'match', disa: o.paramCode, openldr_v1: r.paramCode },
+      { field: 'numeric_value', status, disa: o.value, openldr_v1: r.siValue, reason },
+    ],
+  };
+}
+/** A run with no v1 row, with `reason` (the earlier-run reason) or none (the tool's lone run). */
+function loneRow(i, o, reason) {
+  const field = (name, disa) => ({ field: name, status: 'only_disa', disa, openldr_v1: null, ...(reason ? { reason } : {}) });
+  return {
+    panel_code: o.panelCode, param_code: o.paramCode, occurrence: i, ...(reason ? { reason } : {}), status: 'only_disa',
+    disa: disaOf(o), openldr_v1: null, fields: [field('result', o.valueStr), field('observation_desc', o.paramCode), field('numeric_value', o.value)],
+  };
+}
+/** v1's row with no run, as the check writes it. */
+function v1OnlyRow(i, r) {
+  const field = (name, v1) => ({ field: name, status: 'only_v1', disa: null, openldr_v1: v1 });
+  return {
+    panel_code: r.panelCode, param_code: r.paramCode, occurrence: i, status: 'only_v1', disa: null, openldr_v1: openldrOf(r),
+    fields: [field('result', r.rptResult), field('observation_desc', r.paramCode), field('numeric_value', r.siValue)],
+  };
+}
+/** v1's extra row where the source kept fewer runs: forgiven as an overflow row, as the tool does. */
+function overflowRow(i, r) {
+  const reason = 'v1 multi-occurrence overflow row (DISA stored single final value)';
+  const field = (name, v1) => ({ field: name, status: 'match', disa: null, openldr_v1: v1, reason });
+  return {
+    panel_code: r.panelCode, param_code: r.paramCode, occurrence: i, reason, status: 'match', disa: null, openldr_v1: openldrOf(r),
+    fields: [field('result', r.rptResult), field('observation_desc', r.paramCode), field('numeric_value', r.siValue)],
+  };
+}
+/** The ten counts of the result level, counted from the rows. */
+function pairsSummary(rows) {
+  const s = Object.fromEntries(['total', 'match', 'mismatch', 'only_disa', 'only_v1'].flatMap((k) => [[`observations_${k}`, 0], [`fields_${k}`, 0]]));
+  for (const row of rows) {
+    s.observations_total += 1;
+    s[`observations_${row.status}`] += 1;
+    for (const f of row.fields) {
+      s.fields_total += 1;
+      s[`fields_${f.status}`] += 1;
+    }
+  }
+  return s;
+}
+/** A check in the tool's form: one request field, `ward`, a match or not, and the result rows. */
+function pairsCheck(v1, rows, wardOk = true) {
+  const s = pairsSummary(rows);
+  const resultsPass = s.observations_mismatch + s.observations_only_v1 + s.fields_mismatch + s.fields_only_v1 === 0;
+  return {
+    twin_key: 'TZDISAZZFIX00001',
+    v1: { found: true, all_panel_codes: ['FXP01'], facility: null, ward: 'Made up ward', observations: v1 },
+    request: {
+      fields: [{ field: 'ward', status: wardOk ? 'match' : 'mismatch', disa: 'Made up ward', openldr_v1: wardOk ? 'Made up ward' : 'Other made up ward' }],
+      summary: { total: 1, match: wardOk ? 1 : 0, mismatch: wardOk ? 0 : 1, only_disa: 0, only_v1: 0 },
+    },
+    results: { observations: rows, summary: s },
+    passed: wardOk && resultsPass,
+  };
+}
+
+const K41 = keptRun(1, 4.1);
+const K52 = keptRun(2, 5.2);
+// v1 holds the latest run, 5.2. The tool paired it with 4.1 and failed; the plugin passes.
+const LATEST = {
+  kept: [K41, K52], v1: [v1Row(1, 5.2)],
+  tool: () => [pairedRow(0, K41, v1Row(1, 5.2)), loneRow(1, K52)],
+  plugin: () => [loneRow(0, K41, PAIRS_EARLIER), pairedRow(1, K52, v1Row(1, 5.2))],
+};
+// v1 holds the earlier run, 4.1. The tool's best match paired it with 4.1 and passed; the plugin
+// pairs it with 5.2 and fails.
+const EARLIER = {
+  kept: [K41, K52], v1: [v1Row(1, 4.1)],
+  tool: () => [pairedRow(0, K41, v1Row(1, 4.1)), loneRow(1, K52)],
+  plugin: () => [loneRow(0, K41, PAIRS_EARLIER), pairedRow(1, K52, v1Row(1, 4.1))],
+};
+
+/**
+ * A made-up twin run of pairing cases. Each request is { key, c, alone, rs, toolKept, pluginKept }:
+ * `c` a case above, `alone` and `rs` the check alone and the whole plugin's check (the plugin's
+ * pairing when left out). The tool's line holds the tool's check and `check_input.kept`
+ * (`toolKept`, else the case's runs); both lines' observations hold `pluginKept`, else the case's runs.
+ */
+function pairsRun(requests) {
+  const d = temp();
+  const base = (kept) => ({ request: { a: 1 }, observations: { kept }, audit: { anomalies: [] }, payload: { p: 'x' }, fhir: { resources: [] } });
+  const ts = [], rs = [], alone = [];
+  for (const q of requests) {
+    const pluginKept = q.pluginKept ?? q.c.kept;
+    const own = pairsCheck(q.c.v1, q.c.plugin());
+    ts.push({ key: q.key, stages: { ...base(pluginKept), check: q.tool ?? pairsCheck(q.c.v1, q.c.tool()) }, check_input: { fields: {}, kept: q.toolKept ?? q.c.kept } });
+    rs.push({ key: q.key, stages: { ...base(pluginKept), check: q.rs ?? own } });
+    alone.push({ key: q.key, stages: { check_alone: q.alone ?? own } });
+  }
+  const write = (name, lines) => writeFileSync(join(d, name), lines.map((l) => JSON.stringify(l) + '\n').join(''));
+  write('ts.ndjson', ts);
+  write('rs.ndjson', rs);
+  write('rs-check.ndjson', alone);
+  writeFileSync(join(d, 'run.json'), JSON.stringify({ now: NOW, options: OPTIONS, failed: 0 }) + '\n');
+  writeDict(d, []);
+  return d;
+}
+const pairsNotHeld = (n) => new RegExp(`pairing of the latest runs not held: ${n} requests`);
+const pairsAllowed = (n) => new RegExp(`allowed pairs-latest-runs: requests ${n}, `);
+const stageOnly = (out, stage) => stageBlock(out, stage).split('result: ')[0];
+
+test('pairs-latest-runs: the check alone and the whole plugin pair v1\'s row with the latest run', () => {
+  // ZZFIX00002 is the shape of the requests that passed in the tool and failed in the plugin
+  // before this fix: the tool kept the latest run only, the plugin keeps both. Its check alone runs
+  // on the tool's one run and does not move.
+  const d = pairsRun([
+    { key: 'ZZFIX00001', c: LATEST },
+    { key: 'ZZFIX00002', c: LATEST, toolKept: [K52], tool: pairsCheck(LATEST.v1, [pairedRow(0, K52, v1Row(1, 5.2))]), alone: pairsCheck(LATEST.v1, [pairedRow(0, K52, v1Row(1, 5.2))]) },
+  ]);
+  const r = compareWith(d, ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, /requests identical: 1\n/);
+  assert.match(alone, pairsAllowed(1));
+  assert.match(alone, pairsNotHeld(0));
+  assert.doesNotMatch(alone, /allowed (runs-per-order|number-not-comment)/);
+  const whole = stageOnly(r.stdout, 'check');
+  assert.match(whole, pairsNotHeld(0));
+  assert.match(whole, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\n  of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\nverdict failed in the tool, passed in the plugin: 1\n/);
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
+  // Without the allowed file the check alone may not differ from the tool.
+  const plain = compareWith(d, null);
+  assert.equal(plain.status, 1, plain.stdout);
+  assert.match(stageOnly(plain.stdout, 'check_alone'), /requests identical: 1\n[\s\S]*differs 1 of 2  \.passed /);
+});
+
+test('pairs-latest-runs: a request in the gate that has not moved fails the run', () => {
+  // The check alone, or the whole plugin, still pairs as the tool did.
+  for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
+    const old = pairsCheck(LATEST.v1, LATEST.tool());
+    const d = pairsRun([{ key: 'ZZFIX00001', c: LATEST, ...(where === 'check' ? { rs: old } : { alone: old }) }]);
+    const r = compareWith(d, ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageOnly(r.stdout, where), pairsNotHeld(1), where);
+    assert.match(stageOnly(r.stdout, other), pairsNotHeld(0), other);
+    assert.match(r.stdout, /result: FAIL/);
+  }
+});
+
+/** A copy of `check` with a wrong value at one place the generic `path` names, in the gated bucket. */
+function pairsWrongAt(check, path) {
+  const c = structuredClone(check);
+  const rows = c.results.observations;
+  const wrong = (v) => (v === null ? 'ZZ wrong' : typeof v === 'number' ? v + 7 : `${v} ZZ`);
+  const m = path.match(/^\.results\.observations\[\]\.(.*)$/);
+  if (path === '.passed') c.passed = !c.passed;
+  else if (path.startsWith('.results.summary.')) c.results.summary[path.split('.').at(-1)] += 1;
+  else if (m[1] === 'status') rows[0].status = 'match';
+  else if (m[1] === 'reason') rows[0].reason = 'ZZ made up';
+  else if (m[1] === 'openldr_v1') rows[1].openldr_v1 = null;
+  else if (m[1].startsWith('openldr_v1.')) rows[1].openldr_v1[m[1].split('.')[1]] = wrong(rows[1].openldr_v1[m[1].split('.')[1]]);
+  else if (m[1] === 'fields[#len]') rows[1].fields.pop();
+  else if (m[1].startsWith('fields[].')) rows[1].fields[0][m[1].split('.')[1]] = wrong(rows[1].fields[0][m[1].split('.')[1]]);
+  else throw new Error(`no wrong value for ${path}`);
+  return c;
+}
+
+test('pairs-latest-runs: a wrong value at each allowed path fails the run, in both check blocks', () => {
+  for (const stage of ['check_alone', 'check']) {
+    const { paths } = PAIRS_ALLOWED.find((e) => e.stage === stage);
+    const good = pairsCheck(LATEST.v1, LATEST.plugin());
+    const requests = paths.map((p, i) => {
+      const bad = pairsWrongAt(good, p);
+      assert.notDeepEqual(bad, good, p);
+      return { key: `ZZFIX${String(i + 1).padStart(5, '0')}`, c: LATEST, ...(stage === 'check' ? { rs: bad } : { alone: bad }) };
+    });
+    const r = compareWith(pairsRun(requests), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageOnly(r.stdout, stage), pairsNotHeld(paths.length), stage);
+    if (stage === 'check_alone') assert.match(stageOnly(r.stdout, stage), pairsAllowed(0));
+  }
+});
+
+test('pairs-latest-runs: passed in the tool and failed in the plugin only for the pairing is forgiven, any other such request fails', () => {
+  // v1 holds the earlier run: the tool passed by its best match, the plugin fails on the latest run.
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER }]), ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(stageOnly(r.stdout, 'check_alone'), pairsAllowed(1));
+  const whole = stageOnly(r.stdout, 'check');
+  assert.match(whole, /verdict passed in the tool, failed in the plugin: 1\n  of which only for the pairing of the latest runs \(pairs-latest-runs\): 1\n/);
+  assert.match(whole, pairsNotHeld(0));
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
+
+  // The plugin's request level fails too.
+  const ward = pairsCheck(EARLIER.v1, EARLIER.plugin(), false);
+  // A result row outside the gated bucket fails too: v1 holds a row of FXN02 the plugin has no run of.
+  const extra = v1Row(2, 7, 'FXN02');
+  const outside = pairsCheck([...EARLIER.v1, extra], [...EARLIER.plugin(), v1OnlyRow(0, extra)]);
+  const toolOutside = pairsCheck([...EARLIER.v1, extra], [...EARLIER.tool(), v1OnlyRow(0, extra)]);
+  for (const q of [{ rs: ward }, { rs: outside, tool: { ...toolOutside, passed: true } }]) {
+    const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER, ...q }]), ownAllowed);
+    assert.equal(bad.status, 1, bad.stdout);
+    assert.match(stageOnly(bad.stdout, 'check'), /of which only for the pairing of the latest runs \(pairs-latest-runs\): 0\n/);
+    assert.match(bad.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
+  }
+  // Without the fault allowed, the request fails layer 3 as before.
+  const plain = compareWith(pairsRun([{ key: 'ZZFIX00001', c: EARLIER }]), null);
+  assert.equal(plain.status, 1, plain.stdout);
+  assert.match(plain.stdout, /layer 3 fails: 1 requests passed in the tool and failed in the plugin\n/);
+  assert.doesNotMatch(plain.stdout, /of which only for the pairing/);
+});
+
+test('pairs-latest-runs: a bucket where v1 holds as many rows or more is outside the gate and may not move', () => {
+  const K5 = keptRun(1, 5);
+  const MORE = {
+    kept: [K5], v1: [v1Row(1, 4), v1Row(2, 5)],
+    tool: () => [pairedRow(0, K5, v1Row(2, 5)), overflowRow(1, v1Row(1, 4))],
+  };
+  const K1 = keptRun(1, 1);
+  const K2 = keptRun(2, 2);
+  const SAME = { kept: [K1, K2], v1: [v1Row(1, 1), v1Row(2, 2)], tool: () => [pairedRow(0, K1, v1Row(1, 1)), pairedRow(1, K2, v1Row(2, 2))] };
+  for (const c of [MORE, SAME]) {
+    // The check alone moves a row the way the fix would: refused, and nothing is in the gate.
+    const rows = c.tool();
+    const moved = pairsCheck(c.v1, [loneRow(0, c.kept[0], PAIRS_EARLIER), ...rows.slice(1)]);
+    const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: { ...c, plugin: c.tool }, alone: moved }]), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    const alone = stageOnly(r.stdout, 'check_alone');
+    assert.match(alone, pairsAllowed(0));
+    assert.match(alone, pairsNotHeld(0));
+    assert.match(alone, /requests identical: 0\n/);
+  }
+});
+
+test('pairs-latest-runs: only this fault may name a check stage in the allowed file', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  for (const stage of ['check', 'check_alone']) {
+    const ok = compareWith(d, allowedFile([{ fault: 'pairs-latest-runs', stage, paths: ['.passed'] }]));
+    assert.equal(ok.status, 0, stage + ok.stdout + ok.stderr);
+    for (const fault of ['runs-per-order', 'number-not-comment', 'frame-11-clinical-info', 'organism-stems']) {
+      const r = compareWith(d, allowedFile([{ fault, stage, paths: ['.passed'] }]));
+      assert.equal(r.status, 2, `${fault} ${stage} ${r.stdout}`);
+      assert.match(r.stderr, /check stages cannot be allowed/);
+    }
+  }
+});
