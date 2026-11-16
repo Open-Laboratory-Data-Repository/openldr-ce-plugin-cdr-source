@@ -676,6 +676,47 @@ fn allowed_paths(fault: &str) -> BTreeSet<(String, String)> {
 const LONG_DATES: [(&str, &str, usize, usize); 3] =
     [("collected", "CollectedDateTime", 159, 163), ("received in lab", "ReceivedInLabDateTime", 666, 154), ("registered", "RegisteredDateTime", 126, 132)];
 
+/// The paths that hold one of the three long dates, as a stage writes it.
+const DATE_LEAVES: [(&str, &str); 15] = [
+    ("request", ".CollectedDateTime"),
+    ("request", ".ReceivedInLabDateTime"),
+    ("request", ".RegisteredDateTime"),
+    ("audit", ".anomalies[].details.collected_at_raw"),
+    ("audit", ".anomalies[].details.received_at_raw"),
+    ("payload", ".data_quality.anomalies[].details.collected_at_raw"),
+    ("payload", ".data_quality.anomalies[].details.received_at_raw"),
+    ("payload", ".lab_requests[].collected_datetime"),
+    ("payload", ".lab_requests[].received_at"),
+    ("payload", ".lab_requests[].registered_at"),
+    ("fhir", ".resources[].collection.collectedDateTime"),
+    ("fhir", ".resources[].receivedTime"),
+    ("fhir", ".resources[].authoredOn"),
+    ("fhir", ".resources[].effectiveDateTime"),
+    ("fhir", ".resources[].authored"),
+];
+
+/// The finding detail that holds a long date field, by the field's name in `LONG_DATES`.
+fn detail_of(label: &str) -> &'static str {
+    match label {
+        "collected" => "collected_at_raw",
+        "received in lab" => "received_at_raw",
+        _ => "none",
+    }
+}
+
+/// A date with no time, `MM/DD/YYYY`, as a stage writes it: as it is in the request and in a
+/// finding's details, `YYYY-MM-DD` in the payload and in FHIR when the year has four digits. The
+/// payload passes any other text through, and FHIR then has none.
+fn date_only(stage: &str, path: &str, mdy: &str) -> Option<String> {
+    let iso = (mdy.len() == 10).then(|| format!("{}-{}-{}", &mdy[6..10], &mdy[0..2], &mdy[3..5]));
+    match stage {
+        "request" => Some(mdy.to_string()),
+        _ if path.contains(".anomalies[") => Some(mdy.to_string()),
+        "payload" => Some(iso.unwrap_or_else(|| mdy.to_string())),
+        _ => iso,
+    }
+}
+
 /// Every fixture with a registration row, with one long date's time set to zero, against the same
 /// record with the whole date set to zero. The toolchain reads the two alike, as no date, and
 /// the golden tests prove the Rust reads six zero bytes as the toolchain does. So the first is the
@@ -688,13 +729,14 @@ const LONG_DATES: [(&str, &str, usize, usize); 3] =
 fn moved_by_a_zero_time(years: u8) -> BTreeMap<(String, String), BTreeSet<String>> {
     let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut fields_seen = 0;
+    let mut checked = BTreeSet::new();
     for (name, f) in fixtures() {
         let input = &f["input"];
         if input["rows"]["registration"].as_array().is_none_or(|r| r.is_empty()) {
             continue;
         }
         let tool_request = expected_request(&name, &f);
-        for (_, field, date_at, time_at) in LONG_DATES {
+        for (label, field, date_at, time_at) in LONG_DATES {
             // Only a field the fixture holds as a date with a time of day.
             let Some(timed) = tool_request[field].as_str() else { continue };
             fields_seen += 1;
@@ -703,21 +745,36 @@ fn moved_by_a_zero_time(years: u8) -> BTreeMap<(String, String), BTreeSet<String
             let age_part: &[(usize, &[u8])] = if years > 0 { &[(414, age)] } else { &[] };
             let no_date = with_registration(input, &[&[(date_at, &[0u8; 4][..]), (time_at, &[0u8; 2][..])][..], age_part].concat());
             let zero_time = with_registration(input, &[&[(time_at, &[0u8; 2][..])][..], age_part].concat());
-            // The fixed reader gives the fixture's own date at 00:00: the tool's text with the
-            // time of day cut and 00:00 put in its place.
+            // The fixed reader gives the fixture's own date with no time: the tool's text with
+            // the time of day cut.
             let got = request(&zero_time).unwrap();
-            assert_eq!(got[field].as_str(), Some(format!("{} 00:00", &timed[..timed.len() - 6]).as_str()), "{name} {field}");
+            assert_eq!(got[field].as_str(), Some(&timed[..timed.len() - 6]), "{name} {field}");
+            let date = &timed[..timed.len() - 6];
             for (stage, build) in BUILDS {
-                for p in moved(&build(&no_date).unwrap(), &build(&zero_time).unwrap()) {
+                let built = build(&zero_time).unwrap();
+                let mut leaves = BTreeMap::new();
+                flat(&built, String::new(), &mut leaves);
+                for p in moved(&build(&no_date).unwrap(), &built) {
                     if stage == "request" && p == ".RegistrationBlob" {
                         continue;
                     }
-                    out.entry((stage.to_string(), generic(&p))).or_default().insert(name.clone());
+                    let g = generic(&p);
+                    // A finding that appears also holds the other fields' dates as they were.
+                    let detail = g.rsplit('.').next().unwrap_or_default();
+                    let other_detail = g.contains(".details.") && detail != detail_of(label);
+                    if DATE_LEAVES.contains(&(stage, g.as_str())) && !other_detail {
+                        assert_eq!(leaves.get(&p), date_only(stage, &g, date).map(Value::from).as_ref(), "{name} {field} {stage} {p}");
+                        checked.insert((stage, g.clone()));
+                    }
+                    out.entry((stage.to_string(), g)).or_default().insert(name.clone());
                 }
             }
         }
     }
     assert!(fields_seen >= 100, "only {fields_seen} timed dates in the fixtures");
+    // Every date path is reached and checked, so none of the checks above is idle.
+    let unreached: Vec<_> = DATE_LEAVES.iter().filter(|(st, p)| !checked.contains(&(*st, p.to_string()))).collect();
+    assert!(unreached.is_empty(), "date paths no zero time reached: {unreached:?}");
     out
 }
 

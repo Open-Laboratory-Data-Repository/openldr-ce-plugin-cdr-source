@@ -41,9 +41,9 @@ then fixed it as its own change.
 - **Signal:** the registration record holds a date in four bytes (collected 159 to 162, received in lab 666 to 669, registered 126 to 129) and zero in that field's two time bytes (163 to 164, 154 to 155, 132 to 133), and the decoded field is empty. In v1 the same field holds that date at midnight.
 - **Found by:** twin. 6,004 of the sample failed the v1 check with "collected date only in v1". Then count: the date's bytes sat at offset 159 in all 6,004.
 - **Check:** for each of the three fields: date bytes not all zero AND time bytes both zero AND decoded value empty.
-- **Fix:** such a date is kept, at 00:00 (5ab0109).
+- **Fix:** such a date is kept, at 00:00 (5ab0109). It now leaves as a date only, with no time, in the commit "fix: a date with no time of day leaves as a date only".
 - **Count:** collected date 6,667 of the sample, received in lab 3,550, registered 8. Whole source table: 848,351 of 2,326,075 collected dates (36.5%). After the fix 5,961 more of the sample pass the v1 check.
-- **State:** fixed. Open point: the value is written as midnight, which reads as a recorded time. See F1: it puts a received date before a collection time on the same day in 176 order rows of the sample.
+- **State:** fixed. The open point is closed in the commit "fix: a date with no time of day leaves as a date only". The value was written as midnight, which read as a recorded time and put a received date before a collection time on the same day in 176 order rows of the sample (F1). It is now `MM/DD/YYYY` in the request, `YYYY-MM-DD` in the payload and in FHIR, with no time and no zone, and an age in hours is not taken off it. A time recorded as exactly 00:00 is the same two zero bytes, so it leaves as a date only too.
 
 ### A2. A zero stored age gives the collection date as the date of birth
 - **Wrong:** the date of birth is worked out as collected date minus the stored age. With a zero age nothing is subtracted, so the patient is "born" on the collection day.
@@ -365,7 +365,7 @@ of 20,000 requests.
 | collected | registered | 38,911 | 0 | |
 | received | registered | 40,105 | 0 | |
 
-- **Cause of the 176:** not the source. A received date stored with no time is written as 00:00 (A1's open point), and a collection at 10:00 the same day then looks later. A date with no time should be compared, and should leave, as a date only.
+- **Cause of the 176:** not the source. A received date stored with no time was written as 00:00 (A1's open point), and a collection at 10:00 the same day then looked later. Fixed in the commit "fix: a date with no time of day leaves as a date only": such a date now leaves as a date only.
 - **Cause of the 250:** not yet looked at.
 - **State:** open. No audit rule of this kind exists yet.
 

@@ -1179,6 +1179,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_date_with_no_time_gives_the_age_its_midnight_gave() {
+        // The payload's texts for a zero-time date, beside the ones it wrote at 00:00 before.
+        for (date, at_midnight) in [("2019-03-05", "2019-03-05T00:00:00"), ("06/15/219", "06/15/219 00:00"), ("11/10/65556", "11/10/65556 00:00")] {
+            assert!(age_days_between("0100-01-01", date).is_some(), "{date}");
+            assert_eq!(age_years_between("0100-01-01", date), age_years_between("0100-01-01", at_midnight), "{date}");
+            assert_eq!(age_days_between("0100-01-01", date), age_days_between("0100-01-01", at_midnight), "{date}");
+        }
+        // Born 4 March 1989, received 5 March 2019: 30 years, and 30 * 365 + 7 leap days + 1 days.
+        assert_eq!(age_years_between("1989-03-04", "2019-03-05"), Some(30));
+        assert_eq!(age_days_between("1989-03-04", "2019-03-05"), Some(10_958));
+    }
+
+    #[test]
     fn a_date_and_time_with_a_space_or_a_lower_case_t_gives_an_age() {
         // Shapes the audit's reader read and this one did not. V8 reads both.
         assert_eq!(age_days_between("2019-03-03", "2019-03-04 07:00"), Some(1));
@@ -1221,6 +1234,29 @@ mod tests {
         let c = ctx(&d, None);
         let r = &lab_requests(&d.req, &c, &all)[0];
         assert_eq!((r["received_at"].clone(), r["registered_at"].clone()), (Value::Null, Value::Null));
+    }
+
+    /// The fixture's registration record with the collected date set to 4 March 2019 and its two
+    /// time bytes (163 and 164) set to `time`, read by the record decoder.
+    fn collected_from_record(input: &Value, time: [u8; 2]) -> Option<String> {
+        let mut bytes = crate::text::base64_decode(input["rows"]["registration"][0]["REGDAT4_STATUS"].as_str().unwrap());
+        bytes[159..163].copy_from_slice(&[4, 3, 0xE3, 0x07]);
+        bytes[163..165].copy_from_slice(&time);
+        crate::records::registration(&bytes).collected
+    }
+
+    #[test]
+    fn a_collected_date_with_no_time_reaches_the_payload_as_a_date_only() {
+        let input = fixtures().into_iter().find(|(n, _)| n == "plain-numeric").unwrap().1["input"].clone();
+        let mut d = decode(&input);
+        d.req.collected = collected_from_record(&input, [0, 0]);
+        let all = kept(&d.req);
+        let c = ctx(&d, None);
+        assert_eq!(lab_requests(&d.req, &c, &all)[0]["collected_datetime"], json!("2019-03-04"));
+        // With the time 10:05 it keeps the time.
+        d.req.collected = collected_from_record(&input, [5, 10]);
+        let c = ctx(&d, None);
+        assert_eq!(lab_requests(&d.req, &c, &all)[0]["collected_datetime"], json!("2019-03-04T10:05:00"));
     }
 
     fn report_with(severity: Severity) -> AuditReport {

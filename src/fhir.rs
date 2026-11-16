@@ -1189,6 +1189,38 @@ mod tests {
         (obs, results, fhir)
     }
 
+    /// The fixture's registration record with the collected date set to 4 March 2019 and its two
+    /// time bytes (163 and 164) set to `time`, read by the record decoder.
+    fn collected_from_record(input: &Value, time: [u8; 2]) -> Option<String> {
+        let mut bytes = crate::text::base64_decode(input["rows"]["registration"][0]["REGDAT4_STATUS"].as_str().unwrap());
+        bytes[159..163].copy_from_slice(&[4, 3, 0xE3, 0x07]);
+        bytes[163..165].copy_from_slice(&time);
+        crate::records::registration(&bytes).collected
+    }
+
+    #[test]
+    fn a_collected_date_with_no_time_reaches_fhir_as_a_date_only_with_no_zone() {
+        let input = fixture_input("plain-numeric");
+        let opts = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], opts.site.limits).unwrap();
+        let mut req = decode_request(input["key"].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let pctx = PayloadCtx { opts: &opts, cb: &cb, audit: None, now_iso: input["now"].as_str().unwrap() };
+        let at = |req: &Request, kind: &str, key: &str| -> Vec<Value> {
+            let payload = to_payload(req, &pctx);
+            let out = resources(req, &payload, &pctx).unwrap();
+            out.iter().filter(|r| r["resourceType"] == kind).map(|r| r.pointer(key).cloned().unwrap_or(Value::Null)).collect()
+        };
+        req.collected = collected_from_record(&input, [0, 0]);
+        assert_eq!(to_payload(&req, &pctx)["lab_requests"][0]["collected_datetime"], json!("2019-03-04"));
+        assert_eq!(at(&req, "Specimen", "/collection/collectedDateTime"), vec![json!("2019-03-04")]);
+        assert_eq!(at(&req, "DiagnosticReport", "/effectiveDateTime"), vec![json!("2019-03-04")]);
+        // With the time 10:05 the site's offset is put after it.
+        req.collected = collected_from_record(&input, [5, 10]);
+        let tz = opts.tz.as_str();
+        assert_eq!(at(&req, "Specimen", "/collection/collectedDateTime"), vec![json!(format!("2019-03-04T10:05:00{tz}"))]);
+    }
+
     #[test]
     fn a_coded_answer_whose_code_is_a_digit_is_coded_with_a_context_and_a_number_without() {
         use crate::observations::ObsValue;

@@ -1153,6 +1153,23 @@ mod tests {
     // ---- dates ----
 
     #[test]
+    fn a_date_with_no_time_reads_as_its_midnight() {
+        // The texts the decoder writes for a zero-time date, beside the 00:00 it wrote before:
+        // the date-of-birth rules read the same instant from each, damaged years included.
+        for (date, at_midnight) in [
+            ("03/04/2019", "03/04/2019 00:00"),
+            ("06/15/219", "06/15/219 00:00"),
+            ("06/15/20190", "06/15/20190 00:00"),
+            ("11/10/65556", "11/10/65556 00:00"),
+        ] {
+            let ms = parse_disa_date(Some(date));
+            assert!(ms.is_some(), "{date}");
+            assert_eq!(ms, parse_disa_date(Some(at_midnight)), "{date}");
+        }
+        assert_eq!(parse_disa_date(Some("03/04/2019")), Some(1_551_657_600_000));
+    }
+
+    #[test]
     fn disa_dates_read_as_utc_with_javascripts_rollover_and_two_digit_years() {
         assert_eq!(parse_disa_date(Some("01/01/2026")), Some(NOW));
         assert_eq!(parse_disa_date(Some(" 03/04/2019 07:00 ")), Some(1_551_682_800_000));

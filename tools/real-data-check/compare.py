@@ -192,9 +192,10 @@ def record_dates(record):
     """The three long dates as the plugin reads them (`long_datetime` in `src/dates.rs`).
 
     Returns (zero_time, timed, datetimes). `zero_time` is name -> (year, month, day) of each date
-    whose two time bytes are NUL: the dates the toolchain drops and the plugin reads at 00:00.
-    `timed` is the names of the dates that hold a time both sides read. `datetimes` is name ->
-    (year, month, day, hour, minute) of every date the plugin reads, zero time or timed."""
+    whose two time bytes are NUL: the dates the toolchain drops and the plugin keeps as a date
+    only. `timed` is the names of the dates that hold a time both sides read. `datetimes` is name
+    -> every date the plugin reads: (year, month, day) for a zero time, (year, month, day, hour,
+    minute) for a timed one."""
     zero_time, timed, datetimes = {}, set(), {}
     for name, date_at, time_at in LONG_DATES:
         c = long_date_of(record, date_at)
@@ -203,7 +204,7 @@ def record_dates(record):
         ymd = (c[0], c[1] + 1, c[2])
         if record[time_at:time_at + 2] == b'\0\0':
             zero_time[name] = ymd
-            datetimes[name] = ymd + (0, 0)
+            datetimes[name] = ymd
         elif long_time_of(record, time_at) is not None:
             timed.add(name)
             datetimes[name] = ymd + long_time_of(record, time_at)
@@ -216,16 +217,15 @@ def age_of(record):
 
 
 def dob_from_age(collected, age):
-    """`dob_or_age` in `src/records.rs`: the collected date at 00:00 minus the years off the year,
-    then the days off the day, then the hours off the hour. Returns (year, month, day)."""
-    years, days, hours = age
+    """`dob_or_age` in `src/records.rs` for a collected date with no time: the years off the year,
+    then the days off the day. The hours are not taken off, as there is no time to take them
+    from. Returns (year, month, day)."""
+    years, days, _hours = age
     c = (collected[0], collected[1] - 1, collected[2], 0, 0)
     if years > 0:
         c = js_build(c[0] - years, c[1], c[2], c[3], c[4])
     if days > 0:
         c = js_build(c[0], c[1], c[2] - days, c[3], c[4])
-    if hours > 0:
-        c = js_build(c[0], c[1], c[2], c[3] - hours, c[4])
     return (c[0], c[1] + 1, c[2])
 
 
@@ -259,7 +259,7 @@ class Facts:
         self.age, self.dated_birth, self.readable = age, dated, readable
         self.timed = set(timed or ())
         if datetimes is None:
-            datetimes = {name: ymd + (0, 0) for name, ymd in self.zero_time.items()}
+            datetimes = dict(self.zero_time)
         self.datetimes = datetimes
 
     @property
@@ -466,19 +466,27 @@ def mdy(date):
 
 
 def stage_text(stage, generic_path, dt, tz):
-    """The text a stage writes for (year, month, day, hour, minute), or None where that stage has
-    no value. The request stage and a finding's details hold `mmddyyyy_hhmm`. The payload holds
-    `disa_to_iso` of it (`src/payload.rs:421`), which turns only a four-digit year into ISO and
-    passes any other text through. FHIR holds `fhir_datetime` of the payload's text
-    (`src/text.rs:172`): the ISO text with the site's `tz` put after it, for a year of four digits."""
-    y, m, d, h, mi = dt
-    raw = f'{mdy((y, m, d))} {h:02d}:{mi:02d}'
+    """The text a stage writes for a date with no time, (year, month, day), or a date and time,
+    (year, month, day, hour, minute), or None where that stage has no value. The request stage and
+    a finding's details hold `mmddyyyy` or `mmddyyyy_hhmm` (`datetime_value` in
+    `src/records.rs`). The payload holds `disa_to_iso` of it (`src/payload.rs:421`), which turns
+    only a four-digit year into ISO, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`, and passes any other
+    text through. FHIR holds `fhir_datetime` of the payload's text (`src/text.rs:172`): a date
+    with no time as it is, with no zone, and a date and time with the site's `tz` put after it,
+    for a year of four digits."""
+    y, m, d = dt[:3]
+    timed = len(dt) == 5
+    raw = f'{mdy((y, m, d))} {dt[3]:02d}:{dt[4]:02d}' if timed else mdy((y, m, d))
     if stage == 'request' or '.anomalies[' in generic_path:
         return raw
-    iso = f'{y}-{m:02d}-{d:02d}T{h:02d}:{mi:02d}:00' if 1000 <= y <= 9999 else None
+    iso = None
+    if 1000 <= y <= 9999:
+        iso = f'{y}-{m:02d}-{d:02d}T{dt[3]:02d}:{dt[4]:02d}:00' if timed else f'{y}-{m:02d}-{d:02d}'
     if stage == 'payload':
         return iso or raw
-    return iso + tz if iso is not None and isinstance(tz, str) else None
+    if iso is None or not timed:
+        return iso
+    return iso + tz if isinstance(tz, str) else None
 
 
 def calendar_date(value):
@@ -504,7 +512,7 @@ def date_value_holds(stage, generic_path, a, b, facts, tz):
     first = next((name for name in sources if name in facts.datetimes), None)
     if first is None or first in facts.timed or first not in facts.zero_time:
         return False
-    want = stage_text(stage, generic_path, facts.zero_time[first] + (0, 0), tz)
+    want = stage_text(stage, generic_path, facts.zero_time[first], tz)
     if want is None or b != want:
         return False
     return absent(a) or (fallback and isinstance(a, str))
@@ -512,8 +520,8 @@ def date_value_holds(stage, generic_path, a, b, facts, tz):
 
 def date_field_holds(f):
     """A date field of DATE_PATHS whose chain of record fields, in order, first reaches a date
-    with a zero time, and whose plugin value is that date at 00:00 in the stage's own text. The
-    tool had none, or, where the field replaces a fallback, another text."""
+    with a zero time, and whose plugin value is that date with no time in the stage's own text.
+    The tool had none, or, where the field replaces a fallback, another text."""
     return date_value_holds(f.stage, f.generic, f.a, f.b, f.facts, f.tz)
 
 
@@ -724,8 +732,8 @@ def appeared_holds(item, cls, f):
     `dob_raw` is a whole date, and the finding has the plugin's own message and keys. Either that
     date is the one worked out from the age, or, for `dob_after_specimen_date`, it is the first
     birth row's date, and the finding's collected or received date is that field's zero-time date
-    at 00:00 and the birth is two days or more after it (`src/audit.rs:449-451`: more than a day,
-    from a date at 00:00)."""
+    with no time and the birth is two days or more after it (`src/audit.rs:449-451`: more than a
+    day, from a date with no time, which reads as its 00:00)."""
     dob = item.get('.details.dob_raw')
     if item.get('.severity') != 'error' or not isinstance(dob, str) or not WHOLE_MDY.fullmatch(dob):
         return False
@@ -742,7 +750,7 @@ def appeared_holds(item, cls, f):
     born = date_ms(dob)
     for name in ('collected', 'received'):
         date = f.facts.zero_time.get(name)
-        if date is None or item.get(f'.details.{name}_at_raw') != stage_text('audit', '.anomalies[]', date + (0, 0), f.tz):
+        if date is None or item.get(f'.details.{name}_at_raw') != stage_text('audit', '.anomalies[]', date, f.tz):
             continue
         if born is not None and born - days_from_civil(*date) * DAY_MS >= 2 * DAY_MS:
             return True
@@ -824,9 +832,9 @@ def block_moves(f, fault):
 
 
 def date_with_no_time(f):
-    """The record holds a date with a zero time. A date field now holds that date at 00:00, a date
-    of birth is now worked out from it and the age, an age follows a date that moved, or a finding
-    that reads the date of birth appears or goes."""
+    """The record holds a date with a zero time. A date field now holds that date with no time, a
+    date of birth is now worked out from it and the age, an age follows a date that moved, or a
+    finding that reads the date of birth appears or goes."""
     if not f.facts.zero_time:
         return False
     key = (f.stage, f.generic)
