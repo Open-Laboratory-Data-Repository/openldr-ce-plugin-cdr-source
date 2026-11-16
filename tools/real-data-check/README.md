@@ -315,6 +315,7 @@ all its differing fields are listed under `fields different`.
 | `taken-date-by-collected` | The registration has no taken date of its own (bytes 615 to 618) and the taken rows give two or more distinct days. The taken date is the first of them, earliest first, on the collected day, else the earliest, as `YYYY-MM-DD` with the year not padded. `.TakenDateTime` and each `lab_requests[].taken_datetime`: `b` is that text, whatever `a` is. An age, where the first lab request has no `received_at` and no `collected_datetime` and its `taken_datetime` is that text: `b` is the age the plugin's own date of birth and that date give. A FHIR `effectiveDateTime` of a DiagnosticReport or an Observation, where no lab request of the plugin's payload has a `collected_datetime`, or a QuestionnaireResponse's `authored`, where none has a `received_at` either: `b` is the taken text, or absent when it is not a real date with a four-digit year. A finding: see below |
 | `runs-per-order` | A test code whose `tests` rows hold two or more order numbers (`TESTINDEX`, less 100 above 100) is ordered on the registration at least once. The kept runs and the dropped runs are worked out again from the tool's own `observations.all` (below). The field is in the part of its stage this fault moves, and the whole of that part holds: the observations' `kept` and `superseded`; the audit's and the payload block's findings, worst severity and `scanned_observations`; each lab request's run fields (status, times, tester, authoriser, analyzer, rejection), `lab_results`, `isolates` and `susceptibility_tests`; in FHIR the reports' `status`, `issued`, `resultsInterpreter` and `result`, the ServiceRequests' `status` and run extensions, the Observations of the results, isolates and tests, and the documentation after them. A value another fault's fix moves in that part is left to that fault's rule, run on the value worked out again |
 | `frame-11-clinical-info` | The request has a text row whose `TESTCODE` is `.....` and whose `FRAMEREF` is 11 (the last such row), and its text is not blank and not code-shaped: a clinical text. The text is the row's `TXT1DATA_STATUS` from byte 16, Latin-1, NUL read as space, trimmed. Code-shaped: at least one part, and every part one ASCII letter, two digits, then nothing or a point and one or two digits, the parts split on commas, semicolons, slashes and spaces. `.ICD10`: `a` is the frame 11 text and `b` is null. `.ClinicalDiagnosisText`: `a` is the frame 12 text (null with no frame 12 row), and `b` is the frame 12 text, `; `, the frame 11 text when frame 12 is not blank, else the frame 11 text alone. A lab request's `icd10_codes`: `b` is null. Its `clinical_info`: `b` is that diagnosis text trimmed, else the plugin's own request stage's `ClinicalDiagnosis` trimmed, else null. A ServiceRequest's `note[#len]` and `note[0].text`: one note holding that `clinical_info`, or no note when it is null. A blank or code-shaped frame 11 moves nothing and is outside the gate, so any difference there fails |
+| `number-not-comment` | A slot of type 1 or 2 in the request's `tests` rows (bytes 80 on of `TESTDATA_STATUS`, trimmed, 12-byte slots: code, type, entered flag, five raw bytes) that the tool looked up as a comment: the run's `TESTCODE` is not blank, `<dir>/dict.json` has the parameter (by its `CODE`) with a comment context, the slot's first text row (same `TESTCODE`, `TESTINDEX` and `FRAMEREF`) is absent or blank, and the context holds a comment, not blank, whose code is the raw bytes trimmed with the NULs dropped. The tool's number is the comment's first four characters read as a little-endian float32, the plugin's the raw bytes' first four. The tool's side is rebuilt with the plugin's number, and a field the rebuild changes must equal the plugin's, or be a change another fault's rule allows on the rebuilt value: the request's `Value`; the observations' `value` and `valueStr`; a lab result's `numeric_value`, `result_value`, `numeric_comparator` and `raw_value`, a limit at the site's offsets censoring each number as the payload does; an Observation's `valueQuantity` `value` and `comparator`; in the audit and the payload's block, the slot's `result_unrealistic_numeric` and `result_format_microscopy_count` findings worked out for the plugin's number in place of the tool's, the worst severity of the list, and the block gone with its last finding. A finding the plugin's number gives where the tool's gave none, or a number that is not finite, fails |
 
 The `context-9-to-13` rule reads the parameter code from the same result: `.Code` in the
 request, `.paramCode` in the observations, `.observation_code.concept_code` in the payload, and
@@ -323,8 +324,8 @@ writes. When the allowed file names this fault and `dict.json` cannot be read, t
 exit code 2.
 
 The `date-with-no-time`, `no-age-no-birth-date`, `age-in-days`, `birth-date-estimated`,
-`birth-date-by-age`, `taken-date-by-collected`, `runs-per-order` and `frame-11-clinical-info`
-rules read the request's own rows in `<dir>/raw.ndjson`, which the dump writes: the first
+`birth-date-by-age`, `taken-date-by-collected`, `runs-per-order`, `frame-11-clinical-info` and
+`number-not-comment` rules read the request's own rows in `<dir>/raw.ndjson`, which the dump writes: the first
 registration row, the birth rows, the taken rows, the test rows and the text rows. A long
 date is day, month, year low byte, year high byte, read with JavaScript's date rollover. It has a
 zero time when its four date bytes are not all NUL or space and its two time bytes are both NUL.
@@ -603,6 +604,17 @@ count:
   `ClinicalDiagnosisText`. In the payload, a lab request's `clinical_info` or `icd10_codes` is not
   the one the rule works out, or the plugin has no request stage. In FHIR, a ServiceRequest's note
   is not. A request whose texts should move and that equals the tool fails here.
+- `number read from its own bytes not held: N requests`, in every stage the allowed file names
+  `number-not-comment` for, on each request in that fault's gate. A slot's number is not finite,
+  the tool's side does not hold a slot's value where its rows put it, or a field the rebuild
+  above changes does not hold. Where the allowed file names `runs-per-order` for the stage and
+  that rule holds on the request, it has asked this rule about each number in its part of the
+  stage, and that part must only not hold a slot at the tool's number. In the request stage,
+  where the plugin's own `check` found a twin (`v1.found` true), each compared observation of the
+  slot must hold the plugin's number as its `value` and `numeric_value` source, and a `result`
+  source that is the number's text, the raw text or the description. A request whose numbers
+  should move and that equals the tool fails here. `dict.json` must be readable, or the run
+  stops with exit code 2.
 
 Any count above 0 fails the run.
 

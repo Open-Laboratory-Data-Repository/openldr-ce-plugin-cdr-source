@@ -443,7 +443,10 @@ fn result_item(slot: &Slot, run: &TestRun, texts: &[TextRow], dict: &Dictionarie
                     result = t.value.split('\u{ba}').next().unwrap_or("").to_string();
                 }
                 _ => {
-                    if p.context != -1 && !is_empty(&result) && !is_empty(&result.replace('\0', " ")) {
+                    // A numeric result (type 1 or 2) is read from its own bytes, never looked up
+                    // as a comment code: see `docs/fault-catalogue.md`, A20.
+                    let numeric = slot.type_byte == 1 || slot.type_byte == 2;
+                    if !numeric && p.context != -1 && !is_empty(&result) && !is_empty(&result.replace('\0', " ")) {
                         let code = js_trim(&result).replace('\0', "");
                         if let Some(d) = dict.comment(p.context, &code) {
                             if !is_empty(d) {
@@ -465,8 +468,8 @@ fn result_item(slot: &Slot, run: &TestRun, texts: &[TextRow], dict: &Dictionarie
 
     let mut value = ItemValue::Text(value_text);
     if numeric && resulted {
-        // Kept on purpose: when a text row or a comment replaced the result, its first four
-        // characters are read as the float, as the toolchain does.
+        // Kept on purpose: when a text row replaced the result, its first four characters are
+        // read as the float, as the toolchain does. A comment never replaces a numeric result.
         let f = to_single(&result);
         value = if f.is_finite() { ItemValue::Number(f) } else { ItemValue::NotFinite(f) };
     }
@@ -1339,6 +1342,87 @@ mod tests {
         }
         // The same code at a context that has no row for it is not described.
         assert_eq!(coded_item(50, "POS").value, ItemValue::Text("POS".into()));
+    }
+
+    /// One result of type `ty` with raw bytes `raw`, in a slot of parameter `FXNUM` at comment
+    /// context 2, where context 2 has one comment, code `zC`, text `Clumped`. `text` is the text
+    /// row of the slot, if any.
+    fn context_2_item(ty: u32, raw: &[u8], text: Option<&str>) -> ResultItem {
+        let mut record = vec![0u8; 300];
+        record[4..9].copy_from_slice(b"FXNUM");
+        record[121] = 2;
+        let dict = Dictionaries::from_rows(&json!({
+            "parameters": [{ "__key": "FXNUM", "CODE": "FXNUM", "PARMDICT_STATUS": b64(&record) }],
+            "comments": [{ "CONTEXT": 2, "CODE": "zC", "DESCRIPTION": "Clumped" }],
+        }))
+        .unwrap();
+        let slot = Slot {
+            code: "FXNUM".into(),
+            lookup_code: "FXNUM".into(),
+            type_byte: ty,
+            entered: true,
+            raw: raw.iter().map(|&b| b as char).collect(),
+            frame: 2.0,
+        };
+        let run = TestRun {
+            datestamp: None,
+            lab_no: String::new(),
+            test_code: "FXP02".into(),
+            test_index: 1.0,
+            header: Vec::new(),
+            items: Vec::new(),
+        };
+        let texts: Vec<TextRow> = text
+            .map(|v| TextRow { test_code: "FXP02".into(), test_index: 1.0, frame: 2.0, value: v.into() })
+            .into_iter()
+            .collect();
+        result_item(&slot, &run, &texts, &dict)
+    }
+
+    /// 250 as a little-endian float32 is 00 00 7A 43; the slot's fifth byte is a NUL. With the
+    /// NULs dropped the bytes spell `zC`, the code of the comment `Clumped`.
+    const TWO_FIFTY: [u8; 5] = [0x00, 0x00, 0x7a, 0x43, 0x00];
+
+    #[test]
+    fn a_whole_number_is_not_looked_up_as_a_comment() {
+        let item = context_2_item(1, &TWO_FIFTY, None);
+        assert_eq!(item.value, ItemValue::Number(250.0));
+        assert_eq!(item.raw_value, "zC");
+        assert!(item.resulted);
+    }
+
+    #[test]
+    fn an_accounting_number_is_not_looked_up_either() {
+        let item = context_2_item(2, &TWO_FIFTY, None);
+        assert_eq!(item.value, ItemValue::Number(250.0));
+        assert_eq!(item.raw_value, "zC");
+        assert!(item.resulted);
+    }
+
+    #[test]
+    fn a_coded_result_is_still_looked_up() {
+        let item = context_2_item(3, b"zC   ", None);
+        assert_eq!(item.value, ItemValue::Text("Clumped".into()));
+        assert_eq!(item.raw_value, "zC   ");
+    }
+
+    #[test]
+    fn a_text_row_still_replaces_a_numeric_result() {
+        // Pinned from today's output: the text row replaces the result and its first four
+        // characters, `Haem` (48 61 65 6D), are read as a little-endian float32.
+        let item = context_2_item(1, &TWO_FIFTY, Some("Haemolysed"));
+        assert_eq!(item.value, ItemValue::Number(f32::from_le_bytes(*b"Haem") as f64));
+        assert_eq!(item.raw_value, "zC");
+        assert!(item.resulted);
+    }
+
+    #[test]
+    fn a_number_with_no_comment_of_that_code_is_unchanged() {
+        // 50 is 00 00 48 42; `HB` is no comment code in context 2.
+        let item = context_2_item(1, &[0x00, 0x00, 0x48, 0x42, 0x00], None);
+        assert_eq!(item.value, ItemValue::Number(50.0));
+        assert_eq!(item.raw_value, "HB");
+        assert!(item.resulted);
     }
 
     #[test]

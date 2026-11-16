@@ -317,6 +317,48 @@ mod tests {
     }
 
     #[test]
+    fn a_number_whose_bytes_spell_a_comment_code_reaches_every_stage_as_its_own_number() {
+        // The `result-si-value-only` check fixture, whose FXN01 slot holds 00 00 48 41 00: 12.5 as
+        // a float32, and `HA` once the NULs are dropped. Its parameter is moved to comment context
+        // 2, and context 2 gets a comment `HA`, `Clumped`. Before the fix the result was the
+        // comment, read as the float of `Clum`, about 4.7e27. Its twin holds 12.5.
+        let f = check_fixtures().into_iter().find(|(n, _)| n == "result-si-value-only").unwrap().1;
+        let mut input = check_input(&f);
+        for p in input["dictionaries"]["parameters"].as_array_mut().unwrap() {
+            if p["CODE"] == "FXN01" {
+                let mut b = crate::text::base64_decode(p["PARMDICT_STATUS"].as_str().unwrap());
+                b[121] = 2;
+                p["PARMDICT_STATUS"] = json!(b64(&b));
+            }
+        }
+        input["dictionaries"]["comments"].as_array_mut().unwrap().push(json!({ "CONTEXT": 2, "CODE": "HA", "DESCRIPTION": "Clumped" }));
+
+        let options = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], options.site.limits).unwrap();
+        let req = decode_request(input["keys"][0].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let request = req.to_toolchain_json();
+        let item = request["TestResults"][0]["ORDER"]["ORDERS"].as_array().unwrap().iter().find(|i| i["Code"] == "FXN01").unwrap().clone();
+        assert_eq!((&item["Value"], &item["RawValue"]), (&json!(12.5), &json!("HA")));
+
+        let now = input["now"].as_str().unwrap();
+        let report = audit(&req, &options.prefix, &cb, options.site, parse_now(now).unwrap());
+        assert!(!report.anomalies.iter().any(|a| a.class == "result_unrealistic_numeric"));
+        let ctx = PayloadCtx { opts: &options, cb: &cb, audit: Some(&report), now_iso: now };
+        let payload = to_payload(&req, &ctx);
+        let result = payload["lab_results"].as_array().unwrap().iter().find(|r| r["observation_code"]["concept_code"] == "FXN01").unwrap().clone();
+        assert_eq!((&result["numeric_value"], &result["result_value"], &result["raw_result"]["raw_value"]), (&json!(12.5), &json!("12.5"), &json!("HA")));
+        let list = resources(&req, &payload, &ctx).unwrap();
+        let obs = list.iter().find(|r| r["resourceType"] == "Observation" && r["code"]["coding"][0]["code"] == "FXN01").unwrap();
+        assert_eq!(obs["valueQuantity"]["value"], json!(12.5));
+
+        // The check compares 12.5 with the twin's 12.5.
+        let out = source_decode(&input).unwrap();
+        let check = &groups(&out)[0]["check"];
+        assert_eq!((&check["status"], &check["results"]["mismatch"]), (&json!("passed"), &json!(0)));
+    }
+
+    #[test]
     fn a_frame_11_text_reaches_the_payload_the_note_of_each_order_and_the_check() {
         // The `clinical_info-match` check fixture with a made-up clinical text in frame 11, and a
         // twin that holds that text as its clinical information and no ICD-10 code. Its frame 12

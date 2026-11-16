@@ -3025,10 +3025,11 @@ test('explain: a request where the runs rule fails is explained by shape, with n
   assert.deepEqual([...new Set(out.rows.map((l) => l.n))], [1]);
   // The runs rule fails in the observations only: the audit and the payload hold the right runs.
   // Other rules that list a differing path and refuse it get their own line: in the request only
-  // middle-name, in the observations the context and exponent rules, which list the value paths.
+  // middle-name, in the observations the context, exponent and number rules, which list the value
+  // paths.
   assert.deepEqual(out.rows.filter((l) => l.rule === 'runs-per-order').map((l) => l.stage), ['observations']);
   assert.deepEqual(out.rows.filter((l) => l.stage === 'request').map((l) => l.rule), ['middle-name']);
-  assert.deepEqual(out.rows.filter((l) => l.stage === 'observations').map((l) => l.rule), ['context-9-to-13', 'exponent-zeros', 'runs-per-order']);
+  assert.deepEqual(out.rows.filter((l) => l.stage === 'observations').map((l) => l.rule), ['context-9-to-13', 'exponent-zeros', 'runs-per-order', 'number-not-comment']);
   // The payload's runs hold, and its one difference no rule allows is listed by no rule: one line
   // with no rule. Its other paths are the results the runs rule allows.
   const pay = out.rows.filter((l) => l.stage === 'payload');
@@ -3098,8 +3099,9 @@ test('explain: a text against a text at a value path gives its classes, never th
   sameAsPlain(out);
   holdsNoSecret(out.text);
   assert.doesNotMatch(out.text, /123456/);
-  // context-9-to-13 lists both paths and exponent-zeros the valueStr, and neither holds.
-  assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['observations context-9-to-13', 'observations exponent-zeros']);
+  // context-9-to-13 and number-not-comment list both paths and exponent-zeros the valueStr, and
+  // none holds.
+  assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['observations context-9-to-13', 'observations exponent-zeros', 'observations number-not-comment']);
   const entry = (path, lengthDiffers, caseOnly, classes) => ({
     path, types: 'string vs string', count: 1, allowed_by: null, type_code: 1, length_differs: lengthDiffers, case_only: caseOnly, classes,
   });
@@ -3455,4 +3457,365 @@ test('explain: a request where the frame 11 rule fails names the rule and holds 
   assert.equal(out.r.status, 1);
   holdsNoSecret(out.text);
   assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['request frame-11-clinical-info']);
+});
+
+// ---- number-not-comment ----
+//
+// Made-up requests with one numeric result, parameter FXPLT of panel FXP01 (run 1, frame 2),
+// whose raw bytes 00 00 7A 43 00 are 250 as a little-endian float32 and spell `zC` once the NULs
+// are dropped. Context 2 of the dictionary holds the comment `zC`, `Clumped`. The tool replaced
+// the result with the comment and read its first four characters, `Clum` (43 6C 75 6D), as the
+// float: bits 0x6D756C43, exponent 218 less 127, so (1 + 0x756C43 / 2^23) * 2^91, about
+// 4.747e27. The plugin reads the bytes: 250. Node's own float reader gives both below.
+
+const PLT_OLD = Buffer.from('Clum', 'latin1').readFloatLE(0);
+const PLT_NEW = Buffer.from([0x00, 0x00, 0x7a, 0x43]).readFloatLE(0);
+// `String(n)`, which has no trailing zero to lose, so the tool's text and the plugin's agree.
+const PLT_OLD_TEXT = String(PLT_OLD);
+const PLT_STAMP = '2019-03-06T10:11:12.000Z';
+
+/** A dict.json with FXPLT (description, units, context, high limit at 103, low limit at 107) and `comments`. */
+function numberDict(d, { context = 2, comments = [[2, 'zC', 'Clumped']], high = 0, low = 0, description = 'Made up platelets' } = {}) {
+  const record = Buffer.alloc(140);
+  record.write('FXPLT', 4, 'latin1');
+  record.write(description, 12, 'latin1');
+  record.writeFloatLE(high, 103);
+  record.writeFloatLE(low, 107);
+  record[121] = context;
+  record.write('zz/L', 126, 'latin1');
+  const rows = comments.map(([c, code, text]) => ({ CONTEXT: c, CODE: code, DESCRIPTION: text }));
+  writeFileSync(join(d, 'dict.json'), JSON.stringify({ parameters: [{ CODE: 'FXPLT', PARMDICT_STATUS: record.toString('base64') }], comments: rows }));
+}
+
+/** A test row of run `index` of FXP01 whose one slot is FXPLT of `type` with raw bytes `raw`, then one NUL. */
+function numberTest({ type = 1, raw = [0x00, 0x00, 0x7a, 0x43, 0x00], index = 1, header = Buffer.alloc(80) } = {}) {
+  const slot = Buffer.alloc(13);
+  slot.write('FXPLT', 0, 'latin1');
+  slot[5] = type;
+  slot[6] = 1;
+  raw.forEach((v, i) => (slot[7 + i] = v));
+  return { TESTCODE: 'FXP01', TESTINDEX: index, DATESTAMP: RUN_DAYS[index - 1].slice(0, -1), TESTDATA_STATUS: Buffer.concat([header, slot]).toString('base64') };
+}
+
+/** A text row of the slot: test FXP01, run 1, frame 2. */
+function slotText(text) {
+  const b = Buffer.alloc(96);
+  b.write('ZZPRE', 0, 'latin1');
+  b.write(text, 16, 'latin1');
+  return { TESTCODE: 'FXP01', TESTINDEX: 1, FRAMEREF: 2, TXT1DATA_STATUS: b.toString('base64') };
+}
+
+/** The tool's finding of the number 4.747e27, in its old wording. */
+const TOOL_UNSET = {
+  class: 'result_unrealistic_numeric', severity: 'warn', message: `Numeric observation "FXPLT" has value ${PLT_OLD_TEXT} ${UNSET_OLD}`,
+  panel_code: 'FXP01', observation_code: 'FXPLT',
+  details: { value: PLT_OLD_TEXT, numeric_value: PLT_OLD, param_description: 'Made up platelets', param_units: 'zz/L' },
+};
+/** An earlier finding both sides hold, in the same words. */
+const OTHER_FINDING = { class: 'specimen_missing', severity: 'error', message: 'Made up finding', panel_code: 'FXP01', details: { ordered_panels: ['FXP01'] } };
+
+/**
+ * One side's five stages for one result of number `value` printed as `text`. `findings` are the
+ * audit's and the payload block's findings. `pay` is the lab result's [numeric_value,
+ * result_value, comparator] when a limit censors it.
+ */
+function numberSide(value, text, { findings = [], pay = [value, text, null] } = {}) {
+  const item = {
+    panelCode: 'FXP01', panelIndex: 1, datestamp: PLT_STAMP, orderIndex: 0, paramCode: 'FXPLT', paramDesc: 'Made up platelets',
+    value, valueStr: text, rawValue: 'zC', type: '\u0001', isResulted: true,
+  };
+  const [numeric, display, cmp] = pay;
+  const worst = findings.some((x) => x.severity === 'error') ? 'error' : findings.length ? 'warn' : null;
+  return {
+    request: { TestResults: [{ TESTCODE: 'FXP01', ORDER: { CODE: 'FXP01', ORDERS: [{ Type: '\u0001', Code: 'FXPLT', Value: value, RawValue: 'zC', ResultType: 1, IsResulted: true }] } }] },
+    observations: { all: [item], kept: [item], superseded: [] },
+    audit: { anomalies: findings, max_severity: worst, scanned_observations: 1 },
+    payload: {
+      lab_results: [{
+        source_test_code: 'FXP01', obr_set_id: 1, obx_set_id: 1, observation_code: { concept_code: 'FXPLT' }, result_value: display, numeric_value: numeric,
+        raw_result: { disa_type_code: 1, raw_value: 'zC', ...(cmp ? { numeric_comparator: cmp } : {}) },
+      }],
+      ...(findings.length ? { data_quality: { max_severity: worst, audited_at: NOW, anomalies: structuredClone(findings) } } : {}),
+    },
+    fhir: { resources: [{ resourceType: 'Observation', code: { coding: [{ code: 'FXPLT' }] }, valueQuantity: { value: numeric, ...(cmp ? { comparator: cmp } : {}), unit: 'zz/L' } }] },
+  };
+}
+const PLT_TOOL = numberSide(PLT_OLD, PLT_OLD_TEXT, { findings: [TOOL_UNSET] });
+const PLT_PLUGIN = numberSide(PLT_NEW, '250');
+const NUMBER_STAGES = ['request', 'observations', 'audit', 'payload', 'fhir'];
+const numberNotHeld = (n) => new RegExp(`number read from its own bytes not held: ${n} requests`);
+
+/**
+ * One request of the two sides in all five stages, the plugin's changed by `edit`, compared with
+ * the own allowed file. `check` is { ts, rs } of the check stage, when given.
+ */
+function numberRun(tool, plugin, { edit = () => {}, tests = [numberTest()], texts, dict = {}, check } = {}) {
+  const p = structuredClone(plugin);
+  edit(p);
+  const also = Object.fromEntries(NUMBER_STAGES.slice(1).map((s) => [s, { ts: tool[s], rs: p[s] }]));
+  if (check) also.check = check;
+  const d = runOf([{ key: 'ZZFIX00001', ts: tool.request, rs: p.request, reg: regRecord([]), tests, texts, also }], { stage: 'request' });
+  numberDict(d, dict);
+  if (check?.ts) writeFileSync(join(d, 'rs-check.ndjson'), JSON.stringify({ key: 'ZZFIX00001', stages: { check_alone: check.ts } }) + '\n');
+  return compareWith(d, ownAllowed);
+}
+/** The run passes, and in every stage the rule allows the request and its probe holds. */
+function numberPasses(r, stages = NUMBER_STAGES) {
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of stages) {
+    assert.match(stageBlock(r.stdout, stage), /allowed number-not-comment: requests 1,/, stage);
+    assert.match(stageBlock(r.stdout, stage), numberNotHeld(0), stage);
+  }
+}
+/** The run fails, and the rule allows nothing in `stage`. */
+function numberFailsAt(r, stage) {
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(stageBlock(r.stdout, stage), /allowed number-not-comment: requests 0, fields 0/, stage);
+}
+
+test('number-not-comment: a number whose bytes spell a comment code is the number of its bytes, in every stage', () => {
+  const r = numberRun(PLT_TOOL, PLT_PLUGIN);
+  numberPasses(r);
+  // Request: Value. Observations: value and valueStr in all and kept. FHIR: the value.
+  assert.match(stageBlock(r.stdout, 'request'), /allowed number-not-comment: requests 1, fields 1/);
+  assert.match(stageBlock(r.stdout, 'observations'), /allowed number-not-comment: requests 1, fields 4/);
+  assert.match(stageBlock(r.stdout, 'fhir'), /allowed number-not-comment: requests 1, fields 1/);
+  // The tool's finding of the unset number goes, in the audit and with the payload's block.
+  assert.match(stageBlock(r.stdout, 'audit'), /allowed number-not-comment: requests 1,[^\n]*\n {2}findings that appear or go: 1 requests/);
+  assert.match(stageBlock(r.stdout, 'payload'), /findings that appear or go: 1 requests/);
+  // Beside a finding both sides keep, the one that goes leaves it in place.
+  const kept = numberRun(numberSide(PLT_OLD, PLT_OLD_TEXT, { findings: [OTHER_FINDING, TOOL_UNSET] }), numberSide(PLT_NEW, '250', { findings: [OTHER_FINDING] }));
+  numberPasses(kept);
+  // A slot whose first text row is blank is still looked up, so it is in the gate.
+  numberPasses(numberRun(PLT_TOOL, PLT_PLUGIN, { texts: [slotText('')] }));
+  // An Accounting number (type 2) is read the same way.
+  const two = (s) => {
+    const out = structuredClone(s);
+    out.request.TestResults[0].ORDER.ORDERS[0].Type = '\u0002';
+    for (const list of ['all', 'kept']) out.observations[list][0].type = '\u0002';
+    out.payload.lab_results[0].raw_result.disa_type_code = 2;
+    return out;
+  };
+  numberPasses(numberRun(two(PLT_TOOL), two(PLT_PLUGIN), { tests: [numberTest({ type: 2 })] }));
+});
+
+test('number-not-comment: a wrong value at each path fails', () => {
+  const wrong = [
+    ['request', (p) => (p.request.TestResults[0].ORDER.ORDERS[0].Value = 251)],
+    ['observations', (p) => (p.observations.all[0].value = 251)],
+    ['observations', (p) => (p.observations.all[0].valueStr = '251')],
+    ['observations', (p) => (p.observations.kept[0].value = 251)],
+    ['observations', (p) => (p.observations.kept[0].valueStr = '250.0')],
+    ['payload', (p) => (p.payload.lab_results[0].numeric_value = 251)],
+    ['payload', (p) => (p.payload.lab_results[0].result_value = '251')],
+    ['payload', (p) => (p.payload.lab_results[0].raw_result.numeric_comparator = '>')],
+    ['payload', (p) => (p.payload.lab_results[0].raw_result.raw_value = 'zc')],
+    ['payload', (p) => delete p.payload.lab_results[0].raw_result.raw_value],
+    ['fhir', (p) => (p.fhir.resources[0].valueQuantity.value = 251)],
+    ['fhir', (p) => (p.fhir.resources[0].valueQuantity.comparator = '>')],
+    // The finding the tool's number gave is still there, with the plugin's number in it.
+    ['audit', (p) => {
+      p.audit.anomalies = [{ ...TOOL_UNSET, details: { ...TOOL_UNSET.details, value: '250', numeric_value: 250 } }];
+      p.audit.max_severity = 'warn';
+    }],
+    ['audit', (p) => (p.audit.max_severity = 'warn')],
+    ['payload', (p) => (p.payload.data_quality = { max_severity: 'warn', audited_at: NOW, anomalies: [] })],
+    ['payload', (p) => (p.payload.data_quality = { max_severity: 'warn', audited_at: NOW, anomalies: [{ ...TOOL_UNSET, details: { ...TOOL_UNSET.details, numeric_value: 250 } }] })],
+  ];
+  for (const [stage, edit] of wrong) numberFailsAt(numberRun(PLT_TOOL, PLT_PLUGIN, { edit }), stage);
+  // Beside a finding both sides keep: that finding changed, or the payload's block gone with it.
+  const tool = numberSide(PLT_OLD, PLT_OLD_TEXT, { findings: [OTHER_FINDING, TOOL_UNSET] });
+  const plugin = numberSide(PLT_NEW, '250', { findings: [OTHER_FINDING] });
+  numberFailsAt(numberRun(tool, plugin, { edit: (p) => (p.audit.anomalies[0].message = 'Made up other') }), 'audit');
+  numberFailsAt(numberRun(tool, plugin, { edit: (p) => (p.payload.data_quality.anomalies[0].details.ordered_panels = []) }), 'payload');
+  numberFailsAt(numberRun(tool, plugin, { edit: (p) => delete p.payload.data_quality }), 'payload');
+  numberFailsAt(numberRun(tool, plugin, { edit: (p) => (p.payload.data_quality.max_severity = 'warn') }), 'payload');
+  numberFailsAt(numberRun(tool, plugin, { edit: (p) => (p.payload.data_quality.audited_at = '2026-01-02T00:00:00.000Z') }), 'payload');
+});
+
+test('number-not-comment: a gated request that did not move fails in every stage', () => {
+  const r = numberRun(PLT_TOOL, PLT_TOOL);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  for (const stage of NUMBER_STAGES) assert.match(stageBlock(r.stdout, stage), numberNotHeld(1), stage);
+  // One stage that did not move is enough.
+  for (const stage of NUMBER_STAGES) {
+    const one = numberRun(PLT_TOOL, PLT_PLUGIN, { edit: (p) => (p[stage] = structuredClone(PLT_TOOL[stage])) });
+    assert.equal(one.status, 1, stage);
+    assert.match(stageBlock(one.stdout, stage), numberNotHeld(1), stage);
+  }
+});
+
+test('number-not-comment: a slot the tool did not look up, or found no comment for, is outside the gate', () => {
+  const outside = [
+    // A text row of the slot replaces the result on both sides.
+    { texts: [slotText('Haemolysed')] },
+    // A coded type is still looked up.
+    { tests: [numberTest({ type: 3 })] },
+    // No comment context, no comment of that code, a blank comment, or a comment of another context.
+    { dict: { context: 0 } },
+    { dict: { comments: [] } },
+    { dict: { comments: [[2, 'zC', '  ']] } },
+    { dict: { comments: [[3, 'zC', 'Clumped']] } },
+    // A context byte of 9 to 13 or 160 the tool read as no context, so it read the bytes too.
+    { dict: { context: 10, comments: [[10, 'zC', 'Clumped']] } },
+    { dict: { context: 160, comments: [[160, 'zC', 'Clumped']] } },
+    // The raw bytes spell another code.
+    { tests: [numberTest({ raw: [0x00, 0x00, 0x48, 0x42, 0x00] })] },
+  ];
+  for (const o of outside) {
+    const moved = numberRun(PLT_TOOL, PLT_PLUGIN, o);
+    assert.equal(moved.status, 1, JSON.stringify(o) + moved.stdout);
+    for (const stage of NUMBER_STAGES) assert.match(stageBlock(moved.stdout, stage), /allowed number-not-comment: requests 0, fields 0/, stage);
+    const still = numberRun(PLT_TOOL, PLT_TOOL, o);
+    assert.equal(still.status, 0, JSON.stringify(o) + still.stdout + still.stderr);
+    assert.match(still.stdout, numberNotHeld(0));
+  }
+});
+
+test('number-not-comment: a limit censors each side as the payload does', () => {
+  // High limit 1000: the tool's number is above it, the plugin's not. Low limit 300 too: the
+  // plugin's number is below it.
+  const censored = (value, text, pay, findings = []) => numberSide(value, text, { pay, findings });
+  const high = { high: 1000 };
+  const tool = censored(PLT_OLD, PLT_OLD_TEXT, [1000, '> 1000', '>'], [TOOL_UNSET]);
+  numberPasses(numberRun(tool, PLT_PLUGIN, { dict: high }));
+  const both = { high: 1000, low: 300 };
+  numberPasses(numberRun(tool, censored(PLT_NEW, '250', [300, '< 300', '<']), { dict: both }));
+  // The plugin's number not censored where the limits say so, or censored to the tool's side.
+  numberFailsAt(numberRun(tool, PLT_PLUGIN, { dict: both }), 'payload');
+  numberFailsAt(numberRun(tool, censored(PLT_NEW, '250', [1000, '> 1000', '>']), { dict: high }), 'payload');
+  // A limit of 0.1, which a float32 holds as 0.10000000149011612, prints tidied to seven digits.
+  // Both numbers are above it, so the payload and FHIR do not move.
+  const tenth = (value, text, findings) => censored(value, text, [0.1, '> 0.1', '>'], findings);
+  const r = numberRun(tenth(PLT_OLD, PLT_OLD_TEXT, [TOOL_UNSET]), tenth(PLT_NEW, '250', []), { dict: { high: 0.1 } });
+  numberPasses(r, ['request', 'observations', 'audit']);
+  assert.match(stageBlock(r.stdout, 'fhir'), /requests identical: 1/);
+});
+
+test('number-not-comment: the plugin\'s own check reads its own number', () => {
+  const obs = (value, fields) => ({
+    panel_code: 'FXP01', param_code: 'FXPLT', occurrence: 0, status: 'match',
+    disa: { panel_code: 'FXP01', panel_index: 1, order_index: 0, param_code: 'FXPLT', param_desc: 'Made up platelets', value, type: '\u0001', type_name: 'Real/Integer', is_resulted: true },
+    openldr_v1: { panel_code: 'FXP01', param_code: 'FXPLT', si_value: 250 },
+    fields,
+  });
+  const field = (name, disa) => ({ field: name, status: 'match', disa, openldr_v1: name === 'result' ? '250' : 250 });
+  const check = (passed, ...rows) => ({ twin_key: 'TZDISAZZFIX00001', v1: { found: true }, request: { fields: [], summary: {} }, results: { observations: rows, summary: {} }, passed });
+  const tool = check(false, obs(PLT_OLD, [field('result', PLT_OLD_TEXT), field('numeric_value', PLT_OLD)]));
+  const run = (plugin) => numberRun(PLT_TOOL, PLT_PLUGIN, { check: { ts: tool, rs: plugin } });
+  const ok = run(check(true, obs(250, [field('result', '250'), field('observation_desc', 'Made up platelets'), field('numeric_value', 250)])));
+  numberPasses(ok);
+  // The raw text and the description are candidates of the result too.
+  assert.equal(run(check(true, obs(250, [field('result', 'zC')]))).status, 0);
+  assert.equal(run(check(true, obs(250, [field('result', 'Made up platelets')]))).status, 0);
+  // The tool's number as the check's value or source, or another text.
+  for (const plugin of [
+    check(false, obs(PLT_OLD, [field('result', PLT_OLD_TEXT), field('numeric_value', PLT_OLD)])),
+    check(true, obs(250, [field('numeric_value', PLT_OLD)])),
+    check(true, obs(250, [field('result', PLT_OLD_TEXT)])),
+    check(true, obs(251, [])),
+  ]) {
+    const r = run(plugin);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageBlock(r.stdout, 'request'), numberNotHeld(1));
+  }
+  // A check with no twin has nothing to read.
+  const none = numberRun(PLT_TOOL, PLT_PLUGIN, { check: { rs: { request: null, v1: { found: false } } } });
+  numberPasses(none);
+});
+
+test('number-not-comment: an allowed file naming the rule with no dict.json is an error', () => {
+  const d = runOf([{ key: 'ZZFIX00001', ts: { a: 1 }, rs: { a: 1 } }], { stage: 'request' });
+  const r = compareWith(d, allowedFile([{ fault: 'number-not-comment', stage: 'request', paths: ['.a'] }]));
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /names number-not-comment, and .*dict\.json cannot be read/);
+});
+
+// A request in the runs gate (FXP01 ordered twice) whose runs each hold FXPLT at 250, its bytes
+// spelling the comment code: the runs rule works the kept list, the results and the findings out
+// again from the tool's own values, and asks this rule about each number on them. STILL moves no
+// run; TWICE moves run 1 to order 1.
+const NUMBER_RUNS_DICT = { context: 2 };
+const numbered = (side, tool) => {
+  const s = structuredClone(side);
+  const value = tool ? PLT_OLD : PLT_NEW;
+  const text = tool ? PLT_OLD_TEXT : '250';
+  for (const list of ['all', 'kept']) {
+    s.observations[list] = s.observations[list].map((o) => ({ ...o, paramCode: 'FXPLT', paramDesc: 'Made up platelets', value, valueStr: text, rawValue: 'zC' }));
+  }
+  s.payload.lab_results = s.payload.lab_results.map((x) => ({
+    ...x, observation_code: { concept_code: 'FXPLT' }, result_value: text, numeric_value: value, raw_result: { disa_type_code: 1, raw_value: 'zC' },
+  }));
+  for (const x of s.fhir.resources.filter((r) => r.resourceType === 'Observation')) {
+    x.code = { coding: [{ code: 'FXPLT' }] };
+    x.valueQuantity = { value };
+  }
+  if (tool) {
+    const unset = s.observations.kept.map((o) => ({ ...TOOL_UNSET, panel_code: o.panelCode }));
+    return withFindings(s, unset);
+  }
+  return s;
+};
+/** The request stage of runs 1 and 2, those in `withResult` holding FXPLT at `value`. */
+const numberRunsRequest = (withResult, value) => ({
+  TestResults: [1, 2].map((index) => ({
+    TESTCODE: 'FXP01', TESTINDEX: index,
+    ORDER: { CODE: 'FXP01', ORDERS: withResult.includes(index) ? [{ Type: '\u0001', Code: 'FXPLT', Value: value, RawValue: 'zC', ResultType: 1, IsResulted: true }] : [] },
+  })),
+});
+/** Runs 1 and 2 of `c`, those of its `all` list with a result, in the four stages and the request. */
+function numberRunsRun(c, edit = () => {}) {
+  const withResult = c.tool.observations.all.map((o) => o.panelIndex);
+  const plugin = { ...numbered(c.plugin, false), request: numberRunsRequest(withResult, PLT_NEW) };
+  edit(plugin);
+  const tool = { ...numbered(c.tool, true), request: numberRunsRequest(withResult, PLT_OLD) };
+  const also = Object.fromEntries(['request', ...RUNS_STAGES.slice(1)].map((s) => [s, { ts: tool[s], rs: plugin[s] }]));
+  const header = Buffer.from(runHeader(), 'base64');
+  const tests = [1, 2].map((index) => (withResult.includes(index) ? numberTest({ index, header }) : testRows([index])[0]));
+  const d = runOf([{ key: 'ZZFIX00001', ts: tool.observations, rs: plugin.observations, reg: ordersReg(2), tests, also }], { stage: 'observations' });
+  numberDict(d, NUMBER_RUNS_DICT);
+  return compareWith(d, ownAllowed);
+}
+
+test('number-not-comment: on a request in the runs gate the number is decided by this rule', () => {
+  for (const c of [STILL, TWICE]) {
+    const r = numberRunsRun(c);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (const stage of RUNS_STAGES) assert.match(stageBlock(r.stdout, stage), runsNotHeld(0), stage);
+    for (const stage of NUMBER_STAGES) assert.match(stageBlock(r.stdout, stage), numberNotHeld(0), stage);
+  }
+  // A wrong number, in an order that moved or not, fails where it is.
+  for (const c of [STILL, TWICE]) {
+    for (const [stage, edit] of [
+      ['observations', (p) => (p.observations.kept.at(-1).value = 251)],
+      ['observations', (p) => (p.observations.all.at(-1).valueStr = '251')],
+      ['payload', (p) => (p.payload.lab_results.at(-1).result_value = '251')],
+      ['fhir', (p) => (p.fhir.resources.findLast((x) => x.resourceType === 'Observation').valueQuantity.value = 251)],
+      ['audit', (p) => Object.assign(p, withFindings(p, [{ ...TOOL_UNSET, details: { ...TOOL_UNSET.details, numeric_value: 250 } }]))],
+    ]) {
+      const r = numberRunsRun(c, edit);
+      assert.equal(r.status, 1, `${stage} ${r.stdout}`);
+      // The runs rule, which asks this one about the number, or this rule's own probe says so.
+      assert.match(stageBlock(r.stdout, stage), /(kept runs of each order|number read from its own bytes) not held: 1 requests/, stage);
+    }
+  }
+  // The plugin still holding the tool's number fails, in every stage the runs rule works out.
+  for (const c of [STILL, TWICE]) {
+    const r = numberRunsRun(c, (p) => Object.assign(p, numbered(c.plugin, true)));
+    assert.equal(r.status, 1, r.stdout);
+    for (const stage of RUNS_STAGES) assert.match(stageBlock(r.stdout, stage), numberNotHeld(1), stage);
+  }
+});
+
+test('explain: a request where the number rule fails names the rule and holds no value', () => {
+  const d = runOf([{
+    key: 'ZZFIX00001', ts: PLT_TOOL.request, rs: { TestResults: [{ TESTCODE: 'FXP01', ORDER: { CODE: 'FXP01', ORDERS: [{ ...PLT_PLUGIN.request.TestResults[0].ORDER.ORDERS[0], Value: 987654 }] } }] },
+    reg: regRecord([]), tests: [numberTest()],
+  }], { stage: 'request' });
+  numberDict(d, { comments: [[2, 'zC', 'Zqxv']] });
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  holdsNoSecret(out.text);
+  assert.deepEqual(out.rows.map((l) => `${l.stage} ${l.rule}`), ['request context-9-to-13', 'request number-not-comment']);
 });

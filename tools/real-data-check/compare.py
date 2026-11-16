@@ -25,7 +25,10 @@ plugin's own request and payload stages of the same request, and taken-date-by-c
 check too. The runs-per-order
 rule reads every stage of both sides of the same request. The frame-11-clinical-info rule reads
 each request's text rows in <dir>/raw.ndjson, and the plugin's own request stage and check of the
-same request.
+same request. The number-not-comment rule reads each request's test rows and text rows in
+<dir>/raw.ndjson, the parameters and comments in <dir>/dict.json (it exits with 2 when that file
+cannot be read), and every stage of both sides of the same request, the plugin's check among
+them.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -49,6 +52,7 @@ import decimal
 import json
 import os
 import re
+import struct
 import sys
 
 STAGES = ['request', 'observations', 'audit', 'payload', 'fhir']
@@ -483,12 +487,15 @@ class Facts:
     give, `birth_skipped` whether a birth row gives none (`birth_row_skipped`), and `noted` what
     `births_noted` gives. `taken_count` is how many distinct days the taken rows give
     (`taken_days`) and `taken` the date `taken_from_index` takes from them. `frames` is what
-    `registration_frames` gives, the texts of frames 11 and 12."""
+    `registration_frames` gives, the texts of frames 11 and 12. `numbers` is what `number_rows`
+    gives, the test runs with their slots and the text rows of the tests."""
 
     def __init__(self, zero_time=None, age=(1, 0), dated=True, readable=False, timed=None, datetimes=None, birth=None,
-                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None, iterations=None, birth_skipped=False, frames=None):
+                 birth_count=0, noted=None, taken_count=0, taken=None, orders=None, runs=None, iterations=None, birth_skipped=False, frames=None,
+                 numbers=None):
         self.birth = birth
         self.frames = frames
+        self.numbers = numbers
         self.birth_skipped = birth_skipped
         # The registration's test orders (`registration_orders`) and every run's test code and
         # index (`run_keys_of`), for `runs-per-order`. `cache` keeps that rule's recompute.
@@ -613,7 +620,7 @@ def registration_facts(path):
                     zero_time, age_of(record), birth is not None, True, timed, datetimes, birth,
                     len(birth_days(rows)), births_noted(rows, record), len(taken), taken_from_index(taken, record),
                     registration_orders(record), run_keys_of(rows), run_iterations(rows), birth_row_skipped(rows),
-                    registration_frames(rows),
+                    registration_frames(rows), number_rows(rows),
                 )
             except (ValueError, KeyError, TypeError, IndexError):
                 continue
@@ -3588,6 +3595,493 @@ def frame_11_wrong(f):
     return False
 
 
+# ---- number-not-comment ----
+#
+# The tool looked a numeric result's raw bytes up as a comment code: with the NULs dropped, a
+# whole number such as 250 (00 00 7A 43) is two letters, and when the parameter's comment context
+# holds a comment of that code, the comment's text replaced the result and its first four
+# characters were read as the float. The plugin reads a result of type 1 or 2 from its own bytes
+# (`result_item` in `src/request.rs`). The rule is gated on the request's own test rows, text rows
+# and the dictionary (`number_slots`): a numeric slot the tool looked up and found a comment for.
+# For each such slot it works out the tool's number (the comment's) and the plugin's (the bytes'),
+# and every place a stage prints them: the request's `Value`; the observations' `value` and
+# `valueStr`; the payload's `numeric_value`, `result_value`, comparator and raw text, a limit
+# censoring each side as the payload does; FHIR's `valueQuantity`; and the findings that read the
+# value (`result_unrealistic_numeric`, `result_format_microscopy_count`) in the audit and the
+# payload, with the worst severity and the payload's block. The tool's side is rebuilt with the
+# plugin's values (`number_rebuilt`); a field the rebuild touches must then equal the plugin's, or
+# be a change the rule of another fault allows on the rebuilt value. `number_wrong` checks every
+# request in the gate, and the plugin's own check of each slot, whether or not a field differs.
+
+NUMBER_FAULT = 'number-not-comment'
+UNREALISTIC_CLASS = 'result_unrealistic_numeric'
+MICROSCOPY_CLASS = 'result_format_microscopy_count'
+# `limits` in `src/site.rs`: the byte offsets of the (high, low) reporting limits in a parameter's
+# record, per site.
+SITE_LIMITS = {'tanzania': (103, 107)}
+# `is_microscopy_count_param` in `src/audit_vocab.rs`: `/\bw\.?b\.?c|leuc|leuk|r\.?b\.?c|erythr|epith/i`.
+MICROSCOPY_PARAM = re.compile(r'\bw\.?b\.?c|leuc|leuk|r\.?b\.?c|erythr|epith', re.I | re.A)
+# A number's text that `is_valid_microscopy_count` takes: digits, then a point and digits or
+# nothing. A number's text holds only digits, a point, a sign and an exponent, and of those
+# texts the count pattern takes only these.
+COUNT_NUMBER = re.compile(r'[0-9]+(?:\.[0-9]+)?', re.A)
+
+
+def to_single(text):
+    """`to_single` in `src/request.rs`: the first four UTF-16 units of the text, each cut to its low
+    byte, as a little-endian float32. A missing unit is 0."""
+    units = text.encode('utf-16-le')
+    low = bytes(units[2 * i] for i in range(min(4, len(units) // 2)))
+    return struct.unpack('<f', low.ljust(4, b'\0'))[0]
+
+
+def stringify_num(n):
+    """`stringify_num` in `src/observations.rs`: `String(n)`, then the part before an exponent loses
+    its trailing zeros and a point left last, when the text has a point."""
+    s = js_string(n)
+    if '.' not in s:
+        return s
+    mantissa, e, exponent = s.partition('e')
+    return mantissa.rstrip('0').removesuffix('.') + e + exponent
+
+
+def tool_stringify_num(n):
+    """The tool's `stringifyNum`: `String(n)`, then `/\\.?0+$/` removed when the text has a point,
+    exponent and all (catalogue A4, `exponent-zeros`)."""
+    s = js_string(n)
+    return re.sub(r'\.?0+$', '', s) if '.' in s else s
+
+
+def tidy_limit(limit):
+    """`tidy_limit` in `src/payload_results.rs`: `Number(limit.toPrecision(7))`, an exact tie taking
+    the larger digits."""
+    d = abs(decimal.Decimal(limit))
+    rounded = d.quantize(decimal.Decimal(1).scaleb(d.adjusted() - 6), rounding=decimal.ROUND_HALF_UP)
+    return float(rounded) if limit > 0 else -float(rounded)
+
+
+def parameter_limits(path, site):
+    """code -> (low, high) from <dir>/dict.json, as `Codebook::from_rows` in `src/codebook.rs`
+    reads them: the code is bytes 4 to 10 of the record, read as `dictionary_facts` reads it, the
+    first record of a code winning; each limit is the little-endian float32 at the site's offset
+    (`read_limit`), none when it is 0, not finite or past the record's end. A site with no offsets
+    has no limits. None when the file cannot be read."""
+    offsets = SITE_LIMITS.get(site)
+    try:
+        with open(path, encoding='utf-8') as f:
+            dicts = json.load(f)
+        out = {}
+        for row in dicts['parameters']:
+            record = base64.b64decode(row['PARMDICT_STATUS'])
+            code = js_trim(''.join(' ' if b <= 0x1f or b == 0x7f else chr(b) for b in record[4:11]))
+            if not code or code in out:
+                continue
+            read = lambda at: (lambda v: v if v == v and v not in (float('inf'), float('-inf')) and v != 0 else None)(
+                struct.unpack('<f', record[at:at + 4])[0]) if len(record) >= at + 4 else None
+            out[code] = (read(offsets[1]), read(offsets[0])) if offsets else (None, None)
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def number_column_text(row, name):
+    """`text` in `src/request.rs`: a text column as it is, a number as its text, else empty."""
+    v = row.get(name)
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return ''
+    return str(v) if isinstance(v, int) else repr(v)
+
+
+def number_column(row, name):
+    """`number` in `src/request.rs`: a number column, else NaN, which equals nothing."""
+    v = row.get(name)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else float('nan')
+
+
+def test_slots(record):
+    """`slots` in `src/records.rs`: the record from byte 80, Latin-1, trimmed as JavaScript trims;
+    then 12-byte slots while one fits with a byte to spare, at most 50 visited. A slot whose code
+    is blank (NUL read as space) is skipped but still counts a frame; frames start at 2. Each slot
+    is (code, lookup code, type byte, raw text, frame): the code trimmed, NULs dropped, trimmed
+    again; the lookup code with NUL read as space, trimmed; the raw text bytes 7 to 11, NULs
+    kept."""
+    data = js_trim(record.decode('latin-1')[80:])
+    out, visited, frame, start = [], 0, 1.0, 0
+    while start + 12 < len(data) and visited < 50:
+        visited += 1
+        frame += 1.0
+        code = data[start:start + 5]
+        if js_trim(code.replace('\0', ' ')):
+            out.append((js_trim(js_trim(code).replace('\0', '')), js_trim(code.replace('\0', ' ')), ord(data[start + 5]),
+                        data[start + 7:start + 12], frame))
+        start += 12
+    return out
+
+
+def number_rows(rows):
+    """The request's test runs and text rows as `decode_request` in `src/request.rs` reads them for
+    `result_item`, or None when they cannot be read. Runs: one per `tests` row that is an object,
+    in arrival order, as (test code text, `TESTINDEX` number, `DATESTAMP` with `Z` added or None,
+    `test_slots` of `TESTDATA_STATUS`). Text rows: (`TESTCODE` text, `TESTINDEX` number,
+    `FRAMEREF` number, value), the value `text_value` in `src/records.rs` gives: Latin-1, NUL read
+    as space, from character 16 on, not trimmed."""
+    try:
+        runs, texts = [], []
+        for row in rows.get('tests') or []:
+            if not isinstance(row, dict):
+                continue
+            blob, stamp = row.get('TESTDATA_STATUS'), row.get('DATESTAMP')
+            record = lenient_base64(blob) if isinstance(blob, str) else b''
+            runs.append((number_column_text(row, 'TESTCODE'), number_column(row, 'TESTINDEX'),
+                         stamp + 'Z' if isinstance(stamp, str) else None, test_slots(record)))
+        for row in rows.get('texts') or []:
+            if not isinstance(row, dict):
+                continue
+            blob = row.get('TXT1DATA_STATUS')
+            data = lenient_base64(blob).decode('latin-1').replace('\0', ' ') if isinstance(blob, str) else ''
+            texts.append((number_column_text(row, 'TESTCODE'), number_column(row, 'TESTINDEX'), number_column(row, 'FRAMEREF'),
+                          data[16:] if len(data) > 15 else ''))
+        return runs, texts
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+class NumberSlot:
+    """One slot in the gate of `number-not-comment`. `i` is its run's place in the request's
+    `TestResults` and `j` its place in the run's items (`orderIndex`); `panel`, `index` and
+    `stamp` are the run's code, index and datestamp as the observations write them; `code` is the
+    parameter code, `ty` the type byte, `raw` the raw text with NULs dropped. `old` is the tool's
+    number (`to_single` of the comment's text) and `new` the plugin's (`to_single` of the raw
+    text)."""
+
+    def __init__(self, i, j, run, slot, comment, limits):
+        code_text, index, stamp, _ = run
+        code, _, ty, raw, _ = slot
+        self.i, self.j, self.ty = i, j, ty
+        self.panel, self.index, self.stamp = js_trim(code_text), index if index == index and abs(index) != float('inf') else 0.0, stamp
+        self.code, self.raw = code, raw.replace('\0', '')
+        self.old, self.new = to_single(comment), to_single(raw)
+        self.limits = limits.get(code, (None, None))
+
+    @property
+    def finite(self):
+        return all(v == v and v not in (float('inf'), float('-inf')) for v in (self.old, self.new))
+
+    def payload(self, n):
+        """(numeric_value, result_value, comparator) of a lab result of number `n`, as `lab_results`
+        in `src/payload_results.rs` writes them: a number below the low limit or above the high one
+        is censored to the tidied limit, with `< ` or `> ` before its text."""
+        low, high = self.limits
+        for limit, sign, out in ((low, '<', low is not None and n < low), (high, '>', high is not None and n > high)):
+            if out:
+                t = tidy_limit(limit)
+                return t, f'{sign} {js_string(t)}', sign
+        return n, js_trim(stringify_num(n)) or None, None
+
+    def old_texts(self):
+        """The texts a lab result of the tool's number may hold: the tool's text of it, the
+        plugin's text of it, and the censored text."""
+        return {tool_stringify_num(self.old), stringify_num(self.old), self.payload(self.old)[1]}
+
+    def key(self):
+        return (self.panel, self.code, self.old)
+
+
+def number_slots(f):
+    """The gate of `number-not-comment`: each slot of the request's runs (`Facts.numbers`) that
+    `result_item` in `src/request.rs` looked up as a comment before the fix. The run's test code is
+    not blank; the slot's type is 1 or 2; the dictionary has the parameter (by its lookup code,
+    `sql_key`), with a comment context; the first text row of the slot (same test code by
+    `sql_key`, same index, same frame) is absent or blank; the raw text is not blank, NUL read as
+    space; and the parameter's context holds a comment whose code is the raw text trimmed with its
+    NULs dropped (`sql_key`), and whose text is not blank. A context byte of 9 to 13 or 160 is left
+    out (`FIXED_CONTEXTS`): the tool read it as no context and so read the number from its bytes,
+    as the plugin now does, and nothing moves. A slot whose two numbers are the same moves nothing
+    and is left out too. A list of `NumberSlot`, empty outside the gate."""
+    if 'numbers' in f.facts.cache:
+        return f.facts.cache['numbers']
+    out, d, limits = [], f.run.get('dictionary') or {}, f.run.get('limits') or {}
+    contexts, comments = d.get('contexts') or {}, d.get('comments') or {}
+    runs, texts = f.facts.numbers if f.facts.readable and f.facts.numbers else ((), ())
+    for i, run in enumerate(runs):
+        if not js_trim(run[0]):
+            continue
+        for j, slot in enumerate(run[3]):
+            _, lookup, ty, raw, frame = slot
+            context = contexts.get(sql_key(lookup))
+            if ty not in NUMERIC_TYPES or context is None or context == -1 or context in FIXED_CONTEXTS:
+                continue
+            row = next((t for t in texts if sql_key(t[0]) == sql_key(run[0]) and t[1] == run[1] and t[2] == frame), None)
+            if row is not None and js_trim(row[3]) or not js_trim(raw) or not js_trim(raw.replace('\0', ' ')):
+                continue
+            found = comments.get((context, sql_key(js_trim(raw).replace('\0', ''))))
+            if found is None or not js_trim(found):
+                continue
+            s = NumberSlot(i, j, run, slot, found, limits)
+            if not same(s.old, s.new):
+                out.append(s)
+    f.facts.cache['numbers'] = out
+    return out
+
+
+def number_findings(s, n, dictionary):
+    """The findings `result_formats` in `src/audit.rs` gives the slot's observation when its number
+    is `n`, flat, in order: `result_format_microscopy_count` for a parameter whose description is a
+    microscopy count's and that is not an antibiotic, when the number's text is not a count; then
+    `result_unrealistic_numeric` when the number is not 0 and above 1e12 or below 1e-6 in size.
+    The text is `stringify_num`. The units-inline finding never holds for a number's text."""
+    value, out = stringify_num(n), []
+    param = (dictionary.get('params') or {}).get(s.code)
+    head = {'.severity': 'warn', '.panel_code': s.panel, '.observation_code': s.code}
+    if param and s.code not in (dictionary.get('antibiotic') or ()) and MICROSCOPY_PARAM.search(param[0]) and not COUNT_NUMBER.fullmatch(value):
+        out.append(dict(head, **{'.class': MICROSCOPY_CLASS, '.message': f'Microscopy count "{param[0]}" has unexpected value "{value}".',
+                                 '.details.param_description': param[0], '.details.value': value, '.details.param_units': param[1]}))
+    if n != 0 and (abs(n) > 1e12 or abs(n) < 1e-6):
+        x = dict(head, **{'.class': UNREALISTIC_CLASS, '.details.value': value, '.details.numeric_value': n,
+                          '.message': f'Numeric observation "{s.code}" has value {value} outside the plausible range. The source record likely holds an unset number here.'})
+        if param:
+            x.update({'.details.param_description': param[0], '.details.param_units': param[1]})
+        out.append(x)
+    return out
+
+
+def number_finding_of(x, slots):
+    """The slots whose observation the tool's finding `x` is about, with the tool's number: an
+    unrealistic-number finding with that number, or a microscopy-count finding with its text."""
+    return [s for s in slots
+            if x.get('.panel_code') == s.panel and x.get('.observation_code') == s.code
+            and ((x.get('.class') == UNREALISTIC_CLASS and same(x.get('.details.numeric_value'), s.old))
+                 or (x.get('.class') == MICROSCOPY_CLASS and x.get('.details.value') in (tool_stringify_num(s.old), stringify_num(s.old))))]
+
+
+def number_findings_rebuilt(items, slots, dictionary):
+    """The finding list `items` with the findings of each slot's observation at the tool's number
+    replaced, where they stood, by those of the plugin's number (`number_findings`). The findings
+    of one observation are one block of exactly the classes the tool's number gives, in order.
+    None when they are not, or when the plugin's number gives a finding the tool's gave none of
+    (its place in the list is not known)."""
+    if any(number_findings(s, s.new, dictionary) and not number_findings(s, s.old, dictionary) for s in slots):
+        return None
+    out, i = [], 0
+    while i < len(items):
+        owners = number_finding_of(items[i], slots)
+        if not owners:
+            out.append(items[i])
+            i += 1
+            continue
+        s = owners[0]
+        expected = [x['.class'] for x in number_findings(s, s.old, dictionary)]
+        block = items[i:i + len(expected)]
+        if not expected or [x.get('.class') for x in block] != expected or any(s not in number_finding_of(x, slots) for x in block):
+            return None
+        out.extend(number_findings(s, s.new, dictionary))
+        i += len(expected)
+    return out
+
+
+def number_rebuilt(f, slots):
+    """The tool's side of the stage with each slot's values those of the plugin's number, or None
+    when a slot's number is not finite, two slots of one parameter and tool number give two
+    plugin numbers, or the tool does not hold a slot's value where its rows put it.
+
+    request: the item `TestResults[i].ORDER.ORDERS[j]`, of the slot's code and type, holds the
+    tool's number as `Value`. observations: each item of `all` and `kept` of the slot's run (code,
+    index, datestamp), place and parameter code and type holds the tool's number as `value`. The
+    payload: each lab result of the slot's test code, parameter code and type whose `result_value`
+    is a text of the tool's number (`old_texts`) and whose `numeric_value` is the tool's or the
+    plugin's number, censored, takes the plugin's (`NumberSlot.payload`), its comparator, and the
+    raw text where it differs from the number's text. FHIR: each Observation of the parameter whose
+    `valueQuantity` holds the tool's number and comparator, censored, takes the plugin's. The audit
+    and the payload: the findings `number_findings_rebuilt`, and the worst severity of the list; the
+    payload's `data_quality` block goes when the list is empty."""
+    if not all(s.finite for s in slots) or len({s.key() for s in slots}) != len({(s.key(), s.new) for s in slots}):
+        return None
+    out = dict(f.tool)
+    if f.stage == 'request':
+        for s in slots:
+            item = f'.TestResults[{s.i}].ORDER.ORDERS[{s.j}]'
+            if f.tool.get(item + '.Code') != s.code or f.tool.get(item + '.Type') != chr(s.ty) or not same(f.tool.get(item + '.Value', MISSING), s.old):
+                return None
+            out[item + '.Value'] = s.new
+    elif f.stage == 'observations':
+        for base in ('.all', '.kept'):
+            for k, x in enumerate(findings(f.tool, base)):
+                for s in slots:
+                    if (x.get('.panelCode'), x.get('.datestamp'), x.get('.orderIndex'), x.get('.paramCode'), x.get('.type')) == (s.panel, s.stamp, s.j, s.code, chr(s.ty)) \
+                            and same(x.get('.panelIndex'), s.index):
+                        if not same(x.get('.value', MISSING), s.old):
+                            return None
+                        out[f'{base}[{k}].value'], out[f'{base}[{k}].valueStr'] = s.new, stringify_num(s.new)
+    elif f.stage == 'payload':
+        for k, x in enumerate(findings(f.tool, '.lab_results')):
+            owners = [s for s in slots if (x.get('.source_test_code'), x.get('.observation_code.concept_code'), x.get('.raw_result.disa_type_code')) == (s.panel, s.code, s.ty)
+                      and x.get('.result_value') in s.old_texts() and any(same(x.get('.numeric_value'), s.payload(n)[0]) for n in (s.old, s.new))]
+            if len({s.payload(s.new) for s in owners}) > 1:
+                return None
+            if owners:
+                s, item = owners[0], f'.lab_results[{k}]'
+                number, text, sign = s.payload(s.new)
+                out[item + '.numeric_value'], out[item + '.result_value'] = number, text
+                for name, value in (('.raw_result.numeric_comparator', sign), ('.raw_result.raw_value', s.raw if s.raw not in ('', stringify_num(s.new)) else None)):
+                    if value is None:
+                        out.pop(item + name, None)
+                    else:
+                        out[item + name] = value
+    elif f.stage == 'fhir':
+        for k, x in enumerate(findings(f.tool, '.resources')):
+            if x.get('.resourceType') != 'Observation':
+                continue
+            owners = [s for s in slots if x.get('.code.coding[0].code') == s.code and same(x.get('.valueQuantity.value'), s.payload(s.old)[0])
+                      and x.get('.valueQuantity.comparator', None) == s.payload(s.old)[2]]
+            if len({s.payload(s.new) for s in owners}) > 1:
+                return None
+            if owners:
+                number, _, sign = owners[0].payload(owners[0].new)
+                out[f'.resources[{k}].valueQuantity.value'] = number
+                if sign is None:
+                    out.pop(f'.resources[{k}].valueQuantity.comparator', None)
+                else:
+                    out[f'.resources[{k}].valueQuantity.comparator'] = sign
+    if f.stage in FINDING_LISTS:
+        base = FINDING_LISTS[f.stage]
+        items = number_findings_rebuilt(findings(f.tool, base), slots, f.run.get('dictionary') or {})
+        if items is None:
+            return None
+        if f.stage == 'payload' and not items:
+            return {p: v for p, v in out.items() if not under(p, '.data_quality')}
+        out = replaced(out, base, items, holds_list(f.tool, base))
+        if SEVERITY_PATHS[f.stage] in f.tool:
+            out[SEVERITY_PATHS[f.stage]] = worst(items)
+    return out
+
+
+def number_touched(tool, rebuilt, p):
+    """The rebuild changed the field: it is on one side only, or its values differ."""
+    return (p in tool) != (p in rebuilt) or (p in tool and not same(tool[p], rebuilt[p]))
+
+
+def number_leaf_holds(f, rebuilt, p):
+    """The plugin holds the rebuilt value at `p`, or the difference is one the rule of another
+    fault allows on the rebuilt value: an entry of the --allowed file for this stage, not this
+    fault's nor `runs-per-order`'s, lists the path, and its rule holds (as `older_rules_allow`)."""
+    want, got = rebuilt.get(p, MISSING), f.plugin.get(p, MISSING)
+    if (want is MISSING) == (got is MISSING) and (want is MISSING or same(want, got)):
+        return True
+    field = Field(f.stage, p, rebuilt, f.plugin, f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
+                  f.tool_stages, f.own_stages)
+    entries = [e for e in f.run.get('allowed') or () if e['stage'] == f.stage and e['fault'] not in (NUMBER_FAULT, RUNS_FAULT)]
+    return any(field.generic in e['paths'] and RULES[e['fault']](field) and (e['fault'] != CONTEXT_FAULT or context_value_holds(field))
+               for e in entries)
+
+
+def number_not_comment(f):
+    """The request holds a numeric slot the tool read from a comment (`number_slots`). The field is
+    one the rebuild of the tool's side with the plugin's numbers changes (`number_rebuilt`), and the
+    plugin holds the rebuilt value there, or the rule of another fault allows the difference
+    (`number_leaf_holds`)."""
+    slots = number_slots(f)
+    rebuilt = number_rebuilt(f, slots) if slots else None
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    if f.stage in FINDING_LISTS:
+        base = FINDING_LISTS[f.stage]
+        f.finding_change = under(f.path, base) and len(findings(f.tool, base)) != len(findings(f.plugin, base))
+    return number_leaf_holds(f, rebuilt, f.path)
+
+
+def number_old_held(f, slots):
+    """True when the plugin's stage still holds a slot's value at the tool's number where that
+    differs from the plugin's: an observation of the slot's run, place and code, a lab result of
+    its codes and type, an Observation of its parameter, or a finding of its observation. Or when a
+    lab result of its codes and type holds the plugin's text but not the plugin's number. Index free,
+    for a stage whose lists `runs-per-order` works out."""
+    for s in slots:
+        if f.stage == 'observations':
+            for base in ('.all', '.kept'):
+                if any((x.get('.panelCode'), x.get('.datestamp'), x.get('.orderIndex'), x.get('.paramCode')) == (s.panel, s.stamp, s.j, s.code)
+                       and same(x.get('.panelIndex'), s.index) and same(x.get('.value'), s.old) for x in findings(f.plugin, base)):
+                    return True
+        if f.stage == 'payload':
+            old, new = s.payload(s.old), s.payload(s.new)
+            for x in findings(f.plugin, '.lab_results'):
+                if (x.get('.source_test_code'), x.get('.observation_code.concept_code'), x.get('.raw_result.disa_type_code')) != (s.panel, s.code, s.ty):
+                    continue
+                if old != new and same(x.get('.numeric_value'), old[0]) and x.get('.result_value') in s.old_texts():
+                    return True
+                if x.get('.result_value') == new[1] and not (same(x.get('.numeric_value'), new[0]) and x.get('.raw_result.numeric_comparator', None) == new[2]):
+                    return True
+        if f.stage == 'fhir' and s.payload(s.old)[::2] != s.payload(s.new)[::2]:
+            if any(x.get('.resourceType') == 'Observation' and x.get('.code.coding[0].code') == s.code
+                   and same(x.get('.valueQuantity.value'), s.payload(s.old)[0]) and x.get('.valueQuantity.comparator', None) == s.payload(s.old)[2]
+                   for x in findings(f.plugin, '.resources')):
+                return True
+        if f.stage in FINDING_LISTS and any(s in number_finding_of(x, slots) for x in findings(f.plugin, FINDING_LISTS[f.stage])):
+            return True
+    return False
+
+
+def number_check_wrong(check, slots):
+    """True when the plugin's own check does not read its own number for a slot: each compared
+    observation of the slot's run, place and code (`disa`) holds the plugin's number as `value`;
+    its `numeric_value` field's source is that number; and its `result` field's source is one of
+    the candidates `result_source` in `src/check_results.rs` gives (the number's text, the raw text
+    where it differs, the parameter's description). No check stage, or a check with no twin: nothing
+    to check, as under `taken-date-by-collected`."""
+    if not isinstance(check, dict):
+        return False
+    v1 = check.get('v1') if isinstance(check.get('v1'), dict) else {}
+    if v1.get('found') is not True:
+        return False
+    results = check.get('results') if isinstance(check.get('results'), dict) else {}
+    rows = results.get('observations') if isinstance(results.get('observations'), list) else []
+    for s in slots:
+        for row in rows:
+            disa = row.get('disa') if isinstance(row, dict) else None
+            if not isinstance(disa, dict) or (disa.get('panel_code'), disa.get('order_index'), disa.get('param_code')) != (s.panel, s.j, s.code) \
+                    or not same(disa.get('panel_index'), s.index):
+                continue
+            if not same(disa.get('value', MISSING), s.new):
+                return True
+            text = stringify_num(s.new)
+            candidates = [text] + ([s.raw] if s.raw not in ('', text) else []) + ([disa['param_desc']] if disa.get('param_desc') else [])
+            for field in row.get('fields') if isinstance(row.get('fields'), list) else []:
+                if not isinstance(field, dict) or field.get('disa') is None:
+                    continue
+                if field.get('field') == 'numeric_value' and not same(field['disa'], s.new):
+                    return True
+                if field.get('field') == 'result' and field['disa'] not in candidates:
+                    return True
+    return False
+
+
+def number_wrong(f):
+    """True when a request in the `number-not-comment` gate does not hold the plugin's numbers:
+    a slot's number is not finite, the tool's side does not rebuild (`number_rebuilt`), or a field
+    the rebuild changes does not hold (`number_leaf_holds`); in the request stage, also when the
+    plugin's own check does not read its own number (`number_check_wrong`). Where `runs-per-order`
+    is allowed for the stage and works out its part of it (`RUNS_PARTS`), it asks this rule about
+    each value it rebuilt there, and here that part must only not hold a slot at the tool's number
+    (`number_old_held`); the rest of the stage, the observations' `all`, is checked as above. `f`
+    is a probe of the request; a rule runs only for a field that differs, so a request that did
+    not move would pass without this."""
+    slots = number_slots(f)
+    if not slots:
+        return False
+    runs_here = any(e['fault'] == RUNS_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ())
+    vouched = runs_here and f.facts.runs_gate and f.stage in RUNS_PARTS and f.tool_stages is not None and runs_stage_holds(f)
+    if vouched and number_old_held(f, slots):
+        return True
+    rebuilt = number_rebuilt(f, slots)
+    if rebuilt is None:
+        return True
+    paths = [p for p in set(rebuilt) | set(f.tool) if not (vouched and p.startswith(RUNS_PARTS[f.stage]))]
+    if any(number_touched(f.tool, rebuilt, p) and not number_leaf_holds(f, rebuilt, p) for p in paths):
+        return True
+    return f.stage == 'request' and number_check_wrong(f.check, slots)
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -3604,10 +4098,11 @@ RULES = {
     TAKEN_FAULT: taken_date_by_collected,
     RUNS_FAULT: runs_per_order,
     FRAME11_FAULT: frame_11_clinical_info,
+    NUMBER_FAULT: number_not_comment,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
-FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT, TAKEN_FAULT}
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT, TAKEN_FAULT, NUMBER_FAULT}
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}
@@ -3861,8 +4356,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_taken = any(e['fault'] == TAKEN_FAULT for e in here)
     check_runs = any(e['fault'] == RUNS_FAULT for e in here)
     check_frame11 = any(e['fault'] == FRAME11_FAULT for e in here)
+    check_number = any(e['fault'] == NUMBER_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = 0
+    frame11_missing = number_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -3934,6 +4430,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 frame11_missing += 1
                 missing = True
                 failed_rules.add(FRAME11_FAULT)
+        if check_number:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'),
+                          stages_of(line), own)
+            if number_wrong(probe):
+                number_missing += 1
+                missing = True
+                failed_rules.add(NUMBER_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -4019,6 +4523,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'kept runs of each order not held: {runs_missing} requests')
     if check_frame11:
         print(f'clinical text of frame 11 not held: {frame11_missing} requests')
+    if check_number:
+        print(f'number read from its own bytes not held: {number_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -4039,6 +4545,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not taken_missing
         and not runs_missing
         and not frame11_missing
+        and not number_missing
     )
 
 
@@ -4354,6 +4861,12 @@ def main():
         run['dictionary'] = dictionary_facts(d + '/dict.json')
         if run['dictionary'] is None:
             print(f'the --allowed file names {RUNS_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
+            return 2
+    if any(e['fault'] == NUMBER_FAULT for e in allowed):
+        run['dictionary'] = run.get('dictionary') or dictionary_facts(d + '/dict.json')
+        run['limits'] = parameter_limits(d + '/dict.json', run.get('site'))
+        if run['dictionary'] is None or run['limits'] is None:
+            print(f'the --allowed file names {NUMBER_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
             return 2
 
     print(f'requests in the toolchain output: {len(ts)}')
