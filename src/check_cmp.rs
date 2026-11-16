@@ -10,7 +10,7 @@
 
 use crate::dates::{civil_of, date_parse};
 use crate::observations::js_string;
-use crate::text::js_trim;
+use crate::text::{format_marks, js_trim};
 
 /// The four answers. `comparators.ts:1` names them `match`, `mismatch`, `only_disa`, `only_v1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +144,13 @@ pub fn string_ci_strip_v1_prefix(prefix: &str) -> impl Fn(&Cell, &Cell) -> Outco
         };
         string_ci(source, v1)
     }
+}
+
+/// The text with the format marks `^B`, `^S` and `^I` set aside (`format_marks` in `src/text.rs`),
+/// for the check's string comparison of a text result line only. Not the tool's: catalogue A21.
+/// Nothing that stores or prints a result calls it. The stored text keeps its marks.
+pub fn without_format_marks(text: &str) -> String {
+    format_marks(text).0
 }
 
 /// `stringCiLoose` at `comparators.ts:123-130`: equal, or one inside the other.
@@ -307,6 +314,16 @@ mod tests {
 
     fn num(n: f64) -> Cell {
         Cell::Number(n)
+    }
+
+    #[test]
+    fn without_format_marks_removes_only_the_three_marks() {
+        assert_eq!(without_format_marks("Smear ^Bnegative^S for cells"), "Smear negative for cells");
+        assert_eq!(without_format_marks("^BDiagnosis^I"), "Diagnosis");
+        for t in ["Grade ^X two", "2^3", "^b^s^i", "^", ""] {
+            assert_eq!(without_format_marks(t), t, "{t:?}");
+        }
+        assert_eq!(without_format_marks("^^BS"), "^S");
     }
 
     type Cmp = fn(&Cell, &Cell) -> Outcome;

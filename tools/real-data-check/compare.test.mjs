@@ -4131,3 +4131,434 @@ test('pairs-latest-runs: only this fault may name a check stage in the allowed f
     }
   }
 });
+
+// ---- format-marks ----
+//
+// Made-up text results of panel FXP01, run 1, each a slot of type 5 whose five raw bytes are NUL
+// and that a text row of its frame replaces (frames 2, 3, 4). The plugin keeps the marks `^B`,
+// `^S` and `^I` in the stored text, adds one info finding with the count of lines that hold one
+// and the marks seen, and its check sets the marks aside in a text line. Every expected value is
+// worked out by hand from `result_format_marks` and `detect` in `src/audit.rs` and `diff_results`
+// in `src/check_results.rs`.
+
+const MARKS_ALLOWED = JSON.parse(readFileSync(ownAllowed, 'utf8')).filter((e) => e.fault === 'format-marks');
+const LINE_1 = 'Smear ^Bnegative^S';
+const LINE_2 = '^BDiagnosis';
+const LINE_3 = 'Plain words';
+
+/** A test row of FXP01 run `index` whose slots are [code, type] in frames 2, 3, ..., each with five NUL raw bytes. */
+function marksTest(slots, index = 1) {
+  const body = Buffer.alloc(12 * slots.length + 1);
+  slots.forEach(([code, type], k) => {
+    body.write(code, 12 * k, 'latin1');
+    body[12 * k + 5] = type;
+    body[12 * k + 6] = 1;
+  });
+  return { TESTCODE: 'FXP01', TESTINDEX: index, DATESTAMP: RUN_DAYS[index - 1].slice(0, -1), TESTDATA_STATUS: Buffer.concat([Buffer.alloc(80), body]).toString('base64') };
+}
+/** A text row of FXP01 run `index`, frame `frame`, holding `text` from byte 16. */
+function marksText(frame, text, index = 1) {
+  const b = Buffer.alloc(16 + Buffer.byteLength(text, 'latin1'));
+  b.write('ZZPRE', 0, 'latin1');
+  b.write(text, 16, 'latin1');
+  return { TESTCODE: 'FXP01', TESTINDEX: index, FRAMEREF: frame, TXT1DATA_STATUS: b.toString('base64') };
+}
+/** A kept text line at place `j` of run `index`, as the observations list writes it. */
+const lineItem = (j, code, text, { type = '\u0005', index = 1 } = {}) => ({
+  panelCode: 'FXP01', panelIndex: index, datestamp: RUN_DAYS[index - 1], orderIndex: j, paramCode: code, paramDesc: 'Made up text',
+  value: text, valueStr: text, rawValue: '', type, isResulted: true,
+});
+const marksFinding = (lines, marks) => ({ class: 'result_text_format_marks', severity: 'info', message: `${lines} result line(s) hold format marks.`, details: { lines, marks } });
+const CONTROL = {
+  class: 'result_contains_control_chars', severity: 'warn', message: 'Observation "FXT09" value contains stray control bytes (1 byte(s)).',
+  panel_code: 'FXP01', observation_code: 'FXT09', details: { value: 'Z\\x01Z', control_chars: [{ index: 1, code: '0x01' }] },
+};
+const SEX = { class: 'sex_code_invalid', severity: 'warn', message: 'Sex code "X" is not "M" / "F" / "U" / "I" / blank.', details: { sex_raw: 'X' } };
+
+/** One side's observations, audit and payload for `kept` and `findings`. */
+function marksSide(kept, findings) {
+  const order = ['info', 'warn', 'error'];
+  const worst = findings.length ? order[Math.max(...findings.map((x) => order.indexOf(x.severity)))] : null;
+  return {
+    observations: { all: kept, kept, superseded: [] },
+    audit: { anomalies: findings, max_severity: worst, scanned_observations: kept.length },
+    payload: { p: 'x', ...(findings.length ? { data_quality: { max_severity: worst, audited_at: NOW, anomalies: structuredClone(findings) } } : {}) },
+  };
+}
+const MARKS_KEPT = [lineItem(0, 'FXT01', LINE_1), lineItem(1, 'FXT02', LINE_2), lineItem(2, 'FXT03', LINE_3)];
+const MARKS_TESTS = [marksTest([['FXT01', 5], ['FXT02', 5], ['FXT03', 5]])];
+const MARKS_TEXTS = [marksText(2, LINE_1), marksText(3, LINE_2), marksText(4, LINE_3)];
+const MARKS_DICT = ['FXT01', 'FXT02', 'FXT03', 'FXC01'].map((code) => ({ code, context: 0 }));
+const TWO_LINES = marksFinding(2, ['^B', '^S']);
+const MARKS_TOOL = marksSide(MARKS_KEPT, [CONTROL, SEX]);
+const MARKS_PLUGIN = marksSide(MARKS_KEPT, [CONTROL, TWO_LINES, SEX]);
+const marksNotHeld = (n) => new RegExp(`format marks set aside and flagged not held: ${n} requests`);
+const marksAllowed = (n) => new RegExp(`allowed format-marks: requests ${n}, `);
+
+/** One request, its audit compared with the observations and the payload beside it, with the own allowed file. */
+function marksRun(tool, plugin, { edit = () => {}, tests = MARKS_TESTS, texts = MARKS_TEXTS, dict = MARKS_DICT, allowed = ownAllowed } = {}) {
+  const p = structuredClone(plugin);
+  edit(p);
+  const also = { observations: { ts: tool.observations, rs: p.observations }, payload: { ts: tool.payload, rs: p.payload } };
+  const d = runOf([{ key: 'ZZFIX00001', ts: tool.audit, rs: p.audit, reg: regRecord([]), tests, texts, also }], { stage: 'audit' });
+  if (dict) writeDict(d, dict);
+  return compareWith(d, allowed);
+}
+/** The run passes, and in the audit and the payload the rule allows the request, its finding appears, and its probe holds. */
+function marksPasses(r) {
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) {
+    assert.match(stageBlock(r.stdout, stage), /allowed format-marks: requests 1,[^\n]*\n {2}findings that appear or go: 1 requests/, stage);
+    assert.match(stageBlock(r.stdout, stage), marksNotHeld(0), stage);
+  }
+}
+/** The run fails, and the rule allows nothing in `stage`. */
+function marksFailsAt(r, stage) {
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(stageBlock(r.stdout, stage), /allowed format-marks: requests 0, fields 0/, stage);
+}
+
+test('format-marks: the finding comes after the result findings, with the count of lines and the marks', () => {
+  // Two of three lines hold a mark: `^B` and `^S`. The finding stands between the control-byte
+  // finding and the sex code finding, which moves down one place.
+  marksPasses(marksRun(MARKS_TOOL, MARKS_PLUGIN));
+  // With no finding before, the finding is the list, the worst severity is info, and the payload's
+  // block comes with it, stamped with run.json's now.
+  marksPasses(marksRun(marksSide(MARKS_KEPT, []), marksSide(MARKS_KEPT, [TWO_LINES])));
+  // A patient finding only: the finding comes first.
+  marksPasses(marksRun(marksSide(MARKS_KEPT, [SEX]), marksSide(MARKS_KEPT, [TWO_LINES, SEX])));
+  // A graphic line (type 6) is a line too, and a line with three marks is one line.
+  const graphic = [lineItem(0, 'FXT01', '^S^I^S x', { type: '\u0006' })];
+  marksPasses(marksRun(marksSide(graphic, []), marksSide(graphic, [marksFinding(1, ['^I', '^S'])]),
+    { tests: [marksTest([['FXT01', 6]])], texts: [marksText(2, '^S^I^S x')] }));
+  // A text row holds the line up to its first `º`; a mark after it is not in the value.
+  const cut = [lineItem(0, 'FXT01', 'Before ^B')];
+  marksPasses(marksRun(marksSide(cut, []), marksSide(cut, [marksFinding(1, ['^B'])]), { tests: [marksTest([['FXT01', 5]])], texts: [marksText(2, 'Before ^Bºafter ^S')] }));
+  // Without the allowed file the same request fails.
+  const plain = marksRun(MARKS_TOOL, MARKS_PLUGIN, { allowed: null });
+  assert.equal(plain.status, 1, plain.stdout);
+});
+
+test('format-marks: a wrong value fails the run', () => {
+  const at = (k, change) => (p) => {
+    for (const list of [p.audit.anomalies, p.payload.data_quality.anomalies]) change(list, k);
+  };
+  const wrong = [
+    at(1, (l, k) => (l[k].details.lines = 3)),
+    at(1, (l, k) => (l[k].details.marks = ['^B'])),
+    at(1, (l, k) => (l[k].details.marks = ['^S', '^B'])),
+    at(1, (l, k) => (l[k].details.marks = ['^B', '^I', '^S'])),
+    at(1, (l, k) => (l[k].severity = 'warn')),
+    at(1, (l, k) => (l[k].message = '2 result lines hold format marks.')),
+    at(1, (l, k) => (l[k].class = 'result_format_marks')),
+    at(1, (l, k) => (l[k].panel_code = 'FXP01')),
+    at(1, (l, k) => (l[k].details.value = LINE_1)),
+    // In the wrong place, twice, or not there.
+    at(1, (l) => l.push(l.splice(1, 1)[0])),
+    at(1, (l, k) => l.splice(k, 0, structuredClone(l[k]))),
+    at(1, (l, k) => l.splice(k, 1)),
+    // The finding after it changed.
+    at(2, (l, k) => (l[k].details.sex_raw = 'Y')),
+  ];
+  for (const edit of wrong) {
+    for (const stage of ['audit', 'payload']) {
+      const only = (p) => {
+        const keep = structuredClone(MARKS_PLUGIN);
+        edit(p);
+        // The edit goes to the stage under test only.
+        p[stage === 'audit' ? 'payload' : 'audit'] = keep[stage === 'audit' ? 'payload' : 'audit'];
+      };
+      marksFailsAt(marksRun(MARKS_TOOL, MARKS_PLUGIN, { edit: only }), stage);
+    }
+  }
+  // The worst severity and the payload's block, where the finding is the only one.
+  const alone = { tool: marksSide(MARKS_KEPT, []), plugin: marksSide(MARKS_KEPT, [TWO_LINES]) };
+  for (const [stage, edit] of [
+    ['audit', (p) => (p.audit.max_severity = null)],
+    ['audit', (p) => (p.audit.max_severity = 'warn')],
+    ['payload', (p) => delete p.payload.data_quality],
+    ['payload', (p) => (p.payload.data_quality.max_severity = 'warn')],
+    ['payload', (p) => (p.payload.data_quality.audited_at = '2026-01-02T00:00:00.000Z')],
+    ['payload', (p) => (p.payload.data_quality.anomalies = [])],
+  ]) {
+    marksFailsAt(marksRun(alone.tool, alone.plugin, { edit }), stage);
+  }
+});
+
+test('format-marks: a gated request that did not move fails', () => {
+  const r = marksRun(MARKS_TOOL, MARKS_TOOL);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) assert.match(stageBlock(r.stdout, stage), marksNotHeld(1), stage);
+  // One stage that did not move is enough.
+  for (const stage of ['audit', 'payload']) {
+    const one = marksRun(MARKS_TOOL, MARKS_PLUGIN, { edit: (p) => (p[stage] = structuredClone(MARKS_TOOL[stage])) });
+    assert.equal(one.status, 1, stage);
+    assert.match(stageBlock(one.stdout, stage), marksNotHeld(1), stage);
+  }
+});
+
+test('format-marks: a text that holds no mark, a coded result, or a dropped run is outside the finding', () => {
+  // Each case: the request's own rows and kept lines. None gives a finding, so a finding fails and
+  // no change passes.
+  const coded = [lineItem(0, 'FXC01', '^BPositive', { type: '\u0004' })];
+  const near = [lineItem(0, 'FXT01', 'Grade ^X two, 2^3, ^b')];
+  const kept2 = [lineItem(0, 'FXT01', LINE_3, { index: 2 })];
+  const cases = [
+    { kept: coded, tests: [marksTest([['FXC01', 4]])], texts: [marksText(2, '^BPositive')] },
+    { kept: near, tests: [marksTest([['FXT01', 5]])], texts: [marksText(2, 'Grade ^X two, 2^3, ^b')] },
+    // Run 1's line holds a mark, but the plugin keeps run 2 only: in the gate, with no line.
+    { kept: kept2, tests: [marksTest([['FXT01', 5]], 1), marksTest([['FXT01', 5]], 2)], texts: [marksText(2, LINE_1, 1), marksText(2, LINE_3, 2)] },
+  ];
+  for (const c of cases) {
+    const same = marksRun(marksSide(c.kept, []), marksSide(c.kept, []), c);
+    assert.equal(same.status, 0, same.stdout + same.stderr);
+    assert.match(stageBlock(same.stdout, 'audit'), marksNotHeld(0));
+    const flagged = marksRun(marksSide(c.kept, []), marksSide(c.kept, [marksFinding(1, ['^B'])]), c);
+    assert.equal(flagged.status, 1, flagged.stdout);
+    assert.match(stageBlock(flagged.stdout, 'audit'), marksAllowed(0));
+  }
+});
+
+test('format-marks: a kept line that is not its row\'s value, or has no row, fails', () => {
+  // The plugin's kept line is not what its text row gives.
+  const other = marksSide([lineItem(0, 'FXT01', 'Smear ^Bnegative'), ...MARKS_KEPT.slice(1)], [CONTROL, TWO_LINES, SEX]);
+  const tool = marksSide(other.observations.kept, [CONTROL, SEX]);
+  const r = marksRun(tool, other);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(stageBlock(r.stdout, 'audit'), marksNotHeld(1));
+  // A kept line no slot of the runs gives.
+  const extra = [...MARKS_KEPT, lineItem(5, 'FXT05', 'Made up ^Bline')];
+  const s = marksRun(marksSide(extra, [CONTROL, SEX]), marksSide(extra, [CONTROL, marksFinding(3, ['^B', '^S']), SEX]));
+  assert.equal(s.status, 1, s.stdout);
+  assert.match(stageBlock(s.stdout, 'audit'), marksNotHeld(1));
+});
+
+test('format-marks: beside the plugin\'s dates finding, which comes after it, each rule decides its own finding', () => {
+  // The tool has one result finding. The plugin adds the marks finding after it and its own dates
+  // finding last (`dates-out-of-order`, worked out from OUT_REQ and OUT_PAY). The list's length
+  // moves by two: the marks rule asks the dates rule about it on the list rebuilt with the marks.
+  const dates = datesFinding(OUT_PAIRS);
+  const side = (findings) => {
+    const s = marksSide(MARKS_KEPT, findings);
+    return { ...s, payload: { ...OUT_PAY, ...(s.payload.data_quality ? { data_quality: s.payload.data_quality } : {}) } };
+  };
+  const tool = side([CONTROL]);
+  const run = (plugin) => {
+    const also = { observations: { ts: tool.observations, rs: plugin.observations }, payload: { ts: tool.payload, rs: plugin.payload } };
+    const d = runOf([{ key: 'ZZFIX00001', ts: tool.audit, rs: plugin.audit, req: OUT_REQ, reg: regRecord([]), tests: MARKS_TESTS, texts: MARKS_TEXTS, also }], { stage: 'audit' });
+    writeDict(d, MARKS_DICT);
+    return compareWith(d, ownAllowed);
+  };
+  const r = run(side([CONTROL, TWO_LINES, dates]));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['audit', 'payload']) {
+    const block = stageBlock(r.stdout, stage);
+    assert.match(block, marksAllowed(1), stage);
+    assert.match(block, /allowed dates-out-of-order: requests 1,/, stage);
+    assert.match(block, marksNotHeld(0), stage);
+    assert.match(block, /dates_out_of_order missing: 0 requests/, stage);
+  }
+  // The two in the other order, or the marks finding missing, fail.
+  for (const findings of [[CONTROL, dates, TWO_LINES], [CONTROL, dates]]) {
+    const bad = run(side(findings));
+    assert.equal(bad.status, 1, bad.stdout);
+  }
+});
+
+test('format-marks: an allowed file naming the rule with no dict.json is an error', () => {
+  const r = marksRun(MARKS_TOOL, MARKS_PLUGIN, { dict: null, allowed: allowedFile(MARKS_ALLOWED) });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /names format-marks, and .*dict\.json cannot be read/);
+});
+
+// The check. One panel and parameter, FXP01/FXT01, text lines of type 5 and v1 rows with only a
+// reported text; the numeric and coded fields are empty on both sides and left out.
+
+const textKept = (j, text, type = '\u0005') => ({
+  panelCode: 'FXP01', panelIndex: 1, datestamp: null, orderIndex: j, paramCode: 'FXT01', paramDesc: null,
+  value: text, valueStr: text, rawValue: '', type, isResulted: true,
+});
+const textV1 = (obx, text) => ({
+  panelCode: 'FXP01', obrSetId: 1, obxSetId: obx, obxSubId: 1, paramCode: 'FXT01', paramDesc: null, rptResult: text,
+  codedValue: null, resultType: null, abnormalFlag: null, rptRange: null, siValue: null, siUnits: null,
+});
+/** A line paired with a v1 row: `result` and the line's own field have `status` and `reason`. */
+function textPaired(i, o, r, status, reason) {
+  const field = (name) => ({ field: name, status, disa: o.valueStr, openldr_v1: r.rptResult, ...(reason ? { reason } : {}) });
+  const own = o.type === '\u0005' ? 'text_value' : 'coded_value';
+  const rows = [field('result'), { field: 'observation_desc', status: 'match', disa: 'FXT01', openldr_v1: 'FXT01' }];
+  if (own === 'text_value') rows.push(field(own));
+  else rows.push({ field: own, status: 'only_disa', disa: o.valueStr, openldr_v1: null });
+  const rowStatus = rows.some((x) => x.status === 'mismatch') ? 'mismatch' : rows.some((x) => x.status === 'only_disa') ? 'only_disa' : 'match';
+  return {
+    panel_code: 'FXP01', param_code: 'FXT01', occurrence: i, status: rowStatus, disa: { ...disaOf(o), type_name: own === 'text_value' ? 'Text' : 'Short Text' },
+    openldr_v1: openldrOf(r), fields: rows,
+  };
+}
+const S1 = textKept(0, 'Smear ^Bnegative');
+const S2 = textKept(1, 'Smear positive');
+// A mark inside a line: the tool failed it, the plugin matches it.
+const SMEAR = {
+  kept: [S1], v1: [textV1(1, 'Smear negative')],
+  tool: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)],
+  plugin: () => [textPaired(0, S1, textV1(1, 'Smear negative'), 'match')],
+};
+// The mark changes the pairing: the first line now meets v1's second row.
+const SWAP = {
+  kept: [S1, S2], v1: [textV1(1, 'Smear positive'), textV1(2, 'Smear negative')],
+  tool: () => [textPaired(0, S1, textV1(1, 'Smear positive'), 'mismatch', PAIRS_DIFFERS), textPaired(1, S2, textV1(2, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)],
+  plugin: () => [textPaired(0, S1, textV1(2, 'Smear negative'), 'match'), textPaired(1, S2, textV1(1, 'Smear positive'), 'match')],
+};
+// A mark that opens a line: both pass, and only the reason moves.
+const LEADING = {
+  kept: [textKept(0, '^BDiagnosis')], v1: [textV1(1, 'Diagnosis')],
+  tool: () => [textPaired(0, textKept(0, '^BDiagnosis'), textV1(1, 'Diagnosis'), 'match', 'substring match')],
+  plugin: () => [textPaired(0, textKept(0, '^BDiagnosis'), textV1(1, 'Diagnosis'), 'match')],
+};
+const textCheck = (c, rows) => pairsCheck(c.v1, rows);
+const asText = (c) => ({ ...c, tool: () => c.tool(), plugin: () => c.plugin() });
+
+test('format-marks: the check alone and the whole plugin set the marks aside in a text line', () => {
+  const d = pairsRun([{ key: 'ZZFIX00001', c: asText(SMEAR) }, { key: 'ZZFIX00002', c: asText(SWAP) }, { key: 'ZZFIX00003', c: asText(LEADING) }]);
+  const r = compareWith(d, ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const alone = stageOnly(r.stdout, 'check_alone');
+  assert.match(alone, marksAllowed(3));
+  assert.match(alone, marksNotHeld(0));
+  const whole = stageOnly(r.stdout, 'check');
+  assert.match(whole, marksNotHeld(0));
+  assert.match(whole, /verdict passed in both: 1\nverdict failed in both: 0\nverdict passed in the tool, failed in the plugin: 0\n[^\n]*\nverdict failed in the tool, passed in the plugin: 2\n/);
+  assert.doesNotMatch(r.stdout, /layer 3 fails/);
+  // Without the allowed file the check alone may not differ from the tool.
+  const plain = compareWith(d, null);
+  assert.equal(plain.status, 1, plain.stdout);
+});
+
+test('format-marks: a check in the gate that has not moved fails the run', () => {
+  for (const c of [SMEAR, SWAP, LEADING]) {
+    for (const [where, other] of [['check_alone', 'check'], ['check', 'check_alone']]) {
+      const old = textCheck(c, c.tool());
+      const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c, ...(where === 'check' ? { rs: old } : { alone: old }) }]), ownAllowed);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(stageOnly(r.stdout, where), marksNotHeld(1), where);
+      assert.match(stageOnly(r.stdout, other), marksNotHeld(0), other);
+    }
+  }
+});
+
+/** A line with no v1 row, with `reason` (the earlier-run reason) or none. */
+function textLone(i, o, reason) {
+  const field = (name, disa) => ({ field: name, status: 'only_disa', disa, openldr_v1: null, ...(reason ? { reason } : {}) });
+  return {
+    panel_code: 'FXP01', param_code: 'FXT01', occurrence: i, ...(reason ? { reason } : {}), status: 'only_disa', disa: { ...disaOf(o), type_name: 'Text' },
+    openldr_v1: null, fields: [field('result', o.valueStr), field('observation_desc', 'FXT01'), field('text_value', o.valueStr)],
+  };
+}
+
+test('format-marks: a bucket the pairing of the latest runs also gates pairs and compares with the marks set aside', () => {
+  // Two runs of a marked line, v1 holds the latest only. The tool paired v1's row with the first
+  // run and failed; the plugin sets the first run aside as earlier and matches the second, once
+  // its mark is set aside. The port of `pairs-latest-runs` must set the mark aside too, or its
+  // probe fails here.
+  const r1 = { ...textKept(0, 'Smear ^Bnegative'), panelIndex: 1 };
+  const r2 = { ...textKept(0, 'Smear ^Bnegative'), panelIndex: 2 };
+  const v = textV1(1, 'Smear negative');
+  const BOTH = {
+    kept: [r1, r2], v1: [v],
+    tool: () => [textPaired(0, r1, v, 'mismatch', PAIRS_DIFFERS), textLone(1, r2)],
+    plugin: () => [textLone(0, r1, PAIRS_EARLIER), textPaired(1, r2, v, 'match')],
+  };
+  const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: BOTH }]), ownAllowed);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const stage of ['check_alone', 'check']) {
+    assert.match(stageOnly(r.stdout, stage), pairsNotHeld(0), stage);
+    assert.match(stageOnly(r.stdout, stage), marksNotHeld(0), stage);
+  }
+  assert.match(stageOnly(r.stdout, 'check_alone'), /allowed pairs-latest-runs: requests 1, /);
+  // The latest run compared with its mark, as the tool compared: both probes fail.
+  const kept = textCheck(BOTH, [textLone(0, r1, PAIRS_EARLIER), textPaired(1, r2, v, 'mismatch', PAIRS_DIFFERS)]);
+  const bad = compareWith(pairsRun([{ key: 'ZZFIX00001', c: BOTH, alone: kept }]), ownAllowed);
+  assert.equal(bad.status, 1, bad.stdout);
+  assert.match(stageOnly(bad.stdout, 'check_alone'), pairsNotHeld(1));
+  assert.match(stageOnly(bad.stdout, 'check_alone'), marksNotHeld(1));
+});
+
+/** A copy of `check` with a wrong value at one place the generic `path` names, in its first row. */
+function marksWrongAt(check, path) {
+  const c = structuredClone(check);
+  const row = c.results.observations[0];
+  const wrong = (v) => (v === null || v === undefined ? 'ZZ wrong' : typeof v === 'number' ? v + 7 : `${v} ZZ`);
+  const m = path.match(/^\.results\.observations\[\]\.(.*)$/);
+  if (path === '.passed') c.passed = !c.passed;
+  else if (path.startsWith('.results.summary.')) c.results.summary[path.split('.').at(-1)] += 1;
+  else if (m[1] === 'status') row.status = 'mismatch';
+  else if (m[1] === 'reason') row.reason = 'ZZ made up';
+  else if (m[1] === 'openldr_v1') row.openldr_v1 = null;
+  else if (m[1].startsWith('openldr_v1.')) row.openldr_v1[m[1].split('.')[1]] = wrong(row.openldr_v1[m[1].split('.')[1]]);
+  else if (m[1] === 'fields[#len]') row.fields.pop();
+  else if (m[1].startsWith('fields[].')) row.fields[0][m[1].split('.')[1]] = wrong(row.fields[0][m[1].split('.')[1]]);
+  else throw new Error(`no wrong value for ${path}`);
+  return c;
+}
+
+test('format-marks: a wrong value at each allowed path of a check fails the run, in both check blocks', () => {
+  for (const stage of ['check_alone', 'check']) {
+    const { paths } = MARKS_ALLOWED.find((e) => e.stage === stage);
+    const good = textCheck(SMEAR, SMEAR.plugin());
+    const requests = paths.map((p, i) => {
+      const bad = marksWrongAt(good, p);
+      assert.notDeepEqual(bad, good, p);
+      return { key: `ZZFIX${String(i + 1).padStart(5, '0')}`, c: SMEAR, ...(stage === 'check' ? { rs: bad } : { alone: bad }) };
+    });
+    const r = compareWith(pairsRun(requests), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(stageOnly(r.stdout, stage), marksNotHeld(paths.length), stage);
+    if (stage === 'check_alone') assert.match(stageOnly(r.stdout, stage), marksAllowed(0));
+  }
+});
+
+test('format-marks: a line with no mark, or a coded result with one, is outside the check\'s gate and may not move', () => {
+  // Each moves the way setting a mark aside would: refused, and nothing is in the gate.
+  const near = textKept(0, 'Smear ^Xnegative');
+  const coded = textKept(0, 'Smear ^Bnegative', '\u0004');
+  for (const o of [near, coded]) {
+    const c = { kept: [o], v1: [textV1(1, 'Smear negative')], tool: () => [textPaired(0, o, textV1(1, 'Smear negative'), 'mismatch', PAIRS_DIFFERS)] };
+    const moved = textCheck(c, [textPaired(0, o, textV1(1, 'Smear negative'), 'match')]);
+    const r = compareWith(pairsRun([{ key: 'ZZFIX00001', c: { ...c, plugin: c.tool }, alone: moved }]), ownAllowed);
+    assert.equal(r.status, 1, r.stdout);
+    const alone = stageOnly(r.stdout, 'check_alone');
+    assert.match(alone, marksAllowed(0));
+    assert.match(alone, marksNotHeld(0));
+  }
+});
+
+test('format-marks: it may name a check stage, as pairs-latest-runs may, and every other fault still may not', () => {
+  const d = twinRun([{ key: 'ZZFIX00001', ts: verdict(true), rs: verdict(true), alone: verdict(true) }]);
+  // The rule reads the dictionary, as runs-per-order and number-not-comment do.
+  writeDict(d, []);
+  for (const stage of ['check', 'check_alone']) {
+    const ok = compareWith(d, allowedFile([{ fault: 'format-marks', stage, paths: ['.passed'] }]));
+    assert.equal(ok.status, 0, stage + ok.stdout + ok.stderr);
+    for (const fault of ['runs-per-order', 'number-not-comment', 'frame-11-clinical-info', 'organism-stems', 'dates-out-of-order']) {
+      const r = compareWith(d, allowedFile([{ fault, stage, paths: ['.passed'] }]));
+      assert.equal(r.status, 2, `${fault} ${stage} ${r.stdout}`);
+      assert.match(r.stderr, /check stages cannot be allowed/);
+    }
+  }
+});
+
+test('explain: a request where the format-marks rule fails names the rule and holds no line', () => {
+  const zq = 'Zqxv ^Bline';
+  const kept = [lineItem(0, 'FXT01', zq)];
+  const p = marksSide(kept, [marksFinding(2, ['^B'])]);
+  const t = marksSide(kept, []);
+  const d = runOf([{ key: 'ZZFIX00001', ts: t.audit, rs: p.audit, reg: regRecord([]), tests: [marksTest([['FXT01', 5]])], texts: [marksText(2, zq)], also: { observations: { ts: t.observations, rs: p.observations } } }], { stage: 'audit' });
+  writeDict(d, MARKS_DICT);
+  const out = explained(d);
+  sameAsPlain(out);
+  assert.equal(out.r.status, 1);
+  assert.doesNotMatch(out.text, /Zqxv|\^B/);
+  // The audit's finding is refused by every rule that lists its paths; the payload has none.
+  const named = out.rows.map((l) => `${l.stage} ${l.rule}`);
+  assert.ok(named.includes('audit format-marks') && named.includes('payload format-marks'), named.join(', '));
+});

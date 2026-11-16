@@ -88,6 +88,31 @@ pub fn is_icd10_shaped(text: &str) -> bool {
     parts.peek().is_some() && parts.all(|p| code(p.as_bytes()))
 }
 
+/// The text with its format marks set aside, and the marks, in the order they stand. A format
+/// mark is a caret and one of the capitals `B`, `S` and `I` (`^B`, `^S`, `^I`). The text is read
+/// once from the left, so a caret is part of at most one mark. Any other caret is text.
+pub fn format_marks(text: &str) -> (String, Vec<&'static str>) {
+    let mut kept = String::with_capacity(text.len());
+    let mut marks = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mark = match (c, chars.peek()) {
+            ('^', Some('B')) => Some("^B"),
+            ('^', Some('S')) => Some("^S"),
+            ('^', Some('I')) => Some("^I"),
+            _ => None,
+        };
+        match mark {
+            Some(m) => {
+                chars.next();
+                marks.push(m);
+            }
+            None => kept.push(c),
+        }
+    }
+    (kept, marks)
+}
+
 // ---- FHIR primitives ----
 //
 // Copied from openldr_ce `wasm/openldr-v1-import/src/text.rs` (`text` :32, `fhir_id` :126,
@@ -279,6 +304,20 @@ pub fn parse_range(s: &str) -> Option<(f64, f64)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn format_marks_are_exactly_a_caret_and_b_s_or_i() {
+        assert_eq!(format_marks("Smear ^Bnegative^S for cells"), ("Smear negative for cells".to_string(), vec!["^B", "^S"]));
+        assert_eq!(format_marks("^I^B^S"), (String::new(), vec!["^I", "^B", "^S"]));
+        // A caret alone, a caret before another letter, a lower-case letter: text.
+        for t in ["2^3", "Grade ^X two", "^b^s^i", "^", "end^", "^ B"] {
+            assert_eq!(format_marks(t), (t.to_string(), vec![]), "{t:?}");
+        }
+        // One pass from the left: a caret before a mark is text, and what the pass leaves is not
+        // read again.
+        assert_eq!(format_marks("^^B"), ("^".to_string(), vec!["^B"]));
+        assert_eq!(format_marks("^^BS"), ("^S".to_string(), vec!["^B"]));
+        assert_eq!(format_marks("a^\u{e9}^Bb"), ("a^\u{e9}b".to_string(), vec!["^B"]));
+    }
     #[test] fn trim_strips_what_javascript_strips() { assert_eq!(js_trim("\u{a0}\t a\u{85} \u{feff}"), "a\u{85}"); }
     #[test] fn substring_clamps_and_swaps() { let s: Chars = "abcdef".chars().collect(); assert_eq!(substring(&s, 4, 2), &['c', 'd']); assert_eq!(substring(&s, 4, 99), &['e', 'f']); assert_eq!(substring(&s, 9, 12), &[] as &[char]); }
     #[test] fn fix_text_turns_controls_into_spaces_then_trims() { let s = latin1(b"\x01AB\x00C\x7f "); assert_eq!(fix_text(&s, 0, 7), "AB C"); }

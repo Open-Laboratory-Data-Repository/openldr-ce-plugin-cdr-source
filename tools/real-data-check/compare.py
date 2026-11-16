@@ -4270,8 +4270,24 @@ def pairs_normal(c):
     return c.replace('`', "'") if isinstance(c, str) else c
 
 
-def pairs_loose(source, v1):
-    """`loose_multi_candidate`: (status, reason)."""
+# A format mark (`format_marks` in `src/text.rs`): a caret and B, S or I. `re.sub` reads the text
+# once from the left, as the Rust does, so a caret is part of at most one mark (format-marks, A21).
+FORMAT_MARK = re.compile(r'\^[BSI]')
+
+
+def without_format_marks(text):
+    """`without_format_marks` in `src/check_cmp.rs`."""
+    return FORMAT_MARK.sub('', text)
+
+
+def pairs_text_line(o):
+    """`is_text_line` in `src/check_results.rs`: a text value of type 5 or 6."""
+    return isinstance(o.value, str) and o.code() in (5, 6)
+
+
+def pairs_loose(source, v1, aside=False):
+    """`loose_multi_candidate`: (status, reason). With `aside`, the string comparison reads each
+    source text with its format marks set aside (`without_format_marks`); nothing else does."""
     source = [c for c in source if not pairs_empty(c)]
     v1 = [c for c in v1 if not pairs_empty(c)]
     if not source or not v1:
@@ -4289,7 +4305,7 @@ def pairs_loose(source, v1):
                 return 'match', f'DISA {js_string(d_num)} satisfies v1 bound {v_bound[0]}{js_string(v_bound[1])}'
             if v_num is not None and d_bound is not None and PAIRS_OPS[d_bound[0]](v_num, d_bound[1]):
                 return 'match', f'v1 {js_string(v_num)} satisfies DISA bound {d_bound[0]}{js_string(d_bound[1])}'
-            r = pairs_ci_loose(pairs_normal(d), pairs_normal(v))
+            r = pairs_ci_loose(pairs_normal(without_format_marks(d) if aside and isinstance(d, str) else d), pairs_normal(v))
             if r[0] == 'match':
                 return r
             last = r
@@ -4349,6 +4365,10 @@ def pairs_text_v1(r):
         return [None]
     return [r.rpt]
 
+
+# The fields of `RESULT_FIELDS` whose `marks_aside` is set: in a text line they compare the
+# source's text with its format marks set aside (`sets_marks_aside` in `src/check_results.rs`).
+MARKS_FIELDS = ('result', 'text_value')
 
 # `RESULT_FIELDS` in `src/check_results.rs`: (field, skip when both are empty, source, v1).
 PAIRS_FIELDS = [
@@ -4424,12 +4444,12 @@ def pairs_source_cmp(x, y):
 
 
 def pairs_align(source, v1):
-    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches, else
-    the first unused one; unused v1 rows follow."""
+    """`align_bucket`: for each source row, the first unused v1 row whose `result` matches (`result_matches`,
+    the marks of a text line set aside), else the first unused one; unused v1 rows follow."""
     used = [False] * len(v1)
     out = []
     for d in source:
-        best = next((i for i in range(len(v1)) if not used[i] and pairs_loose(pairs_result_source(d), pairs_result_v1(v1[i]))[0] == 'match'), None)
+        best = next((i for i in range(len(v1)) if not used[i] and pairs_loose(pairs_result_source(d), pairs_result_v1(v1[i]), pairs_text_line(d))[0] == 'match'), None)
         if best is None:
             best = next((i for i in range(len(v1)) if not used[i]), None)
         if best is None:
@@ -4480,7 +4500,7 @@ def pairs_row(panel, param, i, d, v, earlier, panels, source_bucket):
             if (s_empty and v_empty) or (s_empty and d is not None and v is not None):
                 continue
         if d is not None and v is not None:
-            status, reason = pairs_loose(sc, vc)
+            status, reason = pairs_loose(sc, vc, name in MARKS_FIELDS and pairs_text_line(d))
         elif d is None:
             reason = PAIRS_V1_SYNTHESISED if synthesised else PAIRS_OVERFLOW if overflow else None
             status = 'match' if reason else 'only_v1'
@@ -4700,6 +4720,316 @@ def pairs_forgive(f):
     return bool(failing) and all((r.get('panel_code'), r.get('param_code')) in worked[1] for r in failing)
 
 
+# ---- format-marks ----
+#
+# Cytology, histology and semen reports hold the format marks `^B`, `^S` and `^I` in their text
+# results; v1 never has them. The plugin keeps them in the stored text. Two outputs move, and
+# both are worked out again here:
+# - the audit adds one finding, `result_text_format_marks` (`result_format_marks` in
+#   `src/audit.rs`), info, after the result findings and before the patient findings, the dates
+#   finding and the birth dates finding, as `detect` runs the rules. Its details hold the number of
+#   text lines whose value holds a mark and the marks seen, sorted, each once. The payload's
+#   `data_quality` block carries it, and comes with it where the tool had no finding. The rule
+#   is gated on the request's own raw rows: a test run's slot of type 5 or 6 whose value, as
+#   `result_item` in `src/request.rs` reads it (`marks_value`), holds a mark. It counts the lines
+#   from those values, over the text lines of the plugin's own observations `kept` (the list the
+#   audit reads, which the observations block holds to the tool's), each of which must be one of
+#   those slots with that value (`marks_wanted`). The tool's side is rebuilt with the finding and
+#   the worst severity (`marks_rebuilt`); a field it moves must hold the rebuilt value, or be a
+#   change the rule of another fault allows on it (`marks_leaf_holds`).
+# - the check, in a text line, compares the `result` and `text_value` fields with the source's
+#   marks set aside, and the pairing reads `result` (`sets_marks_aside` in `src/check_results.rs`).
+#   The port of the check's result level above follows it (`pairs_loose`, `pairs_text_line`). In
+#   both check blocks, a bucket holding a kept text line with a mark in a value it compares
+#   (`marks_worked_out`) is worked out again with the port, and the tool's check rebuilt with it
+#   (`marks_check_rebuilt`): a row of such a bucket, the summary or `passed` may move only to the
+#   rebuilt value. The kept rows are those of `pairs-latest-runs`.
+
+MARKS_FAULT = 'format-marks'
+MARKS_CLASS = 'result_text_format_marks'
+# The classes `detect` in `src/audit.rs` gives after the format marks finding.
+AFTER_MARKS = {'dob_future_dated', 'dob_after_specimen_date', 'sex_code_invalid', DATES_CLASS, BIRTHS_CLASS}
+# A request in the gate whose lines cannot be worked out: its probe fails.
+MARKS_UNKNOWN = object()
+
+
+def marks_value(run, slot, texts, dictionary):
+    """The value `result_item` in `src/request.rs` gives a slot that is not numeric, trimmed, NULs
+    dropped. When the run's test code is not blank and the dictionary has the parameter (its lookup
+    code, `sql_key`): the first text row of the slot (same test code by `sql_key`, same index, same
+    frame) that is not blank replaces it, up to its first `º`; else a comment of the parameter's
+    context whose code is the raw text trimmed with its NULs dropped, when the raw text is not blank
+    and the comment is not. `run` and `slot` are as `number_rows` and `test_slots` give them."""
+    code_text, index, _, _ = run
+    _, lookup, ty, raw, frame = slot
+    contexts, comments = dictionary.get('contexts') or {}, dictionary.get('comments') or {}
+    result = raw
+    if js_trim(code_text) and sql_key(lookup) in contexts:
+        row = next((t for t in texts if sql_key(t[0]) == sql_key(code_text) and t[1] == index and t[2] == frame), None)
+        if row is not None and js_trim(row[3]):
+            result = row[3].split('º')[0]
+        else:
+            context = contexts[sql_key(lookup)]
+            if ty not in NUMERIC_TYPES and context != -1 and js_trim(result) and js_trim(result.replace('\0', ' ')):
+                found = comments.get((context, sql_key(js_trim(result).replace('\0', ''))))
+                if found is not None and js_trim(found):
+                    result = found
+    return js_trim(result.replace('\0', ''))
+
+
+def marks_wanted(f):
+    """The gate of `format-marks` in the audit and the payload, and what it gives. None outside the
+    gate: no slot of type 5 or 6 of the request's runs (`Facts.numbers`) has a value (`marks_value`)
+    that holds a format mark. Else (lines, marks): over the text lines of the plugin's own
+    observations `kept` (type 5 or 6, a text value), the count of those whose value holds a mark
+    and the marks seen, sorted, each once. Each such line must be a slot of its run (test code,
+    index, datestamp, place, parameter code and type, as `flatten` in `src/observations.rs` writes
+    them) whose value is the line's `valueStr`; else MARKS_UNKNOWN, as with no dictionary or no
+    kept list. A mark only in a run the plugin dropped gives (0, [])."""
+    if not f.facts.readable or not f.facts.numbers:
+        return None
+    if 'marks' in f.facts.cache:
+        return f.facts.cache['marks']
+    runs, texts = f.facts.numbers
+    dictionary = f.run.get('dictionary')
+    slots = [(run, j, slot) for run in runs for j, slot in enumerate(run[3]) if slot[2] in (5, 6)]
+    out = None
+    if slots and dictionary is None:
+        out = MARKS_UNKNOWN
+    elif slots:
+        values = [(run, j, slot, marks_value(run, slot, texts, dictionary)) for run, j, slot in slots]
+        if any(FORMAT_MARK.search(v) for *_, v in values):
+            out = marks_lines(f, values)
+    f.facts.cache['marks'] = out
+    return out
+
+
+def marks_lines(f, values):
+    """(lines, marks) of the plugin's own kept text lines, each worked out from its slot's value in
+    `values`, or MARKS_UNKNOWN (see `marks_wanted`)."""
+    obs = (f.own_stages or {}).get('observations')
+    kept = obs.get('kept') if isinstance(obs, dict) else None
+    if not isinstance(kept, list):
+        return MARKS_UNKNOWN
+    lines, seen = 0, set()
+    for x in kept:
+        t = x.get('type') if isinstance(x, dict) else None
+        if not isinstance(t, str) or len(t) != 1:
+            return MARKS_UNKNOWN
+        if ord(t) not in (5, 6) or not isinstance(x.get('value'), str):
+            continue
+        found = {v for run, j, slot, v in values
+                 if (js_trim(run[0]), run[2], slot[0], slot[2]) == (x.get('panelCode'), x.get('datestamp'), x.get('paramCode'), ord(t))
+                 and same(x.get('orderIndex'), j) and same(x.get('panelIndex'), run[1] if pairs_finite(run[1]) else 0.0)}
+        if len(found) != 1 or x.get('valueStr') not in found:
+            return MARKS_UNKNOWN
+        marks = FORMAT_MARK.findall(x['valueStr'])
+        if marks:
+            lines += 1
+            seen.update(marks)
+    return lines, sorted(seen)
+
+
+def marks_finding(lines, marks):
+    """The finding `result_format_marks` in `src/audit.rs` gives, flat, as `findings` gives it."""
+    out = {'.class': MARKS_CLASS, '.severity': 'info', '.message': f'{lines} result line(s) hold format marks.',
+           '.details.lines': lines, '.details.marks[#len]': len(marks)}
+    for i, m in enumerate(marks):
+        out[f'.details.marks[{i}]'] = m
+    return out
+
+
+def marks_rebuilt(f, want):
+    """The tool's side of the audit or the payload with the finding of `want` put before the first
+    finding of a class in AFTER_MARKS, else last, and the worst severity of the list. In the payload,
+    where the tool has no `data_quality` block, the block comes with it, stamped with the `now` of
+    run.json. The side as it is when `want` counts no line or the list already holds the finding.
+    None when the block would come and run.json gives no `now`."""
+    base = FINDING_LISTS[f.stage]
+    items = findings(f.tool, base)
+    lines, marks = want
+    if not lines or any(x.get('.class') == MARKS_CLASS for x in items):
+        return dict(f.tool)
+    at = next((i for i, x in enumerate(items) if x.get('.class') in AFTER_MARKS), len(items))
+    items = items[:at] + [marks_finding(lines, marks)] + items[at:]
+    out = replaced(f.tool, base, items)
+    if f.stage == 'payload' and not has_block(f.tool):
+        if not isinstance(f.now, str):
+            return None
+        out['.data_quality.audited_at'] = f.now
+        out['.data_quality.max_severity'] = worst(items)
+    elif SEVERITY_PATHS[f.stage] in f.tool:
+        out[SEVERITY_PATHS[f.stage]] = worst(items)
+    return out
+
+
+def marks_leaf_holds(f, rebuilt, p):
+    """The plugin holds the rebuilt value at `p`, or the difference is one the rule of another
+    fault allows on the rebuilt value: an entry of the --allowed file for this stage, not this
+    fault's nor `runs-per-order`'s, lists the path, and its rule holds (as `number_leaf_holds`)."""
+    want, got = rebuilt.get(p, MISSING), f.plugin.get(p, MISSING)
+    if pairs_holds(want, got):
+        return True
+    field = Field(f.stage, p, rebuilt, f.plugin, f.births, f.context_codes, f.facts, f.run, f.request, f.payload, f.check,
+                  f.tool_stages, f.own_stages)
+    entries = [e for e in f.run.get('allowed') or () if e['stage'] == f.stage and e['fault'] not in (MARKS_FAULT, RUNS_FAULT)]
+    return any(field.generic in e['paths'] and RULES[e['fault']](field) and (e['fault'] != CONTEXT_FAULT or context_value_holds(field))
+               for e in entries)
+
+
+MARKS_CACHE = {}
+
+
+def marks_worked_out(f):
+    """(rows, marked, gated) for the request of a check block's probe or field `f`: the rows of
+    every bucket worked out again by the port (`pairs_results`), the (panel, param) of each bucket
+    that holds a kept text line with a format mark in a text its `result` or `text_value` field
+    compares (value, raw text, description), and the buckets `pairs-latest-runs` gates. The kept
+    rows and v1's rows are those of `pairs_worked_out`. None when they cannot be read or the tool
+    found no twin. Cached on the request's two lines."""
+    key = (f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
+    hit = MARKS_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
+        return hit[3]
+    tool_check = (f.tool_stages or {}).get('check')
+    v1 = tool_check.get('v1') if isinstance(tool_check, dict) else None
+    v1_items = v1.get('observations') if isinstance(v1, dict) and v1.get('found') is True else None
+    if f.rs_stage == 'check_alone':
+        kept = (f.check_input or {}).get('kept') if isinstance(f.check_input, dict) else None
+    else:
+        obs = (f.own_stages or {}).get('observations')
+        kept = obs.get('kept') if isinstance(obs, dict) else None
+    out = None
+    if f.rs_stage in CHECK_STAGES and isinstance(v1_items, list) and isinstance(kept, list):
+        worked = pairs_results(kept, v1_items, every=True)
+        if worked is not None:
+            marked = set()
+            for o in (PairsObs(x) for x in kept):
+                texts = [c for name, _, of_source, _ in PAIRS_FIELDS if name in MARKS_FIELDS for c in of_source(o) if isinstance(c, str)]
+                if pairs_text_line(o) and any(FORMAT_MARK.search(c) for c in texts):
+                    marked.add((o.panel, o.param))
+            out = (worked[0], marked, worked[1])
+    MARKS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
+    return out
+
+
+def marks_check_rebuilt(f):
+    """The tool's check, flat, with the rows of each marked or gated bucket replaced by the rows
+    worked out again, the summary counted again from the rows and `passed` decided again. None when
+    nothing is marked, or the tool's check does not hold each such bucket's source rows in place.
+    Cached with `marks_worked_out`."""
+    worked = marks_worked_out(f)
+    if worked is None or not worked[1]:
+        return None
+    key = ('rebuilt', f.rs_stage, id(f.tool_stages), id(f.own_stages), id(f.check_input))
+    hit = MARKS_CACHE.get(key)
+    if hit is not None and hit[0] is f.tool_stages and hit[1] is f.own_stages and hit[2] is f.check_input:
+        return hit[3]
+    rows, marked, gated = worked
+    tool_check = f.tool_stages.get('check')
+    tool_rows = pairs_check_rows(tool_check)
+    out = None
+    if tool_rows is not None:
+        new_rows = list(tool_rows)
+        for bucket in marked | gated:
+            want = pairs_bucket_rows(rows, bucket)
+            at = [i for i, r in enumerate(tool_rows) if (r.get('panel_code'), r.get('param_code')) == bucket]
+            if len(at) != len(want) or not all(same_json(tool_rows[i].get('disa'), w['disa']) for i, w in zip(at, want)):
+                break
+            for i, w in zip(at, want):
+                new_rows[i] = w
+        else:
+            summary = pairs_summary(new_rows)
+            rebuilt = dict(tool_check)
+            rebuilt['results'] = {**tool_check['results'], 'observations': new_rows, 'summary': summary}
+            rebuilt['passed'] = pairs_request_pass(tool_check) and pairs_results_pass(summary)
+            out = flatten(rebuilt, '', {})
+    MARKS_CACHE[key] = (f.tool_stages, f.own_stages, f.check_input, out)
+    return out
+
+
+def marks_check_field(f):
+    """A field of a check block that the marks move: the rebuild (`marks_check_rebuilt`) changes
+    it, it is in a row of a marked bucket, the summary or `passed`, and the plugin holds the rebuilt
+    value. A row of a bucket only `pairs-latest-runs` gates is left to that rule."""
+    rebuilt = marks_check_rebuilt(f)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path):
+        return False
+    m = re.match(r'\.results\.observations\[(\d+)\]', f.path)
+    if m:
+        rows = pairs_check_rows(f.tool_stages.get('check'))
+        i = int(m[1])
+        if i >= len(rows) or (rows[i].get('panel_code'), rows[i].get('param_code')) not in marks_worked_out(f)[1]:
+            return False
+    elif f.path != '.passed' and not f.path.startswith('.results.summary.'):
+        return False
+    return pairs_holds(rebuilt.get(f.path, MISSING), f.b)
+
+
+def format_marks(f):
+    """In the audit and the payload: the request is in the gate (`marks_wanted`), the field is one
+    the rebuild of the tool's side with the finding moves (`marks_rebuilt`), and the plugin holds
+    the rebuilt value there, or the rule of another fault allows the difference (`marks_leaf_holds`).
+    In a check block: `marks_check_field`."""
+    if f.rs_stage in CHECK_STAGES:
+        return marks_check_field(f)
+    if f.stage not in FINDING_LISTS:
+        return False
+    want = marks_wanted(f)
+    if want is None or want is MARKS_UNKNOWN:
+        return False
+    rebuilt = marks_rebuilt(f, want)
+    if rebuilt is None or not number_touched(f.tool, rebuilt, f.path) or not marks_leaf_holds(f, rebuilt, f.path):
+        return False
+    f.finding_change = True
+    return True
+
+
+def marks_wrong(f):
+    """True when a request in the gate does not hold what the marks give. In the audit and the
+    payload (`marks_wanted`): the lines cannot be worked out; the plugin's list does not hold
+    exactly the finding they give, once, or none when they give no line; its worst severity is not
+    the worst of its list; in the payload its block is there without a finding or missing with one;
+    or a field the rebuild of the tool's side moves does not hold (`marks_leaf_holds`). Where
+    `runs-per-order` is allowed for the stage and every check of it holds, that rule has already
+    asked this one about each finding it rebuilt, so the rebuild is not checked again. In a check
+    block, with a marked bucket: the plugin's check does not hold the rows worked out again for each
+    marked or gated bucket, or a summary or verdict its own rows give (`pairs_check_wrong`); in the
+    check alone also a field the rebuild moves that does not hold its rebuilt value. `f` is a probe
+    of the request; a rule runs only for a field that differs."""
+    if f.rs_stage in CHECK_STAGES:
+        worked = marks_worked_out(f)
+        if worked is None or not worked[1]:
+            return False
+        rows, marked, gated = worked
+        if pairs_check_wrong((f.own_stages or {}).get(f.rs_stage), rows, marked | gated):
+            return True
+        if f.rs_stage != 'check_alone':
+            return False
+        rebuilt = marks_check_rebuilt(f)
+        return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not pairs_holds(rebuilt.get(p, MISSING), f.plugin.get(p, MISSING))
+                                      for p in set(rebuilt) | set(f.tool))
+    if f.stage not in FINDING_LISTS:
+        return False
+    want = marks_wanted(f)
+    if want is None:
+        return False
+    if want is MARKS_UNKNOWN:
+        return True
+    base = FINDING_LISTS[f.stage]
+    plugin = findings(f.plugin, base)
+    if [x for x in plugin if x.get('.class') == MARKS_CLASS] != ([marks_finding(*want)] if want[0] else []):
+        return True
+    shown = f.plugin.get(SEVERITY_PATHS[f.stage], MISSING)
+    if (None if absent(shown) else shown) != worst(plugin) or (f.stage == 'payload' and has_block(f.plugin) != bool(plugin)):
+        return True
+    runs_here = any(e['fault'] == RUNS_FAULT and e['stage'] == f.stage for e in f.run.get('allowed') or ())
+    if runs_here and f.facts.runs_gate and f.tool_stages is not None and runs_stage_holds(f):
+        return False
+    rebuilt = marks_rebuilt(f, want)
+    return rebuilt is None or any(number_touched(f.tool, rebuilt, p) and not marks_leaf_holds(f, rebuilt, p) for p in set(rebuilt) | set(f.tool))
+
+
 RULES = {
     'exponent-zeros': exponent_zeros,
     'neutral-messages': neutral_messages,
@@ -4718,10 +5048,12 @@ RULES = {
     FRAME11_FAULT: frame_11_clinical_info,
     NUMBER_FAULT: number_not_comment,
     PAIRS_FAULT: pairs_latest_runs,
+    MARKS_FAULT: format_marks,
 }
 
 # The faults whose rule lets a whole finding appear or go. Each prints a count of such requests.
-FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT, TAKEN_FAULT, NUMBER_FAULT}
+FINDING_FAULTS = {'date-with-no-time', 'no-age-no-birth-date', 'dates-out-of-order', AGE_FAULT, BIRTHS_FAULT, RUNS_FAULT, TAKEN_FAULT, NUMBER_FAULT,
+                  MARKS_FAULT}
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
 FIXED_CONTEXTS = set(range(9, 14)) | {160}
@@ -4798,7 +5130,7 @@ def load_allowed(path):
             return None, 'the --allowed file is not a list of { fault, stage, paths }'
         if e['fault'] not in RULES:
             return None, f"the --allowed file names a fault with no rule in compare.py: {e['fault']}"
-        if e['stage'] in CHECK_STAGES and e['fault'] != PAIRS_FAULT:
+        if e['stage'] in CHECK_STAGES and e['fault'] not in (PAIRS_FAULT, MARKS_FAULT):
             return None, f"the --allowed file names the stage {e['stage']}: the check stages cannot be allowed away"
     return entries, None
 
@@ -4986,8 +5318,9 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
     check_frame11 = any(e['fault'] == FRAME11_FAULT for e in here)
     check_number = any(e['fault'] == NUMBER_FAULT for e in here)
     check_pairs = rs_stage in CHECK_STAGES and any(e['fault'] == PAIRS_FAULT for e in here)
+    check_marks = any(e['fault'] == MARKS_FAULT for e in here)
     dates_missing = zero_time_missing = age_missing = mark_missing = births_missing = taken_missing = runs_missing = 0
-    frame11_missing = number_missing = pairs_missing = pairs_forgiven = 0
+    frame11_missing = number_missing = pairs_missing = pairs_forgiven = marks_missing = 0
 
     for key, line in ts.items():
         if stage not in stages_of(line):
@@ -5075,6 +5408,14 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
                 pairs_missing += 1
                 missing = True
                 failed_rules.add(PAIRS_FAULT)
+        if check_marks:
+            own = stages_of(other)
+            probe = Field(stage, '', a, b, births.get(key, 0), codes, regs.get(key, NO_FACTS), run, own.get('request'), own.get('payload'), own.get('check'),
+                          stages_of(line), own, rs_stage, line.get('check_input'))
+            if marks_wrong(probe):
+                marks_missing += 1
+                missing = True
+                failed_rules.add(MARKS_FAULT)
         if verdicts:
             pair = (a.get('.passed'), b.get('.passed'))
             pairs.append(pair)
@@ -5166,6 +5507,8 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         print(f'number read from its own bytes not held: {number_missing} requests')
     if check_pairs:
         print(f'pairing of the latest runs not held: {pairs_missing} requests')
+    if check_marks:
+        print(f'format marks set aside and flagged not held: {marks_missing} requests')
     print(f'fields different: {n_diff}')
     for path, n in different_fields.most_common():
         types = ', '.join(f'{t} x{c}' for t, c in kinds[path].most_common())
@@ -5188,6 +5531,7 @@ def compare_stage(stage, ts, rs, births, allowed, codes, rs_stage=None, note=Non
         and not frame11_missing
         and not number_missing
         and not pairs_missing
+        and not marks_missing
     )
 
 
@@ -5503,6 +5847,11 @@ def main():
         run['dictionary'] = dictionary_facts(d + '/dict.json')
         if run['dictionary'] is None:
             print(f'the --allowed file names {RUNS_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
+            return 2
+    if any(e['fault'] == MARKS_FAULT for e in allowed):
+        run['dictionary'] = run.get('dictionary') or dictionary_facts(d + '/dict.json')
+        if run['dictionary'] is None:
+            print(f'the --allowed file names {MARKS_FAULT}, and {d}/dict.json cannot be read', file=sys.stderr)
             return 2
     if any(e['fault'] == NUMBER_FAULT for e in allowed):
         run['dictionary'] = run.get('dictionary') or dictionary_facts(d + '/dict.json')

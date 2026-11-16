@@ -6,14 +6,18 @@
 //! The code is the reference, not its comments. The header comment of `result-diff.ts:263-276`
 //! says results pair by position; the code pairs by best match (`alignBucket`, `:175-206`).
 //!
-//! One deliberate difference from the tool (fault `pairs-latest-runs`, catalogue A12): where a
+//! Two deliberate differences from the tool. Fault `pairs-latest-runs`, catalogue A12: where a
 //! panel and parameter hold more kept source rows than v1 rows, and v1 holds at least one, v1's
 //! rows meet the latest source rows (`pair_bucket`). Everywhere else the pairing is the tool's.
+//! Fault `format-marks`, catalogue A21: in a text line (`is_text_line`) the `result` and
+//! `text_value` fields compare the source's text with its format marks set aside
+//! (`without_format_marks`). The pairing reads `result`, so it can change with them. The values
+//! the check prints keep their marks.
 //!
 //! A reason text is kept word for word in the tool form, source name and all, because the
 //! fixtures compare it. The output form runs every reason through `output_reason`.
 
-use crate::check_cmp::{is_empty, output_reason, string_ci_loose, Cell, Outcome, Status};
+use crate::check_cmp::{is_empty, output_reason, string_ci_loose, without_format_marks, Cell, Outcome, Status};
 use crate::check_request::OutputField;
 use crate::observations::{js_string, parse_number, stringify_num, Obs, ObsValue};
 use crate::request::js_number;
@@ -148,11 +152,20 @@ fn normalize_text(c: &Cell) -> Cell {
     }
 }
 
+/// A source text with its format marks set aside, for the string comparison only.
+fn marks_set_aside(c: &Cell) -> Cell {
+    match c {
+        Cell::Text(s) => Cell::Text(without_format_marks(s)),
+        other => other.clone(),
+    }
+}
+
 /// `looseMultiCandidate` (`result-mapping.ts:268-305`). Empty candidates are dropped first.
 /// Then every source candidate against every v1 candidate, and the first of these that holds
 /// wins: numbers within tolerance, a source number inside a v1 bound, a v1 number inside a
-/// source bound, `stringCiLoose`. With none, the last `stringCiLoose` answer.
-fn loose_multi_candidate(source: &[Cell], v1: &[Cell]) -> Outcome {
+/// source bound, `stringCiLoose`. With none, the last `stringCiLoose` answer. With `marks_aside`,
+/// `stringCiLoose` reads each source text with its format marks set aside; nothing else does.
+fn loose_multi_candidate(source: &[Cell], v1: &[Cell], marks_aside: bool) -> Outcome {
     let source: Vec<&Cell> = source.iter().filter(|c| !is_empty(c)).collect();
     let v1: Vec<&Cell> = v1.iter().filter(|c| !is_empty(c)).collect();
     let status = |status| Outcome { status, reason: None };
@@ -183,6 +196,13 @@ fn loose_multi_candidate(source: &[Cell], v1: &[Cell]) -> Outcome {
                     return matched(format!("v1 {} satisfies DISA bound {}{}", js_string(x), op.text(), js_string(bound)));
                 }
             }
+            let aside;
+            let d: &Cell = if marks_aside {
+                aside = marks_set_aside(d);
+                &aside
+            } else {
+                d
+            };
             let r = string_ci_loose(&normalize_text(d), &normalize_text(v));
             if r.status == Status::Match {
                 return r;
@@ -296,11 +316,18 @@ fn coded_v1(r: &V1Obs) -> Vec<Cell> {
     }
 }
 
+/// A text line: an observation whose value `text_source` reads, a text of type 5 or 6. One line
+/// is one kept observation.
+pub fn is_text_line(o: &Obs) -> bool {
+    matches!(o.value, ObsValue::Text(_)) && matches!(type_code(o), 5 | 6)
+}
+
 /// `text_value` (`result-mapping.ts:408-442`).
 fn text_source(o: &Obs) -> Vec<Cell> {
-    match o.value {
-        ObsValue::Text(_) if matches!(type_code(o), 5 | 6) => vec![text(&o.value_str)],
-        _ => vec![Cell::Null],
+    if is_text_line(o) {
+        vec![text(&o.value_str)]
+    } else {
+        vec![Cell::Null]
     }
 }
 
@@ -319,21 +346,29 @@ fn text_v1(r: &V1Obs) -> Vec<Cell> {
 }
 
 /// One `ResultFieldDef` (`result-mapping.ts:59-73`). Every field uses `looseMultiCandidate`.
+/// `marks_aside`: in a text line the field compares the source's text with its format marks set
+/// aside. Not the tool's (catalogue A21).
 struct FieldDef {
     field: &'static str,
     skip_when_both_empty: bool,
+    marks_aside: bool,
     source: fn(&Obs) -> Vec<Cell>,
     v1: fn(&V1Obs) -> Vec<Cell>,
 }
 
 /// `RESULT_FIELDS` (`result-mapping.ts:307-443`), in its order.
 const RESULT_FIELDS: [FieldDef; 5] = [
-    FieldDef { field: "result", skip_when_both_empty: false, source: result_source, v1: result_v1 },
-    FieldDef { field: "observation_desc", skip_when_both_empty: false, source: desc_source, v1: desc_v1 },
-    FieldDef { field: "numeric_value", skip_when_both_empty: true, source: numeric_source, v1: numeric_v1 },
-    FieldDef { field: "coded_value", skip_when_both_empty: true, source: coded_source, v1: coded_v1 },
-    FieldDef { field: "text_value", skip_when_both_empty: true, source: text_source, v1: text_v1 },
+    FieldDef { field: "result", skip_when_both_empty: false, marks_aside: true, source: result_source, v1: result_v1 },
+    FieldDef { field: "observation_desc", skip_when_both_empty: false, marks_aside: false, source: desc_source, v1: desc_v1 },
+    FieldDef { field: "numeric_value", skip_when_both_empty: true, marks_aside: false, source: numeric_source, v1: numeric_v1 },
+    FieldDef { field: "coded_value", skip_when_both_empty: true, marks_aside: false, source: coded_source, v1: coded_v1 },
+    FieldDef { field: "text_value", skip_when_both_empty: true, marks_aside: true, source: text_source, v1: text_v1 },
 ];
+
+/// True when the field compares the source's text of `d` with its format marks set aside.
+fn sets_marks_aside(def: &FieldDef, d: &Obs) -> bool {
+    def.marks_aside && is_text_line(d)
+}
 
 /// The candidates of one side, or `[null]` when the observation is missing.
 fn candidates<T>(of: Option<&T>, get: fn(&T) -> Vec<Cell>) -> Vec<Cell> {
@@ -432,10 +467,12 @@ pub fn sort_utf16(keys: &mut [String]) {
     keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
-/// `scoreMatch` (`result-diff.ts:161-166`): does the `result` field match.
+/// `scoreMatch` (`result-diff.ts:161-166`): does the `result` field match. In a text line it
+/// reads the source's text with its format marks set aside, so the pairing can differ from the
+/// tool's there.
 fn result_matches(d: &Obs, v: &V1Obs) -> bool {
     let def = &RESULT_FIELDS[0];
-    loose_multi_candidate(&(def.source)(d), &(def.v1)(v)).status == Status::Match
+    loose_multi_candidate(&(def.source)(d), &(def.v1)(v), sets_marks_aside(def, d)).status == Status::Match
 }
 
 /// One pair of a bucket: a source row, a v1 row, or both.
@@ -658,7 +695,8 @@ pub fn diff_results(kept: &[Obs], twin: &Twin) -> ResultDiff {
                 let row = match (d, v) {
                     (Some(d), Some(v)) => {
                         let (sc, vc) = ((def.source)(d), (def.v1)(v));
-                        let r = loose_multi_candidate(&sc, &vc);
+                        // The candidates are compared, and the first printed, as stored.
+                        let r = loose_multi_candidate(&sc, &vc, sets_marks_aside(def, d));
                         ResultFieldRow { field: def.field, status: r.status, source: first(sc), v1: first(vc), reason: r.reason }
                     }
                     (None, v) => {
@@ -1328,6 +1366,122 @@ mod tests {
                 ["VLP","HIVTL",1,"match",null,[["result","match","5","5",NUM],["observation_desc","match","HIVTL","HIVTL",null],["numeric_value","match",5,5,NUM]]]
             ])
         );
+    }
+
+    // ---- format marks set aside in a text line (`format-marks`) ----
+    //
+    // One panel and parameter, P1/FXT01, a text result of type 5 and v1 rows with only a reported
+    // text. Expected rows worked out by hand from the five field definitions and
+    // `loose_multi_candidate`: the numeric and coded fields are empty on both sides and left out;
+    // `result` and `text_value` each have one candidate a side; the description is the code.
+
+    const DIFFERS: &str = "string differs (no substring overlap)";
+
+    /// A kept text line of P1/FXT01 at place `order_index`.
+    fn line(order_index: usize, s: &str) -> Obs {
+        obs("P1", order_index, "FXT01", 5, ObsValue::Text(s.into()), "", None)
+    }
+
+    /// One line against one v1 row: the rows of the tool form.
+    fn one_line(source: &str, v1_text: &str) -> ResultDiff {
+        run(&[line(0, source)], vec![v1("P1", 1.0, 1.0, "FXT01", Some(v1_text))])
+    }
+
+    #[test]
+    fn a_mark_inside_a_line_is_set_aside() {
+        let d = one_line("Smear ^Bnegative^S for cells", "Smear negative for cells");
+        // Printed as stored, marks and all. Equal once the marks are set aside: a bare match.
+        let s = "Smear ^Bnegative^S for cells";
+        let v = "Smear negative for cells";
+        assert_eq!(
+            rows(&d),
+            json!([["P1","FXT01",0,"match",null,[["result","match",s,v,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s,v,null]]]])
+        );
+        assert_eq!(
+            summary(&d),
+            json!({"observations_total":1,"observations_match":1,"observations_mismatch":0,"observations_only_disa":0,"observations_only_v1":0,"fields_total":3,"fields_match":3,"fields_mismatch":0,"fields_only_disa":0,"fields_only_v1":0})
+        );
+        assert!(d.passed());
+    }
+
+    /// The tool passed this line already, as v1's text is inside the source's ("substring match").
+    /// With the mark set aside the two are equal, so the reason is gone.
+    #[test]
+    fn a_mark_at_the_start_still_matches() {
+        let d = one_line("^BDiagnosis", "Diagnosis");
+        assert_eq!(
+            rows(&d),
+            json!([["P1","FXT01",0,"match",null,[["result","match","^BDiagnosis","Diagnosis",null],["observation_desc","match","FXT01","FXT01",null],["text_value","match","^BDiagnosis","Diagnosis",null]]]])
+        );
+        assert!(d.passed());
+    }
+
+    #[test]
+    fn only_the_three_marks_are_set_aside() {
+        let d = one_line("Grade ^X two", "Grade two");
+        assert_eq!(
+            rows(&d),
+            json!([["P1","FXT01",0,"mismatch",null,[["result","mismatch","Grade ^X two","Grade two",DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","mismatch","Grade ^X two","Grade two",DIFFERS]]]])
+        );
+        assert!(!d.passed());
+    }
+
+    /// v1's "23" reads as a number, so it is no text value: the source's text is only in the source
+    /// there. A caret alone is text, so "2^3" is not "23".
+    #[test]
+    fn a_caret_alone_is_text() {
+        let d = one_line("2^3", "23");
+        assert_eq!(
+            rows(&d),
+            json!([["P1","FXT01",0,"mismatch",null,[["result","mismatch","2^3","23",DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","only_disa","2^3",null,null]]]])
+        );
+        assert!(!d.passed());
+    }
+
+    #[test]
+    fn text_that_differs_still_fails() {
+        let d = one_line("^BBenign", "Malignant");
+        assert_eq!(
+            rows(&d),
+            json!([["P1","FXT01",0,"mismatch",null,[["result","mismatch","^BBenign","Malignant",DIFFERS],["observation_desc","match","FXT01","FXT01",null],["text_value","mismatch","^BBenign","Malignant",DIFFERS]]]])
+        );
+        assert!(!d.passed());
+    }
+
+    /// The pairing reads the `result` field, so setting a mark aside can change which v1 row a line
+    /// meets. With the mark, the first line matched no v1 row and took the first one, and both
+    /// pairs failed. Without it, it meets v1's second row, and the second line meets the first.
+    #[test]
+    fn a_mark_set_aside_can_change_which_v1_row_a_line_meets() {
+        let d = run(
+            &[line(0, "Smear ^Bnegative"), line(1, "Smear positive")],
+            vec![v1("P1", 1.0, 1.0, "FXT01", Some("Smear positive")), v1("P1", 1.0, 2.0, "FXT01", Some("Smear negative"))],
+        );
+        let (s1, s2, n, p) = ("Smear ^Bnegative", "Smear positive", "Smear negative", "Smear positive");
+        assert_eq!(
+            rows(&d),
+            json!([
+                ["P1","FXT01",0,"match",null,[["result","match",s1,n,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s1,n,null]]],
+                ["P1","FXT01",1,"match",null,[["result","match",s2,p,null],["observation_desc","match","FXT01","FXT01",null],["text_value","match",s2,p,null]]]
+            ])
+        );
+        let obx: Vec<Option<f64>> = d.observations.iter().map(|o| o.v1.as_ref().and_then(|v| v.obx_set_id)).collect();
+        assert_eq!(obx, vec![Some(2.0), Some(1.0)]);
+        assert!(d.passed());
+    }
+
+    /// Only a text line (type 5 or 6) has its marks set aside, and only on the source side.
+    #[test]
+    fn a_mark_is_set_aside_only_in_a_text_line_and_only_on_the_source_side() {
+        // A coded result (type 4) holding a mark is compared as it is.
+        let coded = run(&[obs("P1", 0, "FXC01", 4, ObsValue::Text("^BPositive".into()), "", None)], vec![v1("P1", 1.0, 1.0, "FXC01", Some("Positive"))]);
+        assert_eq!(rows(&coded)[0][5][0], json!(["result", "match", "^BPositive", "Positive", "substring match"]));
+        // A mark in v1's text is not set aside: "Smear" is inside "^BSmear" only as it stands.
+        let v1_mark = one_line("Smear negative", "Smear ^Bnegative");
+        assert_eq!(rows(&v1_mark)[0][5][0], json!(["result", "mismatch", "Smear negative", "Smear ^Bnegative", DIFFERS]));
+        // A graphic result (type 6) is a text line too.
+        let graphic = run(&[obs("P1", 0, "FXT01", 6, ObsValue::Text("A ^Ibig^S one".into()), "", None)], vec![v1("P1", 1.0, 1.0, "FXT01", Some("A big one"))]);
+        assert!(graphic.passed());
     }
 
     #[test]

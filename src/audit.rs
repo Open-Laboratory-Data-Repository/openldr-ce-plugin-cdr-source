@@ -1,5 +1,6 @@
 //! The audit: 18 rules that look at one decoded request and report what is wrong with it, and
-//! the decision to hold the request back.
+//! the decision to hold the request back. Three findings are not the toolchain's: the dates out of
+//! order, the birth dates the age does not confirm, and the format marks in text results.
 //!
 //! Ported from cdr-toolchain `apps/cli/src/audit/detector.ts` and `apps/cli/src/audit/types.ts`.
 //! Message texts are copied from the TypeScript character for character, except four that named
@@ -10,14 +11,16 @@ use crate::audit_vocab::{
     is_invalid_decoded_sentinel, is_microscopy_count_param, is_microscopy_panel, is_numeric_type_char, is_unrealistic_numeric,
     is_valid_microscopy_count, kinds_compatible, list_control_chars,
 };
+use crate::check_results::is_text_line;
 use crate::codebook::Codebook;
 use crate::dates::{date_parse, fixed_digits, time_value, DAY_MS};
 use crate::observations::{flatten, js_string, parse_number, rejection, supersede, Obs, ObsValue, Superseded};
 use crate::payload::{order_row_times, payload_time, run_keys, OrderRowTimes};
 use crate::request::{js_number, BirthDatesDisagree, Request};
 use crate::site::SiteProfile;
-use crate::text::js_trim;
+use crate::text::{format_marks, js_trim};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -441,6 +444,31 @@ fn result_formats(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
     out
 }
 
+/// Not in the toolchain (catalogue A21). A text line (`is_text_line`: a kept text result of type 5
+/// or 6) whose value holds a format mark (`format_marks` in `src/text.rs`): one info finding for
+/// the request, after the result findings. Its details hold the number of such lines and the marks
+/// seen, sorted, each once. It names no value and never holds the request. The text keeps its marks.
+fn result_format_marks(input: &Inputs) -> Vec<Anomaly> {
+    let mut lines = 0usize;
+    let mut seen = BTreeSet::new();
+    for o in input.observations.iter().filter(|o| is_text_line(o)) {
+        let (_, marks) = format_marks(&o.value_str);
+        if !marks.is_empty() {
+            lines += 1;
+            seen.extend(marks);
+        }
+    }
+    if lines == 0 {
+        return Vec::new();
+    }
+    vec![anomaly(
+        "result_text_format_marks",
+        Severity::Info,
+        format!("{lines} result line(s) hold format marks."),
+        details(vec![("lines", Value::from(lines)), ("marks", strings(&seen.into_iter().collect::<Vec<_>>()))]),
+    )]
+}
+
 /// `detectPatientAnomalies` at `detector.ts:210-272`: rules 16, 17 and 18.
 fn patient(input: &Inputs) -> Vec<Anomaly> {
     let mut out = Vec::new();
@@ -495,6 +523,7 @@ fn detect(input: &Inputs, cb: &Codebook) -> Vec<Anomaly> {
     out.extend(empty_record(input, cb));
     out.extend(superseded_iterations(input, cb));
     out.extend(result_formats(input, cb));
+    out.extend(result_format_marks(input));
     out.extend(patient(input));
     out.extend(dates_out_of_order(input));
     out.extend(birth_dates_disagree(input));
@@ -1409,6 +1438,82 @@ mod tests {
         // None noted, no finding.
         i.birth_dates_disagree = None;
         assert_eq!(classes(&run(&i)), vec!["dob_future_dated", "dob_after_specimen_date", "dates_out_of_order"]);
+    }
+
+    // ---- format marks in text results (`format-marks`) ----
+
+    #[test]
+    fn a_request_with_marks_gets_one_info_finding() {
+        let mut i = clean();
+        i.observations = vec![
+            obs("PNO", "T01", ObsValue::Text("Smear ^Bnegative^S".into()), '\u{5}'),
+            text("PNO", "T02", "^BDiagnosis"),
+            obs("PNO", "T03", ObsValue::Text("Plain words".into()), '\u{5}'),
+            // A coded result is not a text line, so its mark is neither counted nor seen.
+            obs("PNO", "C01", ObsValue::Text("^IPositive".into()), '\u{4}'),
+        ];
+        let a = only(&i, "result_text_format_marks", Severity::Info, NONE, &["lines", "marks"]);
+        assert_eq!(a.to_json(), json!({
+            "class": "result_text_format_marks", "severity": "info",
+            "message": "2 result line(s) hold format marks.",
+            "details": { "lines": 2, "marks": ["^B", "^S"] },
+        }));
+        // An info finding never holds the request.
+        let anomalies = run(&i);
+        let report = AuditReport {
+            lab_number: "L1".into(),
+            request_id: "PXL1".into(),
+            scanned_panels: 1,
+            scanned_observations: 4,
+            max_severity: max_severity(&anomalies),
+            anomalies,
+        };
+        assert_eq!(report.max_severity, Some(Severity::Info));
+        assert!(!report.held());
+        assert!(!report.specimen_mismatch_with_results());
+        // The stored values keep their marks.
+        assert_eq!(i.observations[0].value, ObsValue::Text("Smear ^Bnegative^S".into()));
+        // Each mark once, sorted; one line with three marks is one line.
+        i.observations = vec![text("PNO", "T01", "^S^I^S x ^B")];
+        let a = only(&i, "result_text_format_marks", Severity::Info, NONE, &["lines", "marks"]);
+        assert_eq!((a.message.as_str(), &a.details["lines"], &a.details["marks"]), ("1 result line(s) hold format marks.", &json!(1), &json!(["^B", "^I", "^S"])));
+    }
+
+    #[test]
+    fn a_request_without_marks_gets_no_finding() {
+        let mut i = clean();
+        i.observations = vec![
+            text("PNO", "T01", "Plain words"),
+            text("PNO", "T02", "Grade ^X two, 2^3, ^b lower case"),
+            obs("PNO", "C01", ObsValue::Text("^BPositive".into()), '\u{4}'),
+            number("PNO", "N01", 5.0),
+        ];
+        assert!(run(&i).is_empty(), "{:#?}", run(&i));
+    }
+
+    /// The finding follows the result findings and comes before the patient findings, the dates
+    /// finding and the birth dates finding, as `detect` runs the rules.
+    #[test]
+    fn the_format_marks_finding_comes_after_the_result_findings() {
+        let mut i = clean();
+        i.observations = vec![text("PNO", "T01", "Z\u{1}Z"), text("PNO", "T02", "^BDiagnosis")];
+        i.sex = Some("X".into());
+        i.dob_raw = Some("01/01/2030".into());
+        i.received_at_raw = Some("03/05/2019 09:20".into());
+        i.registered_at_raw = Some("03/05/2019 08:15".into());
+        i.birth_dates_disagree = Some(BirthDatesDisagree { dates: vec!["2017-01-01".into(), "2018-06-01".into()], age_days: Some(300) });
+        assert_eq!(
+            classes(&run(&i)),
+            vec![
+                "result_contains_control_chars",
+                "result_text_format_marks",
+                "dob_future_dated",
+                "dob_after_specimen_date",
+                "sex_code_invalid",
+                "dates_out_of_order",
+                "birth_dates_disagree"
+            ]
+        );
     }
 
     #[test]

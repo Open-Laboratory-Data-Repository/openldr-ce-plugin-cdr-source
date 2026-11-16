@@ -411,6 +411,69 @@ mod tests {
     }
 
     #[test]
+    fn the_stored_value_keeps_its_marks() {
+        // The `result-text-match` check fixture. Its FXT01 text slot is the run's third, so frame
+        // 4; a made-up text row for that frame replaces the slot's own text. The twin holds the
+        // same words without the marks.
+        let f = check_fixtures().into_iter().find(|(n, _)| n == "result-text-match").unwrap().1;
+        let mut input = check_input(&f);
+        let marked = "Smear ^Bnegative^S";
+        let mut b = vec![0u8; 16];
+        b[..5].copy_from_slice(b"ZZPRE");
+        b.extend_from_slice(marked.as_bytes());
+        let key = input["keys"][0].clone();
+        input["rows"]["texts"].as_array_mut().unwrap().push(json!({ "__key": key, "TESTCODE": "FXP01", "TESTINDEX": 1, "FRAMEREF": 4, "TXT1DATA_STATUS": b64(&b) }));
+        for r in input["twins"]["results"].as_array_mut().unwrap() {
+            if r["LIMSObservationCode"] == "FXT01" {
+                r["LIMSRptResult"] = json!("Smear negative");
+            }
+        }
+
+        let options = parse_decode_options(&input["options"]).unwrap();
+        let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+        let cb = Codebook::from_rows(&input["dictionaries"], options.site.limits).unwrap();
+        let req = decode_request(input["keys"][0].as_str().unwrap(), &PageRows::new(&input["rows"]), &dict).unwrap();
+        let request = req.to_toolchain_json();
+        let item = request["TestResults"][0]["ORDER"]["ORDERS"].as_array().unwrap().iter().find(|i| i["Code"] == "FXT01").unwrap().clone();
+        assert_eq!(item["Value"], json!(marked));
+
+        let now = input["now"].as_str().unwrap();
+        let report = audit(&req, &options.prefix, &cb, options.site, parse_now(now).unwrap());
+        let ctx = PayloadCtx { opts: &options, cb: &cb, audit: Some(&report), now_iso: now };
+        let payload = to_payload(&req, &ctx);
+        let result = payload["lab_results"].as_array().unwrap().iter().find(|r| r["observation_code"]["concept_code"] == "FXT01").unwrap().clone();
+        assert_eq!((&result["result_value"], &result["text_value"]), (&json!(marked), &json!(marked)));
+        let list = resources(&req, &payload, &ctx).unwrap();
+        let obs = list.iter().find(|r| r["resourceType"] == "Observation" && r["code"]["coding"][0]["code"] == "FXT01").unwrap();
+        assert_eq!(obs["valueString"], json!(marked));
+        // The finding names the line count and the marks, and the payload's block carries it.
+        let finding = json!({ "class": "result_text_format_marks", "severity": "info", "message": "1 result line(s) hold format marks.", "details": { "lines": 1, "marks": ["^B", "^S"] } });
+        assert!(payload["data_quality"]["anomalies"].as_array().unwrap().contains(&finding));
+
+        // The check sets the marks aside and passes. The finding is info: the request is held or
+        // labelled exactly as the same request with no mark in its text (this fixture's rules
+        // hold it for an error of their own).
+        let out = source_decode(&input).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!(g["check"]["status"], json!("passed"));
+        assert!(g["findings"].as_array().unwrap().contains(&finding));
+        let mut plain = input.clone();
+        let mut b = vec![0u8; 16];
+        b[..5].copy_from_slice(b"ZZPRE");
+        b.extend_from_slice(b"Smear negative");
+        plain["rows"]["texts"].as_array_mut().unwrap().last_mut().unwrap()["TXT1DATA_STATUS"] = json!(b64(&b));
+        let plain_out = source_decode(&plain).unwrap();
+        let p = &groups(&plain_out)[0];
+        assert!(!p["findings"].as_array().unwrap().iter().any(|x| x["class"] == "result_text_format_marks"));
+        assert_eq!((&g["held"], &g["label"]), (&p["held"], &p["label"]));
+        let mut without = g["findings"].as_array().unwrap().clone();
+        without.retain(|x| x != &finding);
+        assert_eq!(&json!(without), &p["findings"]);
+        // A row that matches is not returned.
+        assert!(!g["check"]["results"]["rows"].as_array().unwrap().iter().any(|r| r["param_code"] == "FXT01"));
+    }
+
+    #[test]
     fn one_group_per_key_in_the_order_given() {
         let input = page(&["plain-numeric", "two-runs", "no-test-rows"]);
         let out = source_decode(&input).unwrap();
