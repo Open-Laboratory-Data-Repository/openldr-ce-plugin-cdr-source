@@ -112,9 +112,15 @@ fn datetime_value(raw: &[char], ds: usize, de: usize, ts: usize, te: usize) -> O
 
 /// `DisaDateOfBirthOrAgeValue`: the collected time minus the age stored at 414, 416 and 418.
 /// A byte the record is too short to hold counts as 0, as `charCodeAt` giving NaN does.
+/// With no age stored there is no date of birth.
 fn dob_or_age(raw: &[char]) -> String {
     let byte = |i: usize| raw.get(i).map(|&c| c as i64).unwrap_or(0);
     let (years, days, hours) = (byte(414), byte(416), byte(418));
+    // The toolchain (packages/disalab/src/lib/core.ts:190) gives the collected date itself when
+    // all three are 0; this gives none on purpose.
+    if years == 0 && days == 0 && hours == 0 {
+        return String::new();
+    }
     let mut v = substring(raw, 159, 163).to_vec();
     v.extend_from_slice(substring(raw, 163, 165));
     let Some(mut c) = long_datetime(&v) else {
@@ -412,8 +418,8 @@ mod tests {
         let mut parts = collected.to_vec();
         parts.extend_from_slice(&[(414, &[1]), (416, &[2]), (418, &[11])]);
         assert_eq!(registration(&rec(670, &parts)).dob_age, "02/26/2019");
-        // No offsets: the collected date itself.
-        assert_eq!(registration(&rec(670, &collected)).dob_age, "03/01/2020");
+        // No offsets: no date of birth (the toolchain gives the collected date itself).
+        assert_eq!(registration(&rec(670, &collected)).dob_age, "");
     }
 
     #[test]
@@ -421,8 +427,8 @@ mod tests {
         // The bytes at 159 to 164, and the age in years at 414.
         let cases: [(&[u8], u8, &str, &str); 3] = [
             (&[0x0F, 0x06, 0xDE, 0x4E, 0x1E, 0x0A], 30, "06/15/20190 10:30", "06/15/20160"),
-            (&[0xFF; 6], 0, "11/10/65556 15:15", "11/10/65556"),
-            (&[0x0F, 0x06, 0xDB, 0x00, 0x1E, 0x0A], 0, "06/15/219 10:30", "06/15/219"),
+            (&[0xFF; 6], 1, "11/10/65556 15:15", "11/10/65555"),
+            (&[0x0F, 0x06, 0xDB, 0x00, 0x1E, 0x0A], 1, "06/15/219 10:30", "06/15/218"),
         ];
         for (bytes, years, collected, dob_age) in cases {
             let r = registration(&rec(670, &[(159, bytes), (414, &[years])]));
@@ -461,6 +467,27 @@ mod tests {
         let r = registration(&rec(670, &[(126, &D_2018_09_13)]));
         assert_eq!(r.registered.as_deref(), Some("09/13/2018 00:00"));
         assert!(r.collected.is_none() && r.received_in_lab.is_none());
+    }
+
+    #[test]
+    fn no_stored_age_gives_no_date_of_birth() {
+        let collected = [(159, &[4u8, 3, 0xE3, 0x07][..]), (163, &[0, 10][..])];
+        // Collected 03/04/2019 10:00 and bytes 414, 416 and 418 zero: no date of birth.
+        let r = registration(&rec(670, &collected));
+        assert_eq!(r.collected.as_deref(), Some("03/04/2019 10:00"));
+        assert_eq!(r.dob_age, "");
+        // An age of 30 years still gives a date of birth.
+        let mut parts = collected.to_vec();
+        parts.push((414, &[30]));
+        assert_eq!(registration(&rec(670, &parts)).dob_age, "03/04/1989");
+        // Byte 417 is not one of the three, so it does not count as an age.
+        let mut parts = collected.to_vec();
+        parts.push((417, &[40]));
+        assert_eq!(registration(&rec(670, &parts)).dob_age, "");
+        // A zero-time collected date with no age gives none either.
+        let r = registration(&rec(670, &[(159, &[4, 3, 0xE3, 0x07])]));
+        assert_eq!(r.collected.as_deref(), Some("03/04/2019 00:00"));
+        assert_eq!(r.dob_age, "");
     }
 
     /// 80 header bytes, then the given payload.

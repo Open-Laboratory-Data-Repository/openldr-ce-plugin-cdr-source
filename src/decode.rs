@@ -297,7 +297,7 @@ mod tests {
         let out = source_decode(&page(&[&name])).unwrap();
         let g = &groups(&out)[0];
         assert_eq!(g["held"], json!(false));
-        assert_eq!(g["resources"], marked(&f["expected"]["fhir"]["resources"], "unchecked"));
+        assert_eq!(g["resources"], marked(&crate::fixture_overrides::expected(&name, "fhir", &f)["resources"], "unchecked"));
         assert!(!g["resources"].as_array().unwrap().is_empty());
         assert!(g.as_object().unwrap().get("error").is_none());
     }

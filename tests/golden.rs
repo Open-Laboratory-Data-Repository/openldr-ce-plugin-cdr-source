@@ -413,7 +413,7 @@ fn a_request_with_only_a_registration_row_decodes() {
         assert_eq!(input["rows"][detail], json!([]), "{detail}");
     }
     let rows = json!({ "registration": input["rows"]["registration"].clone() });
-    let d = check("no-test-rows", "ZZFIX00008", &rows, &input["dictionaries"], &f["expected"]["request"]);
+    let d = check("no-test-rows", "ZZFIX00008", &rows, &input["dictionaries"], &expected_request("no-test-rows", &f));
     assert!(d.is_none(), "{d:?}");
     let dict = Dictionaries::from_rows(&input["dictionaries"]).unwrap();
     let r = decode_request("ZZFIX00008", &PageRows::new(&rows), &dict).unwrap();
@@ -768,4 +768,30 @@ fn a_date_with_no_time_moves_the_paths_the_real_data_check_allows() {
         let from = &moved[&(stage.to_string(), path.to_string())];
         assert!(from.is_subset(&damaged), "{stage} {path} moved in {from:?}");
     }
+}
+
+#[test]
+fn no_stored_age_moves_the_paths_the_real_data_check_allows() {
+    // Each fixture with a no-age-no-birth-date operation, against its expected value with only the
+    // other faults' operations applied: every path that differs from the plugin's value.
+    let fault = "no-age-no-birth-date";
+    let mut shown = BTreeSet::new();
+    let mut moved_fixtures = 0;
+    for (name, f) in fixtures() {
+        let ops = overrides_for(&name).unwrap();
+        if !ops.iter().any(|op| op["fault"] == fault) {
+            continue;
+        }
+        moved_fixtures += 1;
+        let others: Vec<Value> = ops.into_iter().filter(|op| op["fault"] != fault).collect();
+        for (stage, build) in BUILDS {
+            let mut e = f["expected"][stage].clone();
+            apply_overrides(&mut e, &others, stage).unwrap();
+            for p in moved(&e, &build(&f["input"]).unwrap()) {
+                shown.insert((stage.to_string(), generic(&p)));
+            }
+        }
+    }
+    assert_eq!(moved_fixtures, 44, "fixtures this fix moves");
+    assert_eq!(allowed_paths(fault), shown);
 }

@@ -573,6 +573,48 @@ test('layer 3 counts, over the requests the tool failed, each request field not 
   assert.match(none.stdout, /requests the tool failed: 0\n  by request field that is not a match:\n    none\n  with a result mismatch: 0\n  with a result only in v1: 0/);
 });
 
+/** A record with a collected date and time and no stored age: 414, 416 and 418 are 0. */
+const NO_AGE = regRecord([[159, MARCH_4], [163, [5, 7]]]);
+
+test('no-age-no-birth-date: the date of birth the tool took from the collected date is gone', () => {
+  const ts = { CollectedDateTime: '03/04/2019 07:05', DobAge: '03/04/2019' };
+  const run = (tool, births, reg) => compareWith(runWithDict([{ key: 'ZZFIX00001', ts: tool, rs: { ...tool, DobAge: null }, births, reg }], { stage: 'request' }), ownAllowed);
+  const ok = run(ts, 0, NO_AGE);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed no-age-no-birth-date: requests 1, fields 1/);
+  // A date of birth that is not the collected date.
+  assert.equal(run({ ...ts, DobAge: '03/04/1989' }, 0, NO_AGE).status, 1);
+  // A birth row, or a stored age in any of the three bytes.
+  assert.equal(run(ts, 1, NO_AGE).status, 1);
+  for (const at of [414, 416, 418]) assert.equal(run(ts, 0, regRecord([[159, MARCH_4], [163, [5, 7]], [at, [2]]])).status, 1, String(at));
+  // Byte 417 is not one of the three.
+  assert.equal(run(ts, 0, regRecord([[159, MARCH_4], [163, [5, 7]], [417, [2]]])).status, 0);
+  // No registration row.
+  assert.equal(run(ts, 0, undefined).status, 1);
+});
+
+test('no-age-no-birth-date: the payload values from that date are gone, and so are the findings that read it', () => {
+  const finding = (cls) => ({ class: cls, severity: 'error', message: `made up ${cls}`, details: { dob_raw: '03/04/2019' } });
+  const other = { class: 'orphan_ordered_panel', severity: 'warn', message: 'made up', details: {} };
+  const ts = {
+    patient: { date_of_birth: '2019-03-04', patient_data: { age_years_at_received: 0 } },
+    isolates: [{ patient_age_days: 1 }],
+    data_quality: { anomalies: [other, finding('dob_future_dated'), finding('dob_after_specimen_date')] },
+  };
+  const rs = { patient: { date_of_birth: null, patient_data: {} }, isolates: [{ patient_age_days: null }], data_quality: { anomalies: [other] } };
+  const ok = compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs, reg: NO_AGE }]), ownAllowed);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /allowed no-age-no-birth-date: requests 1, fields 13/);
+  // A finding that does not read the date of birth goes too: not this fault.
+  const lost = { ...rs, data_quality: { anomalies: [] } };
+  const bad = compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs: lost, reg: NO_AGE }]), ownAllowed);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stdout, /differs 1 of 1  \.data_quality\.anomalies\[#len\] /);
+  // The plugin has a date of birth.
+  const kept = { ...rs, patient: { date_of_birth: '2019-03-05', patient_data: {} } };
+  assert.equal(compareWith(runWithDict([{ key: 'ZZFIX00001', ts, rs: kept, reg: NO_AGE }]), ownAllowed).status, 1);
+});
+
 test('layer 3 counts, under the requests the tool failed and the plugin passed, each field that became a match', () => {
   const failed = (fields) => ({ ...verdict(false), request: { fields: fields.map(([field, status]) => ({ field, status })), summary: {} } });
   const passed = (fields) => ({ ...verdict(true), request: { fields: fields.map((field) => ({ field, status: 'match' })), summary: {} } });

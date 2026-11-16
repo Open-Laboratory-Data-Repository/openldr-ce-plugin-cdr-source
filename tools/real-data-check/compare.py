@@ -17,7 +17,7 @@ the rule of that entry's fault, in RULES below, holds for the field's two values
 differing fields are all allowed counts as allowed. Without the argument nothing is allowed. A file
 that is not such a list, or that names a fault with no rule, exits with 2. The context-9-to-13
 rule reads <dir>/dict.json, and exits with 2 when that file cannot be read. The date-with-no-time
-rule reads each request's registration record in <dir>/raw.ndjson.
+and no-age-no-birth-date rules read each request's registration record in <dir>/raw.ndjson.
 
 A twin run (dump-twins.mjs) is one where a ts.ndjson line has a `check` stage or
 <dir>/rs-check.ndjson exists. It compares two more blocks. `check_alone` compares the tool's
@@ -291,6 +291,46 @@ def date_with_no_time(f):
     return False
 
 
+# The two findings that read the date of birth (`detector.ts:210-250`).
+DOB_FINDINGS = {'dob_future_dated', 'dob_after_specimen_date'}
+FINDING_LISTS = ('.anomalies', '.data_quality.anomalies')
+
+
+def findings(flat, base):
+    """The items of the list at `base` in a stage's flat fields, in order, each as {rest of the
+    path: value}."""
+    n = flat.get(base + '[#len]', 0)
+    out = [{} for _ in range(n)] if kind(n) == 'number' else []
+    for p, v in flat.items():
+        m = re.match(re.escape(base) + r'\[(\d+)\](.*)', p)
+        if m and int(m[1]) < len(out):
+            out[int(m[1])][m[2]] = v
+    return out
+
+
+def no_age_no_birth_date(f):
+    """On a request with no birth row and no stored age: the date of birth the tool took from the
+    collected date, and what it worked out from it, are gone. A finding list differs only by the
+    findings that read the date of birth, which the tool had and the plugin has not."""
+    if not (f.no_age and f.births == 0):
+        return False
+    for base in FINDING_LISTS:
+        if f.generic.startswith(base + '['):
+            tool = findings(f.tool, base)
+            kept = [x for x in tool if x.get('.class') not in DOB_FINDINGS]
+            return len(kept) < len(tool) and kept == findings(f.plugin, base)
+    gone = f.b is None or f.b is MISSING
+    name = name_of(f.generic)
+    if name == 'DobAge':
+        collected = f.tool.get('.CollectedDateTime')
+        return gone and isinstance(f.a, str) and isinstance(collected, str) and collected.split(' ')[0] == f.a
+    if name in BIRTH_DERIVED or name == 'dob_or_age_raw':
+        return gone and f.a is not None and f.a is not MISSING
+    if f.generic == '.patient.patient_data{#len}':
+        return f.a is MISSING and f.b == 0
+    return False
+
+
 # The four clauses the fix rewrote, old then new: the plan's Task 6 table.
 CLAUSES = [
     (
@@ -374,6 +414,7 @@ RULES = {
     'organism-stems': organism_stems,
     'context-9-to-13': context_9_to_13,
     'date-with-no-time': date_with_no_time,
+    'no-age-no-birth-date': no_age_no_birth_date,
 }
 
 # The contexts the fix reads as a context: 9 to 13 and 160, the bytes a JavaScript trim strips.
