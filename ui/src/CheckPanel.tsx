@@ -448,6 +448,10 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             ) : null}
             {/* The options a person most needs to see are shown on a phone too (I1). */}
             <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground" data-testid="check-run-context">
+              <div className="flex flex-wrap gap-x-2">
+                <dt>{t('options.kind')}</dt>
+                <dd className="m-0 font-medium text-foreground [overflow-wrap:anywhere]">{t(v1 ? 'options.kind.openldrV1' : 'options.kind.labSystem')}</dd>
+              </div>
               {(v1 ? (['tz'] as const) : (['labCode', 'tz'] as const)).map((key) => (
                 <div key={key} className="flex flex-wrap gap-x-2">
                   <dt>{t(`check.opt.${key}`)}</dt>
@@ -467,7 +471,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             {exportFailed ? <Note tone="error" testId="check-export-error">{t('export.failed')}</Note> : null}
 
           </div>
-          <LaboratoryBrowser key={sourceId} run={run} shown={shown} />
+          <LaboratoryBrowser key={sourceId} run={run} shown={shown} v1={v1} />
         </section>
       ) : null}
       <Sheet open={sourceDetailsOpen && shown} onOpenChange={setSourceDetailsOpen}>

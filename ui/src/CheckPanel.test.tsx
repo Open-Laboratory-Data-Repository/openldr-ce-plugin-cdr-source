@@ -822,6 +822,8 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
     expect(byId('check-count-read').textContent).toMatch(/100/);
     expect(byId('check-count-held').textContent).toMatch(/8/);
     expect(within(byId('check-labels')).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Not compared: 92', 'Held by rules: 8']);
+    expect(byId('check-run-context').textContent).toContain('KindOpenLDR v1');
+    expect(byId('check-labels-v1').textContent).toBe('An OpenLDR v1 source is not compared.');
   });
 
   it('says in French and Portuguese that it is not compared', async () => {
@@ -894,6 +896,8 @@ describe('the Check tab: the final fix wave', () => {
     const line = byId('check-run-context');
     expect(line.textContent).toContain('TDS');
     expect(line.textContent).toContain('+03:00');
+    expect(line.textContent).toContain('KindLab system');
+    expect(screen.queryByTestId('check-labels-v1')).toBeNull();
     expect(line.className.split(/\s+/)).not.toContain('hidden');
   });
 

@@ -27,7 +27,7 @@ const nameOf = (laboratory: CheckLaboratory) => laboratory.code === null
 const labCount = (n: number) => (n === 1 ? t('check.lab.countOne') : t('check.lab.count', { n: formatNumber(n) }));
 
 /** Uses reported laboratory groups only. Decode settings cannot identify a request's laboratory. */
-export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?: boolean }) {
+export function LaboratoryBrowser({ run, shown = true, v1 = false }: { run: CheckRun; shown?: boolean; v1?: boolean }) {
   // Opens on All laboratories: the run's own counts. A laboratory is chosen from there.
   const [selected, setSelected] = useState<string | null>(null);
   const [sheetQuery, setSheetQuery] = useState('');
@@ -97,6 +97,7 @@ export function LaboratoryBrowser({ run, shown = true }: { run: CheckRun; shown?
           <Divider className="shrink-0 md:-mx-6" />
           <section className="flex shrink-0 flex-col gap-4">
             <h3 className="text-sm font-medium" data-testid="check-labels-heading">{t('check.labelsHeading')}</h3>
+            {v1 ? <p className="m-0 text-sm text-muted-foreground" data-testid="check-labels-v1">{t('check.v1NotCompared')}</p> : null}
             <ul className="m-0 flex list-none flex-col gap-4 p-0" data-testid="check-labels">
               {labels.map(([label, value]) => (
                 <li key={label} data-testid={`check-label-${label}`} className="flex flex-col gap-1.5 text-sm">

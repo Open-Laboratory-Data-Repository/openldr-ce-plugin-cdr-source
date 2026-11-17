@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
+import { LaboratoryBrowser } from './LaboratoryBrowser';
 import { resetLocale } from './i18n';
 import { checkRun, copyRun, setupFake } from './testing/fake';
 
@@ -150,5 +151,15 @@ describe('laboratory browser', () => {
     await waitFor(() => expect(screen.getByTestId('check-lab-current').textContent).toBe('All laboratories'));
     expect(screen.getByTestId('check-count-read').textContent).toContain('30');
     await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+  });
+
+  it('says a v1 run is not compared only when the breakdown shows', () => {
+    const withLabels = checkRun({ status: 'completed', counts: { ...counts(30, 22, 6, 2), labels: { unchecked: 24, held_rules: 6 } } });
+    const { unmount } = render(<LaboratoryBrowser run={withLabels} v1 />);
+    expect(screen.getByTestId('check-labels-v1').textContent).toBe('An OpenLDR v1 source is not compared.');
+    unmount();
+    const none = checkRun({ status: 'completed', counts: { ...counts(30, 22, 6, 2), labels: {} } });
+    render(<LaboratoryBrowser run={none} v1 />);
+    expect(screen.queryByTestId('check-labels-v1')).toBeNull();
   });
 });
