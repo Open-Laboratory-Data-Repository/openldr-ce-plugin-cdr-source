@@ -67,7 +67,9 @@ export function setupFake({ copies = [], check = {}, copy = {}, locale, files }:
     ...check,
   };
   (o.imports as unknown as { check: FakeCheck }).check = fake;
+  // The SDK's mock always has `files`. A test that gives none is a CE without file saving.
   if (files) (o as unknown as { files: FakeFiles }).files = files;
+  else delete (o as unknown as { files?: unknown }).files;
   (window as unknown as { openldr: unknown }).openldr = o;
   return o;
 }
