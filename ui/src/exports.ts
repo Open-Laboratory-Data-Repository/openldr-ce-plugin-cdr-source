@@ -25,12 +25,17 @@ export const summaryHeader = () => [t('export.col.item'), t('export.col.value')]
 export function summaryRows(run: CheckRun, nameOfCopy: (copyId: string) => string): string[][] {
   const counts = run.counts ?? null;
   const rows: string[][] = COUNT_KEYS.map((k) => [t(`check.count.${k}`), String(counts?.[k] ?? 0)]);
-  for (const [label, n] of orderedLabels(counts?.labels ?? {})) rows.push([labelName(label), String(n)]);
+  // A v1 source is never compared, so "Not compared" would only restate its size.
+  const v1 = run.options?.kind === 'openldr-v1';
+  for (const [label, n] of orderedLabels(counts?.labels ?? {})) {
+    if (v1 && label === 'unchecked') continue;
+    rows.push([labelName(label), String(n)]);
+  }
   rows.push([t('export.status'), checkStatusName(run.status)]);
   rows.push([t('export.started'), run.startedAt ?? '']);
   rows.push([t('export.finished'), run.finishedAt ?? '']);
   rows.push([t('export.sourceCopy'), nameOfCopy(run.copyId)]);
-  rows.push([t('export.referenceCopy'), run.referenceCopyId ? nameOfCopy(run.referenceCopyId) : t('check.noReference')]);
+  rows.push([t('export.referenceCopy'), run.referenceCopyId ? nameOfCopy(run.referenceCopyId) : t(v1 ? 'check.referenceNotApplicable' : 'check.noReference')]);
   for (const [key, value] of Object.entries(run.options ?? {})) {
     rows.push([t('export.option', { name: OPTION_NAMES[key] ? t(OPTION_NAMES[key]!) : key }), optionValue(key, String(value))]);
   }

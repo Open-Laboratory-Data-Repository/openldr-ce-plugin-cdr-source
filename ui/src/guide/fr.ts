@@ -119,7 +119,7 @@ export const fr: Guide = {
         { para: ['La ', { ui: 'check.labelsHeading' }, ' classe les demandes selon ce que la vérification a trouvé :'] },
         { terms: [
           { term: [{ ui: 'label.passed' }], text: ['Les règles n’ont trouvé aucune erreur, et la demande correspond à la référence.'] },
-          { term: [{ ui: 'label.unchecked' }], text: ['Les règles n’ont trouvé aucune erreur, et la demande est enregistrée. Elle n’a pas été comparée : le site n’a pas de référence, la source est OpenLDR v1, ou la référence n’a pas de demande correspondante.'] },
+          { term: [{ ui: 'label.unchecked' }], text: ['Les règles n’ont trouvé aucune erreur, et la demande est enregistrée. Elle n’a pas été comparée : le site n’a pas de référence, ou la référence n’a pas de demande correspondante.'] },
           { term: [{ ui: 'label.held_rules' }], text: ['Les règles du plugin ont trouvé une erreur dans la demande.'] },
           { term: [{ ui: 'label.held_check' }], text: ['La demande diffère de la référence.'] },
           { term: [{ ui: 'label.held_both' }], text: ['Les règles ont trouvé une erreur, et la demande diffère de la référence.'] },

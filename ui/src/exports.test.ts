@@ -78,3 +78,19 @@ describe('laboratories in the exports (P6)', () => {
     expect(withLaboratory('held-requests', null)).toBe('held-requests');
   });
 });
+
+describe('the summary of a v1 run', () => {
+  const base = { status: 'completed' as const, referenceCopyId: null, counts: { read: 100, saved: 100, held: 8, failed: 0, resources: {}, labels: { unchecked: 92, held_rules: 8 } } };
+  it('a v1 run’s summary has no Not compared row, and its reference reads Not applicable', () => {
+    const rows = summaryRows(checkRun({ ...base, options: { kind: 'openldr-v1', tz: '+03:00' } }), (id) => id);
+    expect(rows.find((r) => r[0] === 'Not compared')).toBeUndefined();
+    expect(rows).toContainEqual(['Held by rules', '8']);
+    expect(rows.filter((r) => r[1] === 'Not applicable')).toHaveLength(1);
+    expect(rows.some((r) => r[1] === 'This site has no reference')).toBe(false);
+  });
+  it('a run without a kind keeps the Not compared row and its no-reference wording', () => {
+    const rows = summaryRows(checkRun({ ...base, options: { tz: '+03:00' } }), (id) => id);
+    expect(rows).toContainEqual(['Not compared', '92']);
+    expect(rows.some((r) => r[1] === 'This site has no reference')).toBe(true);
+  });
+});

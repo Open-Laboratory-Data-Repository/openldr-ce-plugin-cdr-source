@@ -119,7 +119,7 @@ export const en: Guide = {
         { para: ['The ', { ui: 'check.labelsHeading' }, ' sorts the requests by what the check found:'] },
         { terms: [
           { term: [{ ui: 'label.passed' }], text: ['The rules found no error, and the request matches the reference.'] },
-          { term: [{ ui: 'label.unchecked' }], text: ['The rules found no error, and the request is saved. It was not compared: the site has no reference, the source is OpenLDR v1, or the reference has no matching request.'] },
+          { term: [{ ui: 'label.unchecked' }], text: ['The rules found no error, and the request is saved. It was not compared: the site has no reference, or the reference has no matching request.'] },
           { term: [{ ui: 'label.held_rules' }], text: ['The plugin’s rules found an error in the request.'] },
           { term: [{ ui: 'label.held_check' }], text: ['The request differs from the reference.'] },
           { term: [{ ui: 'label.held_both' }], text: ['The rules found an error, and the request differs from the reference.'] },

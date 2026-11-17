@@ -119,7 +119,7 @@ export const pt: Guide = {
         { para: ['A ', { ui: 'check.labelsHeading' }, ' separa os pedidos pelo que a verificação encontrou:'] },
         { terms: [
           { term: [{ ui: 'label.passed' }], text: ['As regras não encontraram nenhum erro, e o pedido é igual à referência.'] },
-          { term: [{ ui: 'label.unchecked' }], text: ['As regras não encontraram nenhum erro, e o pedido é guardado. Não foi comparado: o local não tem referência, a origem é OpenLDR v1, ou a referência não tem um pedido correspondente.'] },
+          { term: [{ ui: 'label.unchecked' }], text: ['As regras não encontraram nenhum erro, e o pedido é guardado. Não foi comparado: o local não tem referência, ou a referência não tem um pedido correspondente.'] },
           { term: [{ ui: 'label.held_rules' }], text: ['As regras do plugin encontraram um erro no pedido.'] },
           { term: [{ ui: 'label.held_check' }], text: ['O pedido é diferente da referência.'] },
           { term: [{ ui: 'label.held_both' }], text: ['As regras encontraram um erro, e o pedido é diferente da referência.'] },
