@@ -80,7 +80,7 @@ describe('laboratories in the exports (P6)', () => {
 });
 
 describe('the summary of a v1 run', () => {
-  const base = { status: 'completed' as const, referenceCopyId: null, counts: { read: 100, saved: 100, held: 8, failed: 0, resources: {}, labels: { unchecked: 92, held_rules: 8 } } };
+  const base = { status: 'completed' as const, referenceCopyId: null, counts: { read: 100, saved: 100, held: 8, failed: 0, resources: 0, labels: { unchecked: 92, held_rules: 8 } } };
   it('a v1 run’s summary has no Not compared row, and its reference reads Not applicable', () => {
     const rows = summaryRows(checkRun({ ...base, options: { kind: 'openldr-v1', tz: '+03:00' } }), (id) => id);
     expect(rows.find((r) => r[0] === 'Not compared')).toBeUndefined();
