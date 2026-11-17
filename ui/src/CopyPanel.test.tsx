@@ -1214,6 +1214,23 @@ describe('sources and one reference (P6)', () => {
       expect(start).not.toHaveBeenCalled();
     });
 
+    it('shows the could-not-read toast again on a second press that fails the same way', async () => {
+      let calls = 0;
+      // The list call takes a moment, as a real one does: the note is dropped, then set again ~100 ms later.
+      const list = vi.fn(async () => { calls += 1; if (calls === 1) return [src]; await pause(100); throw new Error('LIST_DOWN'); });
+      const start = await startReferenceOn(list as unknown as ReturnType<typeof staleThen>);
+      const note = 'The list of sources could not be read, so nothing was started. Try again.';
+      await findToast(note);
+      await waitFor(() => expect(byId('copy-starting').textContent).toBe(''));
+      sheetStart();
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      // Long enough for sonner to remove the dismissed toast: it waits two frames, then 200 ms.
+      // Short steps, so React draws between them; one long act would hold every draw to its end.
+      for (let i = 0; i < 10; i++) await act(() => pause(100));
+      expect(toastTexts().filter((t) => t.includes(note))).toHaveLength(1);
+      expect(start).not.toHaveBeenCalled();
+    });
+
     it('starts as before when the fresh list still allows it', async () => {
       const start = await startReferenceOn(staleThen([src], [src]));
       await waitFor(() => expect(start).toHaveBeenCalledTimes(1));

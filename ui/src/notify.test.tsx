@@ -53,6 +53,17 @@ describe('notify', () => {
     expect(screen.queryByText('B')).toBeNull();
   });
 
+  it('shows the toast again when the same message is dropped and set again while the old one closes', async () => {
+    const { rerender } = render(<><Toaster /><Lasting message="R" /></>);
+    await waitFor(() => expect(screen.getByText('R')).toBeTruthy());
+    rerender(<><Toaster /><Lasting message={null} /></>);
+    await act(() => new Promise((r) => setTimeout(r, 100)));
+    rerender(<><Toaster /><Lasting message="R" /></>);
+    await act(() => new Promise((r) => setTimeout(r, 400)));
+    expect(screen.getAllByText('R')).toHaveLength(1);
+    expect(shown()).toHaveLength(1);
+  });
+
   it('dismisses its lasting toast when the component goes away', async () => {
     const { rerender } = render(<><Toaster /><Lasting message="B" /></>);
     await waitFor(() => expect(screen.getByText('B')).toBeTruthy());
