@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Toaster } from '@/components/ui/sonner';
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { toast } from 'sonner';
 import { toastError, useErrorToast } from './notify';
+import { pressOutside } from './testing/ui';
 
 // Layer proven here: the toast module and the Toaster in jsdom. Not proven: the look in a live
 // CE iframe, or the host theme reaching the toast.
@@ -86,6 +88,45 @@ describe('notify', () => {
     act(() => document.documentElement.setAttribute('data-openldr-theme', 'dark'));
     await waitFor(() => expect(document.querySelector('[data-sonner-toaster]')?.getAttribute('data-sonner-theme')).toBe('dark'));
     document.documentElement.removeAttribute('data-openldr-theme');
+  });
+
+  describe('a toast over an open sheet', () => {
+    function Open({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+      useErrorToast('x', 'K');
+      return (
+        <Sheet open onOpenChange={onOpenChange}>
+          <SheetContent data-testid="sheet"><SheetTitle>Sheet</SheetTitle></SheetContent>
+        </Sheet>
+      );
+    }
+
+    it('takes pointer events, though the sheet turns them off on the page body', async () => {
+      render(<Toaster />);
+      act(() => toastError('P'));
+      await waitFor(() => expect(screen.getByText('P')).toBeTruthy());
+      expect((document.querySelector('[data-sonner-toaster]') as HTMLElement).style.pointerEvents).toBe('auto');
+    });
+
+    it('closes the toast, and keeps the sheet open, when its close button is pressed', async () => {
+      const onOpenChange = vi.fn();
+      render(<><Toaster /><Open onOpenChange={onOpenChange} /></>);
+      await waitFor(() => expect(screen.getByText('K')).toBeTruthy());
+      // Radix starts listening for a press outside a tick after the sheet opens.
+      await act(() => new Promise((r) => setTimeout(r, 10)));
+      act(() => pressOutside(document.querySelector('[data-sonner-toast] [data-close-button]') as HTMLElement));
+      await waitFor(() => expect(screen.queryByText('K')).toBeNull());
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(screen.getByTestId('sheet')).toBeTruthy();
+    });
+
+    it('still closes the sheet on a press outside both', async () => {
+      const onOpenChange = vi.fn();
+      render(<><Toaster /><Open onOpenChange={onOpenChange} /></>);
+      await waitFor(() => expect(screen.getByText('K')).toBeTruthy());
+      await act(() => new Promise((r) => setTimeout(r, 10)));
+      act(() => pressOutside(document.body));
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
   });
 
   describe('one toast for one message', () => {

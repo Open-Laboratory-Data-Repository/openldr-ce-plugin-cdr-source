@@ -1,4 +1,6 @@
-// Copied from openldr_ce apps/studio/src/components/ui/sheet.tsx at CE commit f324cc1b. Copied as it is: the page resolves @/ to ui/src, as the studio does.
+// Copied from openldr_ce apps/studio/src/components/ui/sheet.tsx at CE commit f324cc1b. The page
+// resolves @/ to ui/src, as the studio does. One change from CE: a press on a toast is not a press
+// outside the sheet, so pressing a toast (or its close button) does not close the sheet.
 import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
@@ -8,12 +10,15 @@ export const Sheet = DialogPrimitive.Root;
 export const SheetTrigger = DialogPrimitive.Trigger;
 export const SheetClose = DialogPrimitive.Close;
 
+/** A press or focus on a toast. The Toaster sits outside the sheet, so Radix counts it as outside. */
+const onToast = (e: Event) => e.target instanceof Element && e.target.closest('[data-sonner-toaster]') !== null;
+
 export const SheetContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   // hideOverlay: for a non-modal sheet (Sheet modal={false}) that sits beside the page while the
   // user keeps working in it, such as a plugin's side panel. No dimmed backdrop over the page.
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { hideClose?: boolean; hideOverlay?: boolean }
->(({ className, children, hideClose, hideOverlay, ...props }, ref) => (
+>(({ className, children, hideClose, hideOverlay, onPointerDownOutside, onInteractOutside, ...props }, ref) => (
   <DialogPrimitive.Portal>
     {hideOverlay ? null : <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40" />}
     <DialogPrimitive.Content
@@ -23,6 +28,8 @@ export const SheetContent = React.forwardRef<
         className,
       )}
       {...props}
+      onPointerDownOutside={(e) => { if (onToast(e)) e.preventDefault(); onPointerDownOutside?.(e); }}
+      onInteractOutside={(e) => { if (onToast(e)) e.preventDefault(); onInteractOutside?.(e); }}
     >
       {children}
       {!hideClose && (
