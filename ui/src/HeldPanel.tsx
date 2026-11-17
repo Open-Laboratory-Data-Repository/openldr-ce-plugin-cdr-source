@@ -366,9 +366,10 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             {page === null && !listError ? (
               <div data-testid="held-list-loading" className="flex min-h-[16rem] flex-1"><LoadingState label={t('loading')} className="min-h-[16rem] flex-1" /></div>
             ) : null}
-            {page !== null && rows.length === 0 ? (
+            {/* A list that failed to load says so here too, so the area is not blank once its toast is closed. */}
+            {(page !== null && rows.length === 0) || (page === null && listError) ? (
               <div data-testid="held-empty" className="flex min-h-[16rem] flex-1">
-                <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(filter === 'all' && labChosen === null ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
+                <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(page === null ? 'page.loadFailed' : filter === 'all' && labChosen === null ? 'held.empty' : 'held.emptyFiltered')}</StripedEmpty>
               </div>
             ) : null}
             {rows.length > 0 ? (
@@ -446,6 +447,9 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm">
             {open && !detail && !detailError ? (
               <div data-testid="held-detail-loading" className="min-h-[16rem]"><LoadingState label={t('held.detailLoading')} className="min-h-[16rem]" /></div>
+            ) : null}
+            {open && !detail && detailError ? (
+              <div data-testid="held-detail-failed" className="min-h-[8rem]"><StripedEmpty className="min-h-[8rem] p-4 text-center">{t('page.loadFailed')}</StripedEmpty></div>
             ) : null}
             {detail && !detail.item ? (
               <div data-testid="held-gone" className="min-h-[8rem]"><StripedEmpty className="min-h-[8rem] p-4 text-center">{t('held.gone')}</StripedEmpty></div>

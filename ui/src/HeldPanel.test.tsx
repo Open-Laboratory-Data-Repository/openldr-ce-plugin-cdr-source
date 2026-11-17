@@ -1026,6 +1026,23 @@ describe('the Held back tab shows its errors as toasts', () => {
     expect(screen.queryByTestId('held-detail-error')).toBeNull();
   });
 
+  it('says the tab could not load in the list area, not blank, when the list failed and the toast is closed', async () => {
+    await openHeld({ held: async () => { throw new Error('HELD_DOWN'); } });
+    await findToast('HELD_DOWN');
+    fireEvent.click(document.querySelector('[data-sonner-toast] [data-close-button]')!);
+    await waitFor(() => expect(toastTexts()).toHaveLength(0));
+    expect(pane().getByTestId('held-empty').textContent).toBe('This tab could not load.');
+  });
+
+  it('says the request could not load in the sheet, not blank, when it could not be opened', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => { throw new Error('ITEM_DOWN'); } });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await findToast('ITEM_DOWN');
+    const failed = within(byId('held-detail')).getByTestId('held-detail-failed');
+    expect(failed.textContent).toBe('This tab could not load.');
+    expect(failed.className).toContain('min-h-[8rem]');
+  });
+
   it('takes the could-not-open toast away when the sheet is closed', async () => {
     await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => { throw new Error('ITEM_DOWN'); } });
     fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
