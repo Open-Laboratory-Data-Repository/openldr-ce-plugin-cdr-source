@@ -14,6 +14,8 @@ function Lasting({ message }: { message: string | null }) {
 }
 
 const shown = () => document.querySelectorAll('[data-sonner-toast]');
+// Waits inside act, so the Toaster's own updates in that time do not warn.
+const settle = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 
 describe('notify', () => {
   afterEach(() => act(() => { toast.dismiss(); }));
@@ -51,7 +53,7 @@ describe('notify', () => {
     fireEvent.click(document.querySelector('[data-close-button]')!);
     await waitFor(() => expect(screen.queryByText('B')).toBeNull());
     rerender(<><Toaster /><Lasting message="B" /></>);
-    await new Promise((r) => setTimeout(r, 30));
+    await settle(30);
     expect(screen.queryByText('B')).toBeNull();
   });
 
@@ -59,9 +61,9 @@ describe('notify', () => {
     const { rerender } = render(<><Toaster /><Lasting message="R" /></>);
     await waitFor(() => expect(screen.getByText('R')).toBeTruthy());
     rerender(<><Toaster /><Lasting message={null} /></>);
-    await act(() => new Promise((r) => setTimeout(r, 100)));
+    await settle(100);
     rerender(<><Toaster /><Lasting message="R" /></>);
-    await act(() => new Promise((r) => setTimeout(r, 400)));
+    await settle(400);
     expect(screen.getAllByText('R')).toHaveLength(1);
     expect(shown()).toHaveLength(1);
   });
@@ -85,9 +87,10 @@ describe('notify', () => {
     render(<Toaster />);
     act(() => toastError('T'));
     await waitFor(() => expect(document.querySelector('[data-sonner-toaster]')?.getAttribute('data-sonner-theme')).toBe('light'));
-    act(() => document.documentElement.setAttribute('data-openldr-theme', 'dark'));
+    // The Toaster hears the change from a MutationObserver, a microtask later: wait for it inside act.
+    await act(async () => { document.documentElement.setAttribute('data-openldr-theme', 'dark'); await Promise.resolve(); });
     await waitFor(() => expect(document.querySelector('[data-sonner-toaster]')?.getAttribute('data-sonner-theme')).toBe('dark'));
-    document.documentElement.removeAttribute('data-openldr-theme');
+    await act(async () => { document.documentElement.removeAttribute('data-openldr-theme'); await Promise.resolve(); });
   });
 
   describe('a toast over an open sheet', () => {
@@ -95,7 +98,7 @@ describe('notify', () => {
       useErrorToast('x', 'K');
       return (
         <Sheet open onOpenChange={onOpenChange}>
-          <SheetContent data-testid="sheet"><SheetTitle>Sheet</SheetTitle></SheetContent>
+          <SheetContent data-testid="sheet" aria-describedby={undefined}><SheetTitle>Sheet</SheetTitle></SheetContent>
         </Sheet>
       );
     }
@@ -112,7 +115,7 @@ describe('notify', () => {
       render(<><Toaster /><Open onOpenChange={onOpenChange} /></>);
       await waitFor(() => expect(screen.getByText('K')).toBeTruthy());
       // Radix starts listening for a press outside a tick after the sheet opens.
-      await act(() => new Promise((r) => setTimeout(r, 10)));
+      await settle(10);
       act(() => pressOutside(document.querySelector('[data-sonner-toast] [data-close-button]') as HTMLElement));
       await waitFor(() => expect(screen.queryByText('K')).toBeNull());
       expect(onOpenChange).not.toHaveBeenCalled();
@@ -123,7 +126,7 @@ describe('notify', () => {
       const onOpenChange = vi.fn();
       render(<><Toaster /><Open onOpenChange={onOpenChange} /></>);
       await waitFor(() => expect(screen.getByText('K')).toBeTruthy());
-      await act(() => new Promise((r) => setTimeout(r, 10)));
+      await settle(10);
       act(() => pressOutside(document.body));
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
@@ -139,7 +142,7 @@ describe('notify', () => {
     it('shows one toast for two holders of the same message', async () => {
       render(<><Toaster /><Two a="S" b="S" /></>);
       await waitFor(() => expect(screen.getByText('S')).toBeTruthy());
-      await new Promise((r) => setTimeout(r, 30));
+      await settle(30);
       expect(shown()).toHaveLength(1);
     });
 
@@ -147,7 +150,7 @@ describe('notify', () => {
       const { rerender } = render(<><Toaster /><Two a="S" b="S" /></>);
       await waitFor(() => expect(screen.getByText('S')).toBeTruthy());
       rerender(<><Toaster /><Two a={null} b="S" /></>);
-      await new Promise((r) => setTimeout(r, 30));
+      await settle(30);
       expect(screen.getByText('S')).toBeTruthy();
       rerender(<><Toaster /><Two a={null} b={null} /></>);
       await waitFor(() => expect(screen.queryByText('S')).toBeNull());
@@ -167,7 +170,7 @@ describe('notify', () => {
       await waitFor(() => expect(screen.queryByText('S')).toBeNull());
       rerender(<><Toaster /><Two a={null} b="S" /></>);
       rerender(<><Toaster /><Two a="S" b="S" /></>);
-      await new Promise((r) => setTimeout(r, 30));
+      await settle(30);
       expect(screen.queryByText('S')).toBeNull();
       rerender(<><Toaster /><Two a={null} b={null} /></>);
       rerender(<><Toaster /><Two a="S" b={null} /></>);
