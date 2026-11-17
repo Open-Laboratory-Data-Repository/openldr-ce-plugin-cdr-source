@@ -1581,6 +1581,18 @@ describe('the Sources tab shows its errors as toasts', () => {
     expect(toastTexts()).toHaveLength(0);
   });
 
+  it('raises a toast when the connection check cannot run', async () => {
+    const o = setup();
+    Object.assign(o.imports, { diagnose: async () => { throw new Error('broker away'); } });
+    await openCopy();
+    await openNew();
+    pressMenu(byId('copy-sheet-actions'));
+    click('diag-run');
+    expect(await findToast('broker away')).toBe('The connection check could not run: broker away');
+    await waitFor(() => expect(query('diag-running')).toBeNull());
+    expect(query('diag-summary')).toBeNull();
+  });
+
   it('raises a toast for each of two failed starts', async () => {
     setup({ start: async () => { throw new Error('no room'); } });
     await openCopy();
