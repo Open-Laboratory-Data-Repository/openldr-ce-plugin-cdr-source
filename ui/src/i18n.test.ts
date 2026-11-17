@@ -21,6 +21,12 @@ describe('page strings', () => {
     }
   });
 
+  it('has the load-failed string in each language', () => {
+    expect(bundles.en['page.loadFailed']).toBe('This tab could not load.');
+    expect(bundles.fr['page.loadFailed']).toBe('Cet onglet n’a pas pu se charger.');
+    expect(bundles.pt['page.loadFailed']).toBe('Este separador não pôde ser carregado.');
+  });
+
   it('uses no em dash in any language', () => {
     for (const locale of ['en', 'fr', 'pt'] as const) {
       expect(Object.values(bundles[locale]).filter((v) => v.includes('—'))).toEqual([]);
@@ -40,7 +46,7 @@ describe('page strings', () => {
     const files = (import.meta as unknown as {
       glob: (pattern: string[], opts: { query: string; import: string; eager: true }) => Record<string, string>;
     }).glob(['./*.ts', './*.tsx', './components/ui/*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./i18n.ts'], { query: '?raw', import: 'default', eager: true });
-    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './GuidePanel.tsx', './HeldPanel.tsx', './LaboratoryBrowser.tsx', './api.ts', './csv.ts', './exports.ts', './held-data.ts', './main.tsx', './menu.tsx', './names.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx']);
+    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './GuidePanel.tsx', './HeldPanel.tsx', './LaboratoryBrowser.tsx', './api.ts', './csv.ts', './exports.ts', './held-data.ts', './main.tsx', './menu.tsx', './names.ts', './notify.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx']);
     // The copied pagination bar reads its four strings from the page's bundle.
     expect(Object.keys(files)).toContain('./components/ui/table-pagination.tsx');
     const source = Object.values(files).join('\n');
@@ -52,6 +58,8 @@ describe('page strings', () => {
       'problem.dbName', 'problem.refPrefix',
       ...['site', 'labCode', 'tz', 'decodePrefix', 'pocFormat'].map((p) => `problem.${p}`),
       ...BUILT_KEYS,
+      // TEMPORARY: the panels start to use this in the next task. Delete this line then.
+      'page.loadFailed',
       ...['config', 'dns', 'browser', 'tcp', 'login', 'version'].map((s) => `diag.${s}`),
       ...['pass', 'warn', 'fail', 'skip'].map((s) => `status.${s}`),
       ...['B', 'KiB', 'MiB', 'GiB', 'TiB'].map((u) => `size.${u}`),

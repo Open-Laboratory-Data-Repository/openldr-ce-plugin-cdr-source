@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Toaster } from '@/components/ui/sonner';
 import { cn } from '@/lib/cn';
 import { getOpenldr } from './sdk';
 import { t } from './i18n';
@@ -135,6 +136,7 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
           {pane('guide', <GuidePanel />)}
         </Tabs>
       </div>
+      <Toaster />
     </PageMenuContext.Provider>
   );
 }
