@@ -362,7 +362,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     : items;
   const menuButton = usePageActions('check', pageItems, () => statusLine.current);
 
-  if (!loaded) return <div data-testid="check-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>;
+  if (!loaded) return <div data-testid="check-loading" className="flex min-h-[16rem] flex-1"><LoadingState label={t('loading')} className="min-h-[16rem] flex-1" /></div>;
 
   const formShown = live && run ? fromDecodeOptions(run.options ?? {}) : form;
   const problemsNow = locked ? {} : decodeProblems(form, kind);
@@ -378,11 +378,14 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="check-panel">
-      <div className="flex shrink-0 flex-col gap-4 p-4">
+      {/* With no run shown this block is the whole tab, so it grows and its empty state fills the
+          rest. A run's table below needs that space, so with a run the block keeps its own height.
+          It never shrinks below its content: no min-h-0 here. */}
+      <div className={cn('flex flex-col gap-4 p-4', run && sources.length > 0 ? 'shrink-0' : 'flex-1')}>
         {loadError ? <Note tone="error" testId="check-load-error">{t('check.loadError', { error: loadError })}</Note> : null}
 
         {sources.length === 0 ? (
-          <div data-testid="check-none" className="min-h-[16rem]"><StripedEmpty className="min-h-[16rem] p-4 text-center">{t('check.none')}</StripedEmpty></div>
+          <div data-testid="check-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('check.none')}</StripedEmpty></div>
         ) : (
           <>
             <FormGrid className="lg:grid-cols-[auto_1fr]" testId="check-source-form">
@@ -435,7 +438,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
 
         {sources.length > 0 ? <Divider /> : null}
         {/* Stripes say no check has started only when the runs were read (M9). */}
-        {!run && sources.length > 0 && runsRead ? <div data-testid="check-not-started" className="min-h-[16rem]"><StripedEmpty className="min-h-[16rem] p-4 text-center">{t('check.notStarted')}</StripedEmpty></div> : null}
+        {!run && sources.length > 0 && runsRead ? <div data-testid="check-not-started" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('check.notStarted')}</StripedEmpty></div> : null}
       </div>
       {run && sources.length > 0 ? (
         <section className="flex min-h-0 flex-1 flex-col" data-testid="check-run" data-check-status={run.status}>
