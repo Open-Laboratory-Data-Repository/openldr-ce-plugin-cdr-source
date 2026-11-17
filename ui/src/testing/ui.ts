@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 
 // How the tests drive the Radix parts the way a person does. Radix opens a dots menu on
 // pointerdown, not on click; a select opens and picks on click when the pointer is not a mouse,
@@ -50,6 +50,20 @@ export function blurToBody() {
 }
 
 export { screen };
+
+/** The text of each toast on the page, oldest first. The Toaster is mounted by App. */
+export const toastTexts = () => [...document.querySelectorAll('[data-sonner-toast]')].map((t) => t.textContent ?? '');
+
+/** Waits for a toast whose text matches, and returns that text. */
+export async function findToast(match: string | RegExp): Promise<string> {
+  let found = '';
+  await waitFor(() => {
+    const hit = toastTexts().find((t) => (typeof match === 'string' ? t.includes(match) : match.test(t)));
+    expect(hit).toBeDefined();
+    found = hit!;
+  });
+  return found;
+}
 
 /** Reads back a file the page made with csv.ts: no byte order mark, one array per line. Enough
  *  for the made-up data in the tests: no line break inside a cell. */

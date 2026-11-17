@@ -13,6 +13,7 @@ import { api, canContinueCheck, canRestartCheck, canStopCheck, checkApi, copyApi
 import { decodeFieldsOf, decodeProblems, fromDecodeOptions, kindOf, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
 import { checkStatusName, errorText } from './names';
+import { toastError, useErrorToast } from './notify';
 import { DotsMenu, MenuItem, Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
 import { usePageActions, type PageAction } from './menu';
 import { LaboratoryBrowser } from './LaboratoryBrowser';
@@ -75,10 +76,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const [outcome, setOutcome] = useState<'carriedOn' | 'beganAtFirst' | null>(null);
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
-  const [exportFailed, setExportFailed] = useState(false);
   // A field shows its problem only once the user has typed in it.
   const [touched, setTouched] = useState<ReadonlySet<DecodeField>>(new Set());
 
@@ -109,8 +107,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
    *  was read with, never over what was typed. */
   function pickSource(id: string, list: CheckRun[], refs: CopyRun[]) {
     setSourceId(id);
-    setStartError(null);
-    setActionError(null);
     setOutcome(null);
     const existing = list.find((r) => r.copyId === id);
     if (existing) {
@@ -251,8 +247,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     (settingsOpen ? settingsButton.current : menuButton?.current)?.focus();
     setBusy(true);
     setStarting(true);
-    setStartError(null);
-    setActionError(null);
     setOutcome(null);
     actions.current += 1;
     const copyId = sourceId;
@@ -282,7 +276,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
       if (hadRun) setOutcome((next.counts?.read ?? 0) > 0 ? 'carriedOn' : 'beganAtFirst');
       setSettingsOpen(false);
     } catch (e) {
-      setStartError(errorText(e));
+      toastError(t('check.startError', { error: errorText(e) }));
       // A run may exist that this page has not seen, made from the CLI or another session.
       // Read the runs once, so it shows.
       try {
@@ -299,7 +293,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
 
   async function stop(id: string) {
     setBusy(true);
-    setActionError(null);
     setOutcome(null);
     actions.current += 1;
     try {
@@ -307,7 +300,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
       actions.current += 1;
       put(next);
     } catch (e) {
-      setActionError(errorText(e));
+      toastError(t('run.actionError', { error: errorText(e) }));
     } finally {
       setBusy(false);
     }
@@ -320,12 +313,11 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   };
 
   async function exportSummary(of: CheckRun) {
-    setExportFailed(false);
     try {
       await saveCsv('check-summary', summaryHeader(), summaryRows(of, nameOfCopy));
     } catch {
       // A fixed line: the error of a save could carry part of the file.
-      setExportFailed(true);
+      toastError(t('export.failed'));
     }
   }
 
@@ -361,6 +353,10 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
     ? [{ id: 'check-settings', label: t('check.settings'), onSelect: openSettings }, ...(run ? [{ id: 'check-source-details', label: t('check.sourceDetails'), onSelect: () => setSourceDetailsOpen(true) }] : []), ...startAsk, ...items]
     : items;
   const menuButton = usePageActions('check', pageItems, () => statusLine.current);
+  const waitingError = run?.status === 'waiting' ? run.waiting?.error ?? null : null;
+  // Lasting errors: a toast that stays while the fault holds. A waiting run's error is not a fault: it stays quiet, inline.
+  useErrorToast('check-load', loadError ? t('check.loadError', { error: loadError }) : null);
+  useErrorToast('check-last', !waitingError && run?.lastError ? t('copy.lastError', { error: run.lastError }) : null);
 
   if (!loaded) return <div data-testid="check-loading" className="flex min-h-[16rem] flex-1"><LoadingState label={t('loading')} className="min-h-[16rem] flex-1" /></div>;
 
@@ -374,7 +370,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
   const read = counts?.read ?? 0;
   const percent = percentRead(read, total);
   const dot = !run ? 'skip' : run.status === 'failed' ? 'fail' : run.status === 'completed' ? 'pass' : 'warn';
-  const waitingError = run?.status === 'waiting' ? run.waiting?.error ?? null : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="check-panel">
@@ -382,10 +377,9 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
           rest. A run's table below needs that space, so with a run the block keeps its own height.
           It never shrinks below its content: no min-h-0 here. */}
       <div className={cn('flex flex-col gap-4 p-4', run && sources.length > 0 ? 'shrink-0' : 'flex-1')}>
-        {loadError ? <Note tone="error" testId="check-load-error">{t('check.loadError', { error: loadError })}</Note> : null}
 
         {sources.length === 0 ? (
-          <div data-testid="check-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('check.none')}</StripedEmpty></div>
+          <div data-testid="check-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'check.none')}</StripedEmpty></div>
         ) : (
           <>
             <FormGrid className="lg:grid-cols-[auto_1fr]" testId="check-source-form">
@@ -434,7 +428,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
           </>
         )}
 
-        {startError ? <Note tone="error" testId="check-start-error">{t('check.startError', { error: startError })}</Note> : null}
 
         {sources.length > 0 ? <Divider /> : null}
         {/* Stripes say no check has started only when the runs were read (M9). */}
@@ -478,12 +471,9 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
               <Note tone="muted" testId="check-waiting">{t('check.waiting', { n: formatNumber(run.waiting.attempt), since: formatTime(run.waiting.since) })}</Note>
             ) : null}
             {waitingError ? <Note tone="muted" testId="check-last-error">{t('copy.lastError', { error: waitingError })}</Note> : null}
-            {!waitingError && run.lastError ? <Note tone="error" testId="check-last-error">{t('copy.lastError', { error: run.lastError })}</Note> : null}
             {outcome ? <Note tone="muted" testId="check-start-outcome">{t(outcome === 'carriedOn' ? 'check.carriedOn' : 'check.beganAtFirst')}</Note> : null}
-            {actionError ? <Note tone="error" testId="check-action-error">{t('run.actionError', { error: actionError })}</Note> : null}
             {pollFailed ? <Note tone="muted" testId="check-poll-error">{t('run.pollError')}</Note> : null}
 
-            {exportFailed ? <Note tone="error" testId="check-export-error">{t('export.failed')}</Note> : null}
 
           </div>
           <LaboratoryBrowser key={sourceId} run={run} shown={shown} v1={v1} />
@@ -564,7 +554,6 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
               })}
             </FormGrid>
             <div role="status" className="text-sm text-muted-foreground empty:hidden">{starting ? t('check.starting') : null}</div>
-            {startError ? <Note tone="error">{t('check.startError', { error: startError })}</Note> : null}
           </div>
         </SheetContent>
       </Sheet>

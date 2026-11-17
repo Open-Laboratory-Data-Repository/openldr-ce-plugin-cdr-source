@@ -1,4 +1,5 @@
 import { act, cleanup } from '@testing-library/react';
+import { toast } from 'sonner';
 
 // Copied in part from openldr_ce apps/studio/src/setupTests.ts (CE commit f324cc1b): Radix uses
 // pointer capture and scrollIntoView, and jsdom has neither, nor a PointerEvent constructor.
@@ -33,5 +34,7 @@ if (typeof globalThis.PointerEvent === 'undefined') {
 // test starts, so it never moves focus inside the next test.
 afterEach(async () => {
   cleanup();
+  // A toast outlives its panel when it goes by itself, so one test's toast never shows in the next.
+  toast.dismiss();
   await act(() => new Promise((r) => setTimeout(r, 0)));
 });

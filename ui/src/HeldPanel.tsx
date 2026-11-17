@@ -21,6 +21,7 @@ import { checkOf, findingsOf, FILTERS, sideValue, whyOf, type Filter } from './h
 import { inert } from './CopyPanel';
 import { DotsMenu, MenuItem, Note, STACK_CELL, STACK_TABLE, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
+import { toastError, useErrorToast } from './notify';
 import { findingsHeader, listHeader, listRow, readByKey, requestRows, saveCsv, withLaboratory } from './exports';
 
 const PAGE = 25;
@@ -65,7 +66,6 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // number on, so a cancelled run, still reading, never shows progress or saves a file.
   const [exporting, setExporting] = useState<{ kind: ExportKind; n: number; total: number } | null>(null);
   const exportRun = useRef(0);
-  const [exportFailed, setExportFailed] = useState(false);
   // An export asked for while the check of this source runs: refused, with a sentence.
   const [exportRefused, setExportRefused] = useState(false);
   // The full findings export of more than BIG_EXPORT requests waits for a yes.
@@ -223,13 +223,12 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     exportRun.current += 1;
     const mine = exportRun.current;
     const stale = () => exportRun.current !== mine;
-    setExportFailed(false);
     setExporting({ kind, n: 0, total: 0 });
     try {
       const out = await build((n, of) => { if (!stale()) setExporting({ kind, n, total: of }); }, stale);
       if (out && !stale()) await saveCsv(out.name, out.header, out.rows);
     } catch {
-      if (!stale()) setExportFailed(true);
+      if (!stale()) toastError(t('export.failed'));
     } finally {
       if (!stale()) setExporting(null);
     }
@@ -262,11 +261,10 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   });
 
   async function exportRequest(item: HeldItem) {
-    setExportFailed(false);
     try {
       await saveCsv('held-request', findingsHeader(), requestRows(item, false));
     } catch {
-      setExportFailed(true);
+      toastError(t('export.failed'));
     }
   }
 
@@ -291,6 +289,10 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     }
   }
   usePageActions('held', items, () => progressLine.current);
+  // Lasting errors: a toast that stays while the fault holds.
+  useErrorToast('held-load', loadError ? t('check.loadError', { error: loadError }) : null);
+  useErrorToast('held-list', listError ? t('check.loadError', { error: listError }) : null);
+  useErrorToast('held-detail', detailError ? t('held.detailError', { error: detailError }) : null);
 
   if (!loaded) return <div data-testid="held-loading" className="min-h-[16rem]"><LoadingState label={t('loading')} className="min-h-[16rem]" /></div>;
 
@@ -312,9 +314,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="held-panel">
       <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="held-main" {...inert(open !== null)}>
         <Note tone="muted">{t('held.help')}</Note>
-        {loadError ? <Note tone="error" testId="held-load-error">{t('check.loadError', { error: loadError })}</Note> : null}
         {checked.length === 0 ? (
-          <div data-testid="held-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('held.none')}</StripedEmpty></div>
+          <div data-testid="held-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'held.none')}</StripedEmpty></div>
         ) : (
           <>
             {/* A compact toolbar above the table, as the studio's Users page: the two filters at a
@@ -357,10 +358,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                 {t('export.reading', { n: formatNumber(exporting.n), total: formatNumber(exporting.total) })}
               </Note>
             ) : <span ref={progressLine as unknown as RefObject<HTMLSpanElement>} tabIndex={-1} className="outline-none" />}
-            {exportFailed ? <Note tone="error" testId="held-export-error">{t('export.failed')}</Note> : null}
             {exportRefused && live ? <Note tone="muted" testId="held-export-live">{t('export.liveRefused')}</Note> : null}
 
-            {listError ? <Note tone="error" testId="held-list-error">{t('check.loadError', { error: listError })}</Note> : null}
             {/* The table is drawn only with rows: on a phone an empty table's header scrolls sideways. */}
             {page === null && !listError ? (
               <div data-testid="held-list-loading" className="flex min-h-[16rem] flex-1"><LoadingState label={t('loading')} className="min-h-[16rem] flex-1" /></div>
@@ -443,7 +442,6 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             <SheetDescription data-testid="held-detail-why">{open ? whyOf(open) : ''}</SheetDescription>
           </SheetHeader>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm">
-            {detailError ? <Note tone="error" testId="held-detail-error">{t('held.detailError', { error: detailError })}</Note> : null}
             {open && !detail && !detailError ? (
               <div data-testid="held-detail-loading" className="min-h-[16rem]"><LoadingState label={t('held.detailLoading')} className="min-h-[16rem]" /></div>
             ) : null}

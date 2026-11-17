@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun } from './api';
-import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions, valueOf } from './testing/ui';
+import { chooseOption, findToast, openMenuItems, parseCsv, pressMenu, readOptions, toastTexts, valueOf } from './testing/ui';
 import { checkRun, copyRun, setupFake, type FakeCheck } from './testing/fake';
 
 // Layer proven here: the Check tab's own logic against a fake SDK, in jsdom. Not proven: CE's
@@ -184,7 +184,8 @@ describe('the Check tab', () => {
     fillGood();
     click('page-actions');
     click('check-start');
-    expect((await pane().findByTestId('check-start-error')).textContent).toContain('COPY_NOT_COMPLETED');
+    await findToast('COPY_NOT_COMPLETED');
+    expect(pane().queryByTestId('check-start-error')).toBeNull();
   });
 
   it('says so when this CE has no check operations', async () => {
@@ -193,7 +194,8 @@ describe('the Check tab', () => {
     render(<App pollMs={5} />);
     await screen.findByTestId('copy-panel');
     fireEvent.click(screen.getByTestId('tab-check'));
-    expect((await screen.findByTestId('check-load-error')).textContent).toMatch(/could not load/);
+    await findToast(/could not load/);
+    expect(screen.queryByTestId('check-load-error')).toBeNull();
   });
 });
 
@@ -240,7 +242,7 @@ describe('the Check tab after review', () => {
     render(<App pollMs={5} />);
     await screen.findByTestId('copy-panel');
     fireEvent.click(screen.getByTestId('tab-check'));
-    const text = (await screen.findByTestId('check-load-error')).textContent ?? '';
+    const text = await findToast(/vérifications/);
     expect(text).toMatch(/vérifications/);
     expect(text).not.toMatch(/no check operations/);
   });
@@ -270,7 +272,7 @@ describe('the Check tab after review', () => {
     fillGood();
     click('page-actions');
     click('check-start');
-    expect((await pane().findByTestId('check-start-error')).textContent).toContain('RUN_IS_LIVE');
+    await findToast('RUN_IS_LIVE');
     await waitFor(() => expect(byId('check-status').textContent).toBe('Checking'));
     click('page-actions');
     expect(menuItems()).toEqual(['check-stop']);
@@ -413,7 +415,7 @@ describe('the Check tab: fixes of P3', () => {
     fail = true;
     fireEvent.click(screen.getByTestId('tab-copy'));
     fireEvent.click(screen.getByTestId('tab-check'));
-    await waitFor(() => expect(pane().queryByTestId('check-load-error')).not.toBeNull());
+    await findToast(/could not load/);
     expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
     // The run and the copies are still there: the tab did not fall back to "no copy has finished".
     expect(byId('check-status').textContent).toBe('Finished');
@@ -990,7 +992,7 @@ describe('the Check tab: the final fix wave', () => {
   // M9: no stripes that claim emptiness the tab does not know.
   it('draws no not-started stripes when the run list could not be read', async () => {
     await openCheck({ list: async () => { throw new Error('made up failure'); } });
-    expect(byId('check-load-error')).toBeTruthy();
+    await findToast('made up failure');
     expect(pane().queryByTestId('check-not-started')).toBeNull();
   });
 
@@ -1014,5 +1016,52 @@ describe('the Check tab: the final fix wave', () => {
     fireEvent.click(screen.getByTestId('tab-check'));
     await waitFor(() => expect(byId('check-none')).toBeTruthy());
     expect(screen.getByTestId('check-panel').textContent).not.toMatch(/cp5|cp1/);
+  });
+});
+
+describe('the Check tab shows its errors as toasts', () => {
+  it('says the tab could not load, in the empty state, when the lists could not be read', async () => {
+    setupFake({ copies: [], copy: { list: async () => { throw new Error('copy store down'); } } });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-check'));
+    await screen.findByTestId('check-panel');
+    await waitFor(() => expect(byId('check-none').textContent).toBe('This tab could not load.'));
+    await findToast('copy store down');
+  });
+
+  it('keeps the no-source text for a tab that loaded and has nothing finished', async () => {
+    await openCheck({}, [unfinished]);
+    expect(byId('check-none').textContent).toMatch(/No source has finished yet/);
+    expect(toastTexts()).toHaveLength(0);
+  });
+
+  it('raises one toast when the same load error comes back on each visit', async () => {
+    await openCheck({ list: async () => { throw new Error('RUNS_DOWN'); } });
+    await findToast('RUNS_DOWN');
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByTestId('tab-copy'));
+      fireEvent.click(screen.getByTestId('tab-check'));
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(toastTexts().filter((t) => t.includes('RUNS_DOWN'))).toHaveLength(1);
+  });
+
+  it('raises a toast for each of two failed starts', async () => {
+    await openCheck({ start: async () => { throw new Error('REFUSED'); } });
+    fillGood();
+    click('page-actions');
+    click('check-start');
+    await findToast('REFUSED');
+    click('page-actions');
+    click('check-start');
+    await waitFor(() => expect(toastTexts().filter((t) => t.includes('REFUSED'))).toHaveLength(2));
+  });
+
+  it('shows the last error of a failed run as a toast, not a line on the tab', async () => {
+    const failed = checkRun({ status: 'failed', lastError: 'DB_GONE' });
+    await openCheck({ list: async () => [failed], status: async () => failed });
+    await findToast('DB_GONE');
+    expect(pane().queryByTestId('check-last-error')).toBeNull();
   });
 });

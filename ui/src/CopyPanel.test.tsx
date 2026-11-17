@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMockOpenldr, type PluginCopyRun } from '@openldr/plugin-ui-sdk';
 import { App } from './App';
 import { resetLocale } from './i18n';
-import { blurToBody, chooseOption, focusOn, pressMenu, pressOutside, readOptions, valueOf } from './testing/ui';
+import { blurToBody, chooseOption, findToast, focusOn, pressMenu, pressOutside, readOptions, toastTexts, valueOf } from './testing/ui';
 
 // Layer proven here: the Copy tab's own logic against the SDK mock, in jsdom. Not proven: the
 // real broker, the iframe sandbox, CSS layout at phone width, or a database. The browser check
@@ -363,7 +363,8 @@ describe('the page', () => {
     await openCopy();
     await openNew();
     sheetStart();
-    expect((await screen.findByTestId('copy-start-error')).textContent).toContain('copy cp1 is being deleted');
+    await findToast('copy cp1 is being deleted');
+    expect(screen.queryByTestId('copy-start-error')).toBeNull();
     // The sheet stays open, so the form can be fixed.
     expect(byId('copy-sheet')).toBeTruthy();
   });
@@ -402,7 +403,7 @@ describe('reading the copy', () => {
   it('shows the connectors even when the copy list cannot be read', async () => {
     setup({ list: async () => { throw new Error('copy store down'); } });
     await openCopy();
-    expect(byId('copy-load-error').textContent).toContain('copy store down');
+    await findToast('copy store down');
     expect(query('source-none')).toBeNull();
     await openNew();
     click('copy-connector');
@@ -623,7 +624,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     setup({}, []);
     (window as unknown as { openldr: { imports: { allowed: () => Promise<never> } } }).openldr.imports.allowed = async () => { throw new Error('allowed list refused'); };
     await openCopy();
-    await waitFor(() => expect(byId('copy-load-error').textContent).toMatch(/allowed list refused/));
+    await findToast(/allowed list refused/);
     await waitFor(() => expect(disabled('page-actions')).toBe(false));
     pageMenu();
     click('copy-new');
@@ -671,7 +672,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(screen.queryAllByRole('menu')).toHaveLength(0);
     expect(byId('copy-sheet-actions').getAttribute('aria-expanded')).toBe('false');
     expect(focus).toHaveBeenCalled();
-    await screen.findByTestId('copy-start-error');
+    await findToast('The reading could not start');
     expect(start).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledWith({ connectorId: 'ms', options: { role: 'source', kind: 'lab-system' } });
   });
@@ -692,7 +693,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     // The list is read again first (P6 fix 1), so the call goes out a moment later.
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     await act(async () => { settle.reject(new Error('no room on the disk')); });
-    await screen.findByTestId('copy-start-error');
+    await findToast('The reading could not start');
     expect(line().textContent).toBe('');
     // A call that works: the sheet closes.
     sheetStart();
@@ -840,7 +841,7 @@ describe('R33: focus after a start call', () => {
     sheetStart();
     await waitFor(() => expect(call.start).toHaveBeenCalledTimes(1));
     await act(async () => { call.settle().reject(new Error('no room on the disk')); });
-    await screen.findByTestId('copy-start-error');
+    await findToast('The reading could not start');
     await waitFor(() => expect(active()).toBe(byId('copy-sheet-actions')));
   });
 });
@@ -1194,7 +1195,7 @@ describe('sources and one reference (P6)', () => {
 
     it('does not start a second reference that another tab added, says why, and refreshes the table', async () => {
       const start = await startReferenceOn(staleThen([src], [src, refRow]));
-      await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('There is already a reference. A site has at most one.'));
+      await findToast('There is already a reference. A site has at most one.');
       expect(start).not.toHaveBeenCalled();
       // The table behind the sheet was read again.
       expect(byId('copy-row-cp2')).toBeTruthy();
@@ -1203,13 +1204,13 @@ describe('sources and one reference (P6)', () => {
     it('does not start a reference beside an OpenLDR v1 source that another tab added', async () => {
       const v1Source = copy({ id: 'cp7', connectorId: 'ms2', status: 'completed', options: { role: 'source', kind: 'openldr-v1' } });
       const start = await startReferenceOn(staleThen([src], [src, v1Source]));
-      await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('A source is OpenLDR v1, so the site can have no reference.'));
+      await findToast('A source is OpenLDR v1, so the site can have no reference.');
       expect(start).not.toHaveBeenCalled();
     });
 
     it('does not start when the list cannot be read, and says so', async () => {
       const start = await startReferenceOn(staleThen([src], 'fails'));
-      await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('The list of sources could not be read, so nothing was started. Try again.'));
+      await findToast('The list of sources could not be read, so nothing was started. Try again.');
       expect(start).not.toHaveBeenCalled();
     });
 
@@ -1221,10 +1222,10 @@ describe('sources and one reference (P6)', () => {
     // M15: the refusal belongs to the sheet it was made in.
     it('drops the refused rule note when its sheet closes', async () => {
       await startReferenceOn(staleThen([src], [src, refRow]));
-      await waitFor(() => expect(byId('copy-start-rule')).toBeTruthy());
+      await findToast('There is already a reference.');
       fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByTestId('copy-sheet')).toBeNull());
-      expect(screen.queryByTestId('copy-start-rule')).toBeNull();
+      await waitFor(() => expect(toastTexts().filter((t) => t.includes('There is already a reference.'))).toHaveLength(0));
     });
 
     it('says the unreadable-list sentence in French and Portuguese', async () => {
@@ -1410,7 +1411,7 @@ describe('an OpenLDR v1 source (P8)', () => {
     setup({ list, start, status: async () => null }, [ms, other]);
     await pickV1();
     sheetStart();
-    await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('A reference exists, so a source cannot be OpenLDR v1.'));
+    await findToast('A reference exists, so a source cannot be OpenLDR v1.');
     expect(start).not.toHaveBeenCalled();
     // The table behind the sheet was read again.
     expect(byId('copy-row-cp2')).toBeTruthy();
@@ -1428,7 +1429,7 @@ describe('an OpenLDR v1 source (P8)', () => {
     chooseOption(byId('opt-role'), 'reference');
     type('opt-requestIdPrefix', 'TZLAB');
     sheetStart();
-    await waitFor(() => expect(byId('copy-start-rule').textContent).toBe('A source is OpenLDR v1, so the site can have no reference.'));
+    await findToast('A source is OpenLDR v1, so the site can have no reference.');
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -1535,5 +1536,31 @@ describe('an OpenLDR v1 source (P8)', () => {
       expect(bundles.fr['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*supprimez.*interrupteur/);
       expect(bundles.pt['copy.v1ReadHint']).toMatch(/Patients.*ASTResults.*remova.*interruptor/);
     });
+  });
+});
+
+describe('the Sources tab shows its errors as toasts', () => {
+  it('says the tab could not load, in the empty state, when the list could not be read', async () => {
+    setup({ list: async () => { throw new Error('copy store down'); } });
+    await openCopy();
+    expect(byId('copy-empty').textContent).toBe('This tab could not load.');
+  });
+
+  it('keeps its own empty text for a tab that loaded with no sources', async () => {
+    setup({ list: async () => [] });
+    await openCopy();
+    expect(byId('copy-empty').textContent).not.toBe('This tab could not load.');
+    expect(toastTexts()).toHaveLength(0);
+  });
+
+  it('raises a toast for each of two failed starts', async () => {
+    setup({ start: async () => { throw new Error('no room'); } });
+    await openCopy();
+    await openNew();
+    sheetStart();
+    await findToast('no room');
+    await waitFor(() => expect(byId('copy-starting').textContent).toBe(''));
+    sheetStart();
+    await waitFor(() => expect(toastTexts().filter((t) => t.includes('no room'))).toHaveLength(2));
   });
 });

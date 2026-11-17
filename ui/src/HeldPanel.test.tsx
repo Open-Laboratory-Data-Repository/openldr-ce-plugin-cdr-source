@@ -3,7 +3,7 @@ import { App } from './App';
 import { resetLocale } from './i18n';
 import type { CheckRun, HeldItem, HeldRow } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
-import { chooseOption, openMenuItems, parseCsv, pressMenu, readOptions, valueOf } from './testing/ui';
+import { chooseOption, findToast, openMenuItems, parseCsv, pressMenu, readOptions, toastTexts, valueOf } from './testing/ui';
 import { requestRows } from './exports';
 import { ALL_LABS, BIG_EXPORT } from './HeldPanel';
 
@@ -951,7 +951,8 @@ describe('the Feedback tab: the final fix wave', () => {
     await openHeld({ held: heldOver(rows(3)), heldItems }, { download });
     await waitFor(() => expect(keysShown()).toHaveLength(3));
     pick('held-export-all');
-    expect((await screen.findByTestId('held-export-error')).textContent).toBe('The export did not work. Nothing was saved.');
+    await findToast('The export did not work. Nothing was saved.');
+    expect(screen.queryByTestId('held-export-error')).toBeNull();
     expect(download).not.toHaveBeenCalled();
   });
 
@@ -989,5 +990,39 @@ describe('the Feedback tab: the final fix wave', () => {
       expect(classes, id).toContain('sm:max-h-[24rem]');
       expect(classes, id).not.toContain('max-h-[24rem]');
     }
+  });
+});
+
+describe('the Held back tab shows its errors as toasts', () => {
+  it('says the tab could not load, in the empty state, when the runs could not be read', async () => {
+    await openHeld({ list: async () => { throw new Error('RUNS_DOWN'); } });
+    await findToast('RUNS_DOWN');
+    expect(byId('held-none').textContent).toBe('This tab could not load.');
+    expect(screen.queryByTestId('held-load-error')).toBeNull();
+  });
+
+  it('keeps its no-run text for a tab that loaded and has no check run', async () => {
+    await openHeld({ list: async () => [] });
+    expect((await pane().findByTestId('held-none')).textContent).toMatch(/Processing tab/);
+    expect(toastTexts()).toHaveLength(0);
+  });
+
+  it('shows a failed list as a toast, once, however often the tab is visited', async () => {
+    await openHeld({ held: async () => { throw new Error('HELD_DOWN'); } });
+    await findToast('HELD_DOWN');
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByTestId('tab-copy'));
+      fireEvent.click(screen.getByTestId('tab-held'));
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(toastTexts().filter((t) => t.includes('HELD_DOWN'))).toHaveLength(1);
+    expect(screen.queryByTestId('held-list-error')).toBeNull();
+  });
+
+  it('shows a request that could not be opened as a toast', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => { throw new Error('ITEM_DOWN'); } });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await findToast('ITEM_DOWN');
+    expect(screen.queryByTestId('held-detail-error')).toBeNull();
   });
 });

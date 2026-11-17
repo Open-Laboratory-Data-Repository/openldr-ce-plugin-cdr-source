@@ -18,6 +18,7 @@ import { formatBytes, formatNumber, formatTime, t } from './i18n';
 import { ConnectorRow, DiagnoseView, NoConnector, OptionsStep, useDiagnose } from './steps';
 import { DotsMenu, FieldCell, FieldLabel, MenuItem, Note, STICKY_END, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
+import { toastError, useErrorToast } from './notify';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -106,10 +107,8 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   const [form, setForm] = useState<OptionsForm>(fromOptions({}));
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState<string | null>(null);
   // A rule the fresh list breaks, or the list unreadable: the sentence, shown as it is.
   const [ruleNote, setRuleNote] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [asked, setAsked] = useState<Asked | null>(null);
@@ -208,9 +207,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
 
   function openNew() {
     returnRow.current = null;
-    setStartError(null);
     setRuleNote(null);
-    setActionError(null);
     setDeleted(false);
     setConnectorId(free.length === 1 ? free[0]!.id : null);
     setForm(fromOptions({}));
@@ -220,8 +217,6 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   async function start(request: { connectorId: string; options: OptionMap }, reread: boolean) {
     setBusy(true);
     setStarting(true);
-    setStartError(null);
-    setActionError(null);
     setDeleted(false);
     setRuleNote(null);
     actions.current += 1;
@@ -251,8 +246,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
         setSheet((s) => (s?.mode === 'new' ? null : s));
       }
     } catch (e) {
-      if (sheet?.mode === 'new') setStartError(errorText(e));
-      else setActionError(errorText(e));
+      toastError(sheet?.mode === 'new' ? t('copy.startError', { error: errorText(e) }) : t('run.actionError', { error: errorText(e) }));
     } finally {
       setBusy(false);
       setStarting(false);
@@ -261,7 +255,6 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
 
   async function act(copyId: string, call: (id: string) => Promise<CopyRun>) {
     setBusy(true);
-    setActionError(null);
     actions.current += 1;
     try {
       const next = await call(copyId);
@@ -269,7 +262,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
       actions.current += 1;
       put(next);
     } catch (e) {
-      setActionError(errorText(e));
+      toastError(t('run.actionError', { error: errorText(e) }));
     } finally {
       setBusy(false);
     }
@@ -285,6 +278,9 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   if (loaded && !starting && !stepOpen) items.push({ id: 'copy-new', label: t('copy.new'), onSelect: openNew });
   const rules = addRules(copies);
   const menuButton = usePageActions('copy', items, () => intro.current);
+  // Lasting errors: a toast that stays while the fault holds.
+  useErrorToast('copy-load', loadError ? t('loadError', { error: loadError }) : null);
+  useErrorToast('copy-rule', ruleNote);
 
   const rowButton = (id: string) => document.querySelector<HTMLElement>(`[data-testid="copy-menu-${id}"]`);
   const nameOf = (id: string) => connectors.find((c) => c.id === id)?.name ?? id;
@@ -300,16 +296,13 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
     <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="copy-panel">
       <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="copy-main" {...inert(stepOpen)}>
         <Note tone="muted" ref={intro} tabIndex={-1} className="outline-none" testId="copy-intro">{t('copy.intro')}</Note>
-        {loadError ? <Note tone="error" testId="copy-load-error">{t('loadError', { error: loadError })}</Note> : null}
-        {ruleNote && sheet?.mode !== 'new' ? <Note tone="error" testId="copy-start-rule">{ruleNote}</Note> : null}
-        {actionError ? <Note tone="error" testId="copy-action-error">{t('run.actionError', { error: actionError })}</Note> : null}
         {pollFailed ? <Note tone="muted" testId="copy-poll-error">{t('run.pollError')}</Note> : null}
         {deleted ? <Note tone="ok" testId="copy-deleted">{t('copy.deleted')}</Note> : null}
         {connectors.length > 0 && free.length === 0 ? <Note tone="muted" testId="copy-all-taken">{t('copy.allTaken')}</Note> : <Note tone="muted">{t('copy.connectorHelp')}</Note>}
 
         {connectors.length === 0 && copies.length === 0 ? <NoConnector /> : copies.length === 0 ? (
           <div data-testid="copy-empty" className="flex min-h-[16rem] flex-1">
-            <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('copy.empty')}</StripedEmpty>
+            <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'copy.empty')}</StripedEmpty>
           </div>
         ) : (
           <Bleed className="flex min-h-0 flex-1 flex-col border-t border-border">
@@ -451,13 +444,11 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                   fields={connectorId !== null}
                   className="lg:grid-cols-[auto_1fr]"
                   rules={rules}
-                  lead={<ConnectorRow connectors={free} noneFree={free.length === 0 ? (connectors.length === 0 && allowedError !== null ? t('loadError', { error: allowedError }) : t(connectors.length === 0 ? 'source.none' : 'copy.noFreeConnector')) : undefined} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); setStartError(null); } }} disabled={formLocked} />}
+                  lead={<ConnectorRow connectors={free} noneFree={free.length === 0 ? (connectors.length === 0 && allowedError !== null ? t('loadError', { error: allowedError }) : t(connectors.length === 0 ? 'source.none' : 'copy.noFreeConnector')) : undefined} connectorId={connectorId} onPick={(id) => { if (!formLocked) { setConnectorId(id); } }} disabled={formLocked} />}
                 />
                 {/* The menu offers no Start while a start call is out, so this line says it is under way. */}
                 <div className="text-sm text-muted-foreground empty:hidden" role="status" data-testid="copy-starting">{starting ? t('copy.starting') : null}</div>
-                {ruleNote ? <Note tone="error" testId="copy-start-rule">{ruleNote}</Note> : null}
-                {startError ? <Note tone="error" testId="copy-start-error">{t('copy.startError', { error: startError })}</Note> : null}
-                <DiagnoseView diag={diagnose.diag} running={diagnose.running} error={diagnose.error} />
+                <DiagnoseView diag={diagnose.diag} running={diagnose.running} />
                 <Note tone="muted">{t('copy.connectorAccess')}</Note>
               </>
             ) : null}

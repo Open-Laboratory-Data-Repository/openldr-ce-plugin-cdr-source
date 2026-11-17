@@ -8,6 +8,7 @@ import { cn } from '@/lib/cn';
 import { api, type AllowedConnector, type DiagnoseResult } from './api';
 import { fieldsOf, KIND_NAMES, KINDS, problems, switchesOf, withRole, type AddRules, type CopyRole, type OptionsField, type OptionsForm, type SwitchField } from './options';
 import { has, t } from './i18n';
+import { toastError } from './notify';
 import { Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -16,23 +17,21 @@ const errorText = (e: unknown): string => (e instanceof Error ? e.message : Stri
 export function useDiagnose(connectorId: string | null) {
   const [diag, setDiag] = useState<DiagnoseResult | null>(null);
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => { setDiag(null); setError(null); }, [connectorId]);
+  useEffect(() => { setDiag(null); }, [connectorId]);
 
   async function check(id: string) {
     setRunning(true);
     setDiag(null);
-    setError(null);
     try {
       setDiag(await api.diagnose(id));
     } catch (e) {
-      setError(errorText(e));
+      toastError(t('source.checkError', { error: errorText(e) }));
     } finally {
       setRunning(false);
     }
   }
-  return { diag, running, error, check };
+  return { diag, running, check };
 }
 
 /** The connector, as one form row: a searchable choice, so forty connectors still cost one row. */
@@ -84,13 +83,12 @@ export function NoConnector() {
 }
 
 /** The result of a connection check, step by step. */
-export function DiagnoseView({ diag, running, error }: { diag: DiagnoseResult | null; running: boolean; error: string | null }) {
+export function DiagnoseView({ diag, running }: { diag: DiagnoseResult | null; running: boolean }) {
   const failed = diag?.steps.find((s) => s.status === 'fail');
   const stepName = (id: string) => (has(`diag.${id}`) ? t(`diag.${id}`) : id);
   return (
     <div className="flex flex-col gap-2 empty:hidden">
       {running ? <Note tone="muted" role="status" testId="diag-running">{t('source.checking')}</Note> : null}
-      {error ? <Note tone="error" testId="diag-error">{t('source.checkError', { error })}</Note> : null}
       {diag ? (
         <>
           <ul className="m-0 grid list-none grid-cols-1 gap-x-6 gap-y-1 p-0 sm:grid-cols-2 lg:grid-cols-3">

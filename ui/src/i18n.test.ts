@@ -58,8 +58,6 @@ describe('page strings', () => {
       'problem.dbName', 'problem.refPrefix',
       ...['site', 'labCode', 'tz', 'decodePrefix', 'pocFormat'].map((p) => `problem.${p}`),
       ...BUILT_KEYS,
-      // TEMPORARY: the panels start to use this in the next task. Delete this line then.
-      'page.loadFailed',
       ...['config', 'dns', 'browser', 'tcp', 'login', 'version'].map((s) => `diag.${s}`),
       ...['pass', 'warn', 'fail', 'skip'].map((s) => `status.${s}`),
       ...['B', 'KiB', 'MiB', 'GiB', 'TiB'].map((u) => `size.${u}`),

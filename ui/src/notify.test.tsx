@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Toaster } from '@/components/ui/sonner';
 import { toast } from 'sonner';
 import { toastError, useErrorToast } from './notify';
@@ -41,6 +41,30 @@ describe('notify', () => {
     await waitFor(() => expect(screen.getByText('C')).toBeTruthy());
     rerender(<><Toaster /><Lasting message={null} /></>);
     await waitFor(() => expect(screen.queryByText('C')).toBeNull());
+  });
+
+  it('keeps a lasting toast closed when the same message is set again', async () => {
+    const { rerender } = render(<><Toaster /><Lasting message="B" /></>);
+    await waitFor(() => expect(screen.getByText('B')).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-close-button]')!);
+    await waitFor(() => expect(screen.queryByText('B')).toBeNull());
+    rerender(<><Toaster /><Lasting message="B" /></>);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText('B')).toBeNull();
+  });
+
+  it('dismisses its lasting toast when the component goes away', async () => {
+    const { rerender } = render(<><Toaster /><Lasting message="B" /></>);
+    await waitFor(() => expect(screen.getByText('B')).toBeTruthy());
+    rerender(<Toaster />);
+    await waitFor(() => expect(screen.queryByText('B')).toBeNull());
+  });
+
+  it('falls back to the light theme when the host has set none', async () => {
+    document.documentElement.removeAttribute('data-openldr-theme');
+    render(<Toaster />);
+    act(() => toastError('T'));
+    await waitFor(() => expect(document.querySelector('[data-sonner-toaster]')?.getAttribute('data-sonner-theme')).toBe('light'));
   });
 
   it('reads the theme from the attribute the host sets on the page root', async () => {

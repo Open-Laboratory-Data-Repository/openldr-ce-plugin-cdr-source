@@ -6,7 +6,7 @@ import { Toaster as Sonner, type ToasterProps } from 'sonner';
  *  <html> (PluginFrame.tsx writes it, and the SDK bootstrap updates it when the theme changes). */
 function useThemeAttr(): 'light' | 'dark' {
   const read = (): 'light' | 'dark' =>
-    document.documentElement.getAttribute('data-openldr-theme') === 'light' ? 'light' : 'dark';
+    document.documentElement.getAttribute('data-openldr-theme') === 'dark' ? 'dark' : 'light';
   const [theme, setTheme] = useState<'light' | 'dark'>(read);
   useEffect(() => {
     const obs = new MutationObserver(() => setTheme(read()));
