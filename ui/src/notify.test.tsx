@@ -76,4 +76,50 @@ describe('notify', () => {
     await waitFor(() => expect(document.querySelector('[data-sonner-toaster]')?.getAttribute('data-sonner-theme')).toBe('dark'));
     document.documentElement.removeAttribute('data-openldr-theme');
   });
+
+  describe('one toast for one message', () => {
+    function Two({ a, b }: { a: string | null; b: string | null }) {
+      useErrorToast('a', a);
+      useErrorToast('b', b);
+      return null;
+    }
+
+    it('shows one toast for two holders of the same message', async () => {
+      render(<><Toaster /><Two a="S" b="S" /></>);
+      await waitFor(() => expect(screen.getByText('S')).toBeTruthy());
+      await new Promise((r) => setTimeout(r, 30));
+      expect(shown()).toHaveLength(1);
+    });
+
+    it('keeps the toast while one holder drops it, and removes it when both have', async () => {
+      const { rerender } = render(<><Toaster /><Two a="S" b="S" /></>);
+      await waitFor(() => expect(screen.getByText('S')).toBeTruthy());
+      rerender(<><Toaster /><Two a={null} b="S" /></>);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.getByText('S')).toBeTruthy();
+      rerender(<><Toaster /><Two a={null} b={null} /></>);
+      await waitFor(() => expect(screen.queryByText('S')).toBeNull());
+    });
+
+    it('shows two toasts for two different messages', async () => {
+      render(<><Toaster /><Two a="S" b="U" /></>);
+      await waitFor(() => expect(screen.getByText('U')).toBeTruthy());
+      expect(screen.getByText('S')).toBeTruthy();
+      expect(shown()).toHaveLength(2);
+    });
+
+    it('keeps a closed shared toast closed while either holder holds it, and shows it again once both let go', async () => {
+      const { rerender } = render(<><Toaster /><Two a="S" b="S" /></>);
+      await waitFor(() => expect(screen.getByText('S')).toBeTruthy());
+      fireEvent.click(document.querySelector('[data-close-button]')!);
+      await waitFor(() => expect(screen.queryByText('S')).toBeNull());
+      rerender(<><Toaster /><Two a={null} b="S" /></>);
+      rerender(<><Toaster /><Two a="S" b="S" /></>);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.queryByText('S')).toBeNull();
+      rerender(<><Toaster /><Two a={null} b={null} /></>);
+      rerender(<><Toaster /><Two a="S" b={null} /></>);
+      await waitFor(() => expect(screen.getByText('S')).toBeTruthy());
+    });
+  });
 });
