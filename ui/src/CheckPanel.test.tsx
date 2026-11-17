@@ -668,18 +668,21 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
   const SENTENCE = 'An OpenLDR v1 source is not compared.';
   const startFake = () => vi.fn(async (input: Parameters<FakeCheck['start']>[0]) => checkRun({ ...input, status: 'queued' }));
 
-  it('puts the sentence in place of the reference line', async () => {
+  it('shows a disabled Reference select that reads Not applicable', async () => {
     await openCheck({}, [v1Source]);
-    expect(byId('check-v1-not-compared').textContent).toBe(SENTENCE);
+    expect(byId('check-reference-na').textContent).toBe('Not applicable');
+    expect((byId('check-reference-na') as HTMLButtonElement).disabled).toBe(true);
+    expect(byId('check-source-form').querySelector('label[for="check-reference-na"]')?.textContent).toBe('Reference');
     expect(pane().queryByTestId('check-reference-line')).toBeNull();
     expect(pane().queryByTestId('check-references-many')).toBeNull();
-    expect(byId('check-source-form').textContent).not.toMatch(/no reference|Reference/i);
+    expect(pane().queryByTestId('check-v1-not-compared')).toBeNull();
+    expect(byId('check-source-form').textContent).not.toMatch(/no reference/i);
   });
 
   it('says it even if a reference is still on the list, and does not wait for it', async () => {
     const reading = copyRun({ id: 'cp2', connectorId: 'ref', status: 'running', options: { role: 'reference', requestIdPrefix: 'TZLAB' } });
     await openCheck({}, [v1Source, reading]);
-    expect(byId('check-v1-not-compared').textContent).toBe(SENTENCE);
+    expect(byId('check-reference-na').textContent).toBe('Not applicable');
     expect(pane().queryByTestId('check-reference-waiting')).toBeNull();
     type('check-opt-tz', '+03:00');
     click('page-actions');
@@ -744,7 +747,7 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
   it('leaves a lab-system source as it was: its reference, its options, and no kind', async () => {
     const start = startFake();
     await openCheck({ start }, [lab, reference]);
-    expect(pane().queryByTestId('check-v1-not-compared')).toBeNull();
+    expect(pane().queryByTestId('check-reference-na')).toBeNull();
     expect(byId('check-reference-line').textContent).toBe('Old warehouse');
     type('check-opt-labCode', 'TDS');
     type('check-opt-tz', '+03:00');
@@ -763,13 +766,13 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
   it('follows the source picked: the sentence and the one field for a v1 source, the full form for a lab system', async () => {
     await openCheck({}, [v1Source, lab, reference]);
     expect(optionValues('check-source')).toEqual(['cp1', 'cp5']);
-    expect(byId('check-v1-not-compared')).toBeTruthy();
+    expect(byId('check-reference-na')).toBeTruthy();
     choose('check-source', 'cp5');
-    await waitFor(() => expect(pane().queryByTestId('check-v1-not-compared')).toBeNull());
+    await waitFor(() => expect(pane().queryByTestId('check-reference-na')).toBeNull());
     expect(byId('check-reference-line').textContent).toBe('Old warehouse');
     expect(byId('check-opt-labCode')).toBeTruthy();
     choose('check-source', 'cp1');
-    await waitFor(() => expect(byId('check-v1-not-compared')).toBeTruthy());
+    await waitFor(() => expect(byId('check-reference-na')).toBeTruthy());
     expect(pane().queryByTestId('check-opt-labCode')).toBeNull();
   });
 
@@ -782,7 +785,7 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
     key('Escape');
     await waitFor(() => expect(pane().queryByTestId('check-settings-sheet')).toBeNull());
     choose('check-source', 'cp1');
-    await waitFor(() => expect(byId('check-v1-not-compared')).toBeTruthy());
+    await waitFor(() => expect(byId('check-reference-na')).toBeTruthy());
     type('check-opt-tz', '+03:00');
     click('page-actions');
     click('check-start');
@@ -797,7 +800,7 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
     key('Escape');
     await waitFor(() => expect(pane().queryByTestId('check-settings-sheet')).toBeNull());
     choose('check-source', 'cp5');
-    await waitFor(() => expect(pane().queryByTestId('check-v1-not-compared')).toBeNull());
+    await waitFor(() => expect(pane().queryByTestId('check-reference-na')).toBeNull());
     // Each source has its own options (final wave, I1): the time zone typed for the v1 source
     // is not this one's.
     expect((byId('check-opt-tz') as HTMLInputElement).value).toBe('');
@@ -821,7 +824,7 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
     await openCheck({ list: async () => [run], status: async () => run }, [v1Source]);
     expect(byId('check-count-read').textContent).toMatch(/100/);
     expect(byId('check-count-held').textContent).toMatch(/8/);
-    expect(within(byId('check-labels')).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Not compared: 92', 'Held by rules: 8']);
+    expect(within(byId('check-labels')).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Held by rules: 8']);
     expect(byId('check-run-context').textContent).toContain('KindOpenLDR v1');
     expect(byId('check-labels-v1').textContent).toBe('An OpenLDR v1 source is not compared.');
   });

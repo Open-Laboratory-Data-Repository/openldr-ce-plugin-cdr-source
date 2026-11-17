@@ -38,7 +38,9 @@ export function LaboratoryBrowser({ run, shown = true, v1 = false }: { run: Chec
   const current = selected === null ? null : laboratories.find(lab => keyOf(lab) === selected) ?? null;
   const name = current ? nameOf(current) : t('check.lab.all');
   const counts = current?.counts ?? run.counts ?? EMPTY_COUNTS;
-  const labels = orderedLabels(counts.labels ?? {});
+  // On a v1 run "Not compared" always equals Saved, so its row is not drawn. The heading and sentence stay while the run has any label.
+  const labels = orderedLabels(counts.labels ?? {}).filter(([label]) => !(v1 && label === 'unchecked'));
+  const hasLabels = labels.length > 0 || (v1 && Object.keys(counts.labels ?? {}).length > 0);
 
   function choose(laboratory: CheckLaboratory | null) {
     setSelected(laboratory ? keyOf(laboratory) : null);
@@ -92,12 +94,13 @@ export function LaboratoryBrowser({ run, shown = true, v1 = false }: { run: Chec
             </div>
           ))}
         </dl>
-        {labels.length > 0 ? (
+        {hasLabels ? (
           <>
           <Divider className="shrink-0 md:-mx-6" />
           <section className="flex shrink-0 flex-col gap-4">
             <h3 className="text-sm font-medium" data-testid="check-labels-heading">{t('check.labelsHeading')}</h3>
             {v1 ? <p className="m-0 text-sm text-muted-foreground" data-testid="check-labels-v1">{t('check.v1NotCompared')}</p> : null}
+            {labels.length > 0 ? (
             <ul className="m-0 flex list-none flex-col gap-4 p-0" data-testid="check-labels">
               {labels.map(([label, value]) => (
                 <li key={label} data-testid={`check-label-${label}`} className="flex flex-col gap-1.5 text-sm">
@@ -108,6 +111,7 @@ export function LaboratoryBrowser({ run, shown = true, v1 = false }: { run: Chec
                 </li>
               ))}
             </ul>
+            ) : null}
           </section>
           </>
         ) : null}

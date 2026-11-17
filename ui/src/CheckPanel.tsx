@@ -397,9 +397,21 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
                   </SelectContent>
                 </Select>
               </FieldCell>
-              {/* The site's one reference, read only: the check uses it, nobody picks it. An OpenLDR v1 source is not compared, so the sentence takes its place. */}
+              {/* The site's one reference, read only: the check uses it, nobody picks it. An OpenLDR v1 source is not compared, so a disabled select reading Not applicable takes its place. */}
               {v1 ? (
-                <p className="col-span-full m-0 text-sm text-muted-foreground" data-testid="check-v1-not-compared">{t('check.v1NotCompared')}</p>
+                <>
+                  <FieldLabel htmlFor="check-reference-na">{t('check.reference')}</FieldLabel>
+                  <FieldCell>
+                    <Select value="na" disabled>
+                      <SelectTrigger id="check-reference-na" data-testid="check-reference-na" disabled className="w-full min-w-0">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="na">{t('check.referenceNotApplicable')}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FieldCell>
+                </>
               ) : (
                 <>
                   <FieldLabel htmlFor="check-reference-line">{t('check.reference')}</FieldLabel>

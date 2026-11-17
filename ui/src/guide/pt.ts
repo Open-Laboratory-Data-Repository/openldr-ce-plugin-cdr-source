@@ -60,7 +60,7 @@ export const pt: Guide = {
         ] },
         { result: ['o painel fecha e a origem aparece como uma linha da tabela. A coluna ', { ui: 'copy.col.kind' }, ' mostra ', { ui: 'options.kind.openldrV1' }, ', e o ', { ui: 'copy.col.status' }, ' passa a ', { ui: 'copy.status.running' }, ' e depois a ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['Se a leitura falhar porque falta uma tabela, a linha mostra o erro e esta frase: ', { ui: 'copy.v1ReadHint' }, ' Para remover a origem, abra o menu de três pontos da linha e escolha ', { ui: 'copy.delete' }, '.'] },
-        { para: ['Uma verificação desta origem não a compara, por isso um pedido que passa recebe a etiqueta ', { ui: 'label.unchecked' }, '. Um pedido com as datas fora de ordem fica retido. Aparece no separador ', { ui: 'tab.held' }, ', com uma constatação que indica as datas.'] },
+        { para: ['Uma verificação desta origem não a compara, por isso a Distribuição indica ', { ui: 'check.v1NotCompared' }, ' e lista apenas os pedidos retidos. Um pedido com as datas fora de ordem fica retido. Aparece no separador ', { ui: 'tab.held' }, ', com uma constatação que indica as datas.'] },
       ],
     },
     {
@@ -97,7 +97,7 @@ export const pt: Guide = {
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['a linha de estado mostra ', { ui: 'check.status.running' }, ' e quantos pedidos foram lidos, e depois ', { ui: 'check.status.completed' }, '.'] },
-        { para: ['Para uma origem OpenLDR v1, a página mostra ', { ui: 'check.v1NotCompared' }, ' no lugar da referência, e as definições pedem apenas o ', { ui: 'check.opt.tz' }, '.'] },
+        { para: ['Para uma origem OpenLDR v1, o campo ', { ui: 'check.reference' }, ' mostra ', { ui: 'check.referenceNotApplicable' }, ' e não pode ser alterado, e as definições pedem apenas o ', { ui: 'check.opt.tz' }, '.'] },
         { para: ['Se o repositório antigo escrever o local de atendimento a começar pelo distrito, escolha ', { ui: 'check.poc.district_facility_ward' }, ' em ', { ui: 'check.opt.pocFormat' }, ' antes de iniciar.'] },
         { para: ['Para parar uma verificação, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'check.stop' }, '. A verificação acaba a página de pedidos em curso e depois fica parada.'] },
         { para: ['Quando uma verificação terminou, o menu mostra ', { ui: 'check.restart' }, ' em vez de ', { ui: 'check.start' }, '. A verificação corre de novo sobre a mesma origem, com as opções do formulário. A base de dados de origem não é lida de novo. Um pedido que passa desta vez é guardado e sai da lista de retidos.'] },

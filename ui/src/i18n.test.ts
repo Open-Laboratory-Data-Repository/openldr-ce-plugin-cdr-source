@@ -281,6 +281,12 @@ describe('OpenLDR v1 as a source (P8)', () => {
   const KEYS = ['options.database', 'options.databaseHelp', 'options.hasPatients', 'options.hasPatientsHelp', 'options.hasAst', 'options.hasAstHelp',
     'copy.v1ReadHint', 'check.v1NotCompared', 'copy.noFreeConnector'];
 
+  it('says Not applicable for the Reference of a v1 run', () => {
+    expect(bundles.en['check.referenceNotApplicable']).toBe('Not applicable');
+    expect(bundles.fr['check.referenceNotApplicable']).toBe('Sans objet');
+    expect(bundles.pt['check.referenceNotApplicable']).toBe('Não aplicável');
+  });
+
   it('has each new key in all three languages', () => {
     for (const locale of ['en', 'fr', 'pt'] as const) expect(KEYS.filter((k) => !bundles[locale][k]), locale).toEqual([]);
   });

@@ -60,7 +60,7 @@ export const fr: Guide = {
         ] },
         { result: ['le panneau se ferme et la source apparaît comme une ligne du tableau. Sa colonne ', { ui: 'copy.col.kind' }, ' affiche ', { ui: 'options.kind.openldrV1' }, ', et son ', { ui: 'copy.col.status' }, ' passe à ', { ui: 'copy.status.running' }, ', puis à ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['Si la lecture échoue parce qu’une table manque, la ligne affiche l’erreur et cette phrase : ', { ui: 'copy.v1ReadHint' }, ' Pour supprimer la source, ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.delete' }, '.'] },
-        { para: ['Une vérification de cette source ne la compare pas : une demande qui passe reçoit donc l’étiquette ', { ui: 'label.unchecked' }, '. Une demande dont les dates sont dans le désordre est retenue. Elle est listée dans l’onglet ', { ui: 'tab.held' }, ', avec un constat qui nomme les dates.'] },
+        { para: ['Une vérification de cette source ne la compare pas : la Répartition indique donc ', { ui: 'check.v1NotCompared' }, ' et ne liste que les demandes retenues. Une demande dont les dates sont dans le désordre est retenue. Elle est listée dans l’onglet ', { ui: 'tab.held' }, ', avec un constat qui nomme les dates.'] },
       ],
     },
     {
@@ -97,7 +97,7 @@ export const fr: Guide = {
           ['Ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['la ligne d’état affiche ', { ui: 'check.status.running' }, ' et le nombre de demandes lues, puis ', { ui: 'check.status.completed' }, '.'] },
-        { para: ['Pour une source OpenLDR v1, la page affiche ', { ui: 'check.v1NotCompared' }, ' à la place de la référence, et les paramètres demandent seulement le ', { ui: 'check.opt.tz' }, '.'] },
+        { para: ['Pour une source OpenLDR v1, le champ ', { ui: 'check.reference' }, ' affiche ', { ui: 'check.referenceNotApplicable' }, ' et ne peut pas être modifié, et les paramètres demandent seulement le ', { ui: 'check.opt.tz' }, '.'] },
         { para: ['Si l’ancien entrepôt écrit le lieu de soins en commençant par le district, choisissez ', { ui: 'check.poc.district_facility_ward' }, ' sous ', { ui: 'check.opt.pocFormat' }, ' avant de lancer.'] },
         { para: ['Pour arrêter une vérification, ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'check.stop' }, '. Elle s’arrête après la page de demandes en cours de lecture.'] },
         { para: ['Une fois la vérification terminée, le menu propose ', { ui: 'check.restart' }, ' à la place de ', { ui: 'check.start' }, '. La vérification repasse sur la même source, avec les options du formulaire. La base source n’est pas relue. Une demande qui passe cette fois est enregistrée et quitte la liste des retenues.'] },

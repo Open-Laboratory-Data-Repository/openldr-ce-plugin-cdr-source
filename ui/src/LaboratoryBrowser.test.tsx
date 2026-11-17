@@ -162,4 +162,15 @@ describe('laboratory browser', () => {
     render(<LaboratoryBrowser run={none} v1 />);
     expect(screen.queryByTestId('check-labels-v1')).toBeNull();
   });
+
+  it('on a v1 run shows the heading and sentence with no rows when only unchecked is left, and shows unchecked otherwise', () => {
+    const only = checkRun({ status: 'completed', counts: { ...counts(30, 30, 0, 0), labels: { unchecked: 5 } } });
+    const { unmount } = render(<LaboratoryBrowser run={only} v1 />);
+    expect(screen.getByTestId('check-labels-heading')).toBeTruthy();
+    expect(screen.getByTestId('check-labels-v1')).toBeTruthy();
+    expect(screen.queryByTestId('check-label-unchecked')).toBeNull();
+    unmount();
+    render(<LaboratoryBrowser run={only} />);
+    expect(screen.getByTestId('check-label-unchecked')).toBeTruthy();
+  });
 });

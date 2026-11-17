@@ -269,7 +269,8 @@ describe('an OpenLDR v1 source (P8)', () => {
 
   it('says a check on one asks for the time zone only and names no reference', () => {
     const keys = keysOf(guides.en, 'run-check');
-    expect(keys).toContain('check.v1NotCompared');
+    expect(keys).toContain('check.referenceNotApplicable');
+    expect(keysOf(guides.en, 'copy-v1')).toContain('check.v1NotCompared');
     expect(textOf(guides.en, 'run-check')).toMatch(/time zone/i);
   });
 

@@ -60,7 +60,7 @@ export const en: Guide = {
         ] },
         { result: ['the sheet closes and the source is a row in the table. Its ', { ui: 'copy.col.kind' }, ' shows ', { ui: 'options.kind.openldrV1' }, ', and its ', { ui: 'copy.col.status' }, ' goes to ', { ui: 'copy.status.running' }, ', then to ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['If the read fails because a table is missing, the row shows the error and this line: ', { ui: 'copy.v1ReadHint' }, ' To remove the source, open the row’s dots menu and select ', { ui: 'copy.delete' }, '.'] },
-        { para: ['A check on this source does not compare it, so a request that passes is labelled ', { ui: 'label.unchecked' }, '. A request with its dates out of order is held back. It is listed on the ', { ui: 'tab.held' }, ' tab, with a finding that names the dates.'] },
+        { para: ['A check on this source does not compare it, so the Breakdown says ', { ui: 'check.v1NotCompared' }, ' and lists only the requests held back. A request with its dates out of order is held back. It is listed on the ', { ui: 'tab.held' }, ' tab, with a finding that names the dates.'] },
       ],
     },
     {
@@ -97,7 +97,7 @@ export const en: Guide = {
           ['Open the dots menu at the top of the sheet and select ', { ui: 'check.start' }, '.'],
         ] },
         { result: ['the status line shows ', { ui: 'check.status.running' }, ' and how many requests are read, then ', { ui: 'check.status.completed' }, '.'] },
-        { para: ['For an OpenLDR v1 source, the page says ', { ui: 'check.v1NotCompared' }, ' where the reference would be, and the settings ask for the ', { ui: 'check.opt.tz' }, ' only.'] },
+        { para: ['For an OpenLDR v1 source, the ', { ui: 'check.reference' }, ' field reads ', { ui: 'check.referenceNotApplicable' }, ' and cannot be changed, and the settings ask for the ', { ui: 'check.opt.tz' }, ' only.'] },
         { para: ['If the old repository writes the place of care with the district first, choose ', { ui: 'check.poc.district_facility_ward' }, ' under ', { ui: 'check.opt.pocFormat' }, ' before you start.'] },
         { para: ['To stop a check, open the dots menu on the tab line and select ', { ui: 'check.stop' }, '. It stops after the page of requests it is reading.'] },
         { para: ['Once a check has finished, the menu offers ', { ui: 'check.restart' }, ' in place of ', { ui: 'check.start' }, '. It runs the check again over the same source, with the options in the form. The source database is not read again. A request that passes this time is saved and leaves the held list.'] },
