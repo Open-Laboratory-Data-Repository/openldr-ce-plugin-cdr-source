@@ -18,6 +18,16 @@ const root = process.cwd();
 const id = 'cdr-source';
 const outDir = join(root, 'dist');
 
+// A marketplace bundle needs a publisher in its manifest. Set PUBLISHER_ID and PUBLISHER_NAME to
+// add one. The fingerprint is 64 zeros here, and `openldr artifact pack` writes the key's own
+// over it when it signs. With neither set the manifest has no publisher, as a file install wants.
+const publisherId = (process.env.PUBLISHER_ID ?? '').trim();
+const publisherName = (process.env.PUBLISHER_NAME ?? '').trim();
+if ((publisherId === '') !== (publisherName === '')) {
+  throw new Error('set PUBLISHER_ID and PUBLISHER_NAME together, or neither');
+}
+const publisher = publisherId === '' ? null : { id: publisherId, name: publisherName, keyFingerprint: '0'.repeat(64) };
+
 execSync('cargo build --release --target wasm32-wasip1', { cwd: root, stdio: 'inherit', env: process.env });
 
 const built = join(root, 'target', 'wasm32-wasip1', 'release', `${id.replace(/-/g, '_')}.wasm`);
@@ -94,6 +104,7 @@ const manifest = {
   description: 'Imports a laboratory source database into OpenLDR and compares it with an OpenLDR v1 reference.',
   readme,
   license: 'Apache-2.0',
+  ...(publisher ? { publisher } : {}),
   compatibility: { ceVersion: '*' },
   capabilities: [
     { kind: 'host:import' },

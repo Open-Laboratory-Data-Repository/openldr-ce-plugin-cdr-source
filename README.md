@@ -283,6 +283,11 @@ Run `pnpm install` in `ui/` and in the root once, then `pnpm build` in the root.
 It writes three files to `dist/`: `plugin.wasm`, `ui.html` and `manifest.json`.
 Install with the CE API running: `openldr plugin install dist/plugin.wasm`.
 
+A marketplace bundle needs a publisher in the manifest. Set both variables to add one:
+`PUBLISHER_ID=openldr-ref PUBLISHER_NAME="OpenLDR Reference Publisher" pnpm build`.
+The fingerprint in `dist/manifest.json` is 64 zeros until `openldr artifact pack` signs the bundle.
+With neither variable set the manifest has no publisher. With only one set the build stops.
+
 ## What a copy costs
 
 Measured on 2026-11-15 on one site's database of 2,326,075 requests, with the source and
