@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { LoadingState } from '@/components/ui/spinner';
+import { cn } from '@/lib/cn';
 import { StripedEmpty } from '@/components/ui/striped-empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, canStopCopy, copyApi, isCopyLive, isReferenceCopy, type AllowedConnector, type CopyRun, type CopyStatus } from './api';
@@ -193,6 +194,8 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   }, [liveIds, pollMs, put]);
 
   const intro = useRef<HTMLParagraphElement>(null);
+  // An empty tab shows no intro, so focus falls back to the panel itself.
+  const panel = useRef<HTMLDivElement>(null);
   // The copy whose row a closing step gives focus back to.
   const returnRow = useRef<string | null>(null);
   // One stable ref per row's menu button, so Escape can give focus back to it.
@@ -277,7 +280,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   const items: PageAction[] = [];
   if (loaded && !starting && !stepOpen) items.push({ id: 'copy-new', label: t('copy.new'), onSelect: openNew });
   const rules = addRules(copies);
-  const menuButton = usePageActions('copy', items, () => intro.current);
+  const menuButton = usePageActions('copy', items, () => intro.current ?? panel.current);
   // Lasting errors: a toast that stays while the fault holds.
   useErrorToast('copy-load', loadError ? t('loadError', { error: loadError }) : null);
   useErrorToast('copy-rule', ruleNote);
@@ -288,20 +291,23 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
 
   if (!loaded) return <div data-testid="copy-loading" className="flex min-h-[16rem] flex-1"><LoadingState label={t('loading')} className="min-h-[16rem] flex-1" /></div>;
 
+  // The stripes of an empty tab cancel the pane's padding, up to the tab bar when no note sits above them.
+  const flush = cn('-mx-4', !pollFailed && !deleted && '-mt-4');
   const deleteSize = deleting ? totals(deleting) : null;
   const closeDelete = () => { setDeleting(null); setDeleteText(''); };
   const deleteMatches = deleting !== null && deleteText.trim() === deleting.pluginId;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="copy-panel">
+    <div ref={panel} tabIndex={-1} className="flex min-h-0 flex-1 flex-col gap-3 outline-none" data-testid="copy-panel">
       <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="copy-main" {...inert(stepOpen)}>
-        <Note tone="muted" ref={intro} tabIndex={-1} className="outline-none" testId="copy-intro">{t('copy.intro')}</Note>
+        {/* An empty tab shows only its stripes. */}
+        {copies.length > 0 ? <Note tone="muted" ref={intro} tabIndex={-1} className="outline-none" testId="copy-intro">{t('copy.intro')}</Note> : null}
         {pollFailed ? <Note tone="muted" testId="copy-poll-error">{t('run.pollError')}</Note> : null}
         {deleted ? <Note tone="ok" testId="copy-deleted">{t('copy.deleted')}</Note> : null}
-        {connectors.length > 0 && free.length === 0 ? <Note tone="muted" testId="copy-all-taken">{t('copy.allTaken')}</Note> : <Note tone="muted">{t('copy.connectorHelp')}</Note>}
+        {copies.length === 0 ? null : connectors.length > 0 && free.length === 0 ? <Note tone="muted" testId="copy-all-taken">{t('copy.allTaken')}</Note> : <Note tone="muted">{t('copy.connectorHelp')}</Note>}
 
-        {connectors.length === 0 && copies.length === 0 ? <NoConnector /> : copies.length === 0 ? (
-          <div data-testid="copy-empty" className="flex min-h-[16rem] flex-1">
+        {connectors.length === 0 && copies.length === 0 ? <NoConnector className={flush} /> : copies.length === 0 ? (
+          <div data-testid="copy-empty" className={cn('flex min-h-[16rem] flex-1', flush)}>
             <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'copy.empty')}</StripedEmpty>
           </div>
         ) : (
@@ -370,7 +376,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                           onOpenChange={(o) => setRowMenu(o ? run.id : (m) => (m === run.id ? null : m))}
                           disabled={false}
                           triggerRef={refFor(run.id)}
-                          fallback={() => intro.current}
+                          fallback={() => intro.current ?? panel.current}
                         >
                           <MenuItem data-testid="copy-open" onSelect={() => { returnRow.current = run.id; setSheet({ mode: 'open', copyId: run.id }); }}>{t('copy.open')}</MenuItem>
                           {/* Each item is offered only when the server would accept it. */}
@@ -399,7 +405,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
           data-testid="copy-sheet"
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            focusBack(returnRow.current ? rowButton(returnRow.current) : menuButton?.current ?? null, intro.current);
+            focusBack(returnRow.current ? rowButton(returnRow.current) : menuButton?.current ?? null, intro.current ?? panel.current);
           }}
         >
           <SheetHeader className="border-b border-border px-6 py-4">
@@ -517,7 +523,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
       <AlertDialog open={asked !== null} onOpenChange={(o) => { if (!o) setAsked(null); }}>
         <AlertDialogContent
           data-testid="copy-reread-dialog"
-          onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(sheet?.mode === 'new' ? sheetMenuRef.current : returnRow.current ? rowButton(returnRow.current) : menuButton?.current ?? null, intro.current); }}
+          onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(sheet?.mode === 'new' ? sheetMenuRef.current : returnRow.current ? rowButton(returnRow.current) : menuButton?.current ?? null, intro.current ?? panel.current); }}
         >
           <AlertDialogHeader>
             <AlertDialogTitle>{t('copy.rereadTitle')}</AlertDialogTitle>
@@ -548,7 +554,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
         <DialogContent
           className="w-full max-w-md"
           data-testid="copy-delete-dialog"
-          onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(returnRow.current ? rowButton(returnRow.current) : null, intro.current); }}
+          onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(returnRow.current ? rowButton(returnRow.current) : null, intro.current ?? panel.current); }}
         >
           <DialogHeader>
             <DialogTitle>{t('copy.deleteTitle')}</DialogTitle>

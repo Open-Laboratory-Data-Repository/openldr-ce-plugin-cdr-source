@@ -768,7 +768,7 @@ describe('spec 4.6: Start copy sits in a dots menu', () => {
     expect(menuNamed(PAGE_MENU)).toBeTruthy();
     // Radix listens for a press outside from the tick after the menu opens.
     await act(() => pause(5));
-    pressOutside(byId('copy-intro'));
+    pressOutside(byId('copy-panel'));
     expect(menuNamed(PAGE_MENU)).toBeNull();
   });
 
@@ -953,7 +953,7 @@ describe('the table of copies and the sheet (fix round 1)', () => {
     await openCopy();
     expect(byId('copy-empty').textContent).toMatch(/No source or reference yet.*own disk.*finished source/);
     expect(query('copy-table')).toBeNull();
-    expect(byId('copy-intro').textContent).toMatch(/Each connector holds one\.$/);
+    expect(query('copy-intro')).toBeNull();
   });
 
   it('forty connectors cost one row of the form, and can be searched', async () => {
@@ -1562,5 +1562,31 @@ describe('the Sources tab shows its errors as toasts', () => {
     await waitFor(() => expect(byId('copy-starting').textContent).toBe(''));
     sheetStart();
     await waitFor(() => expect(toastTexts().filter((t) => t.includes('no room'))).toHaveLength(2));
+  });
+});
+
+describe('an empty tab shows only its stripes, edge to edge', () => {
+  it('hides the intro and the connector help, and bleeds the stripes, when there is no source yet', async () => {
+    setup();
+    await openCopy();
+    expect(query('copy-intro')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Each connector holds one\./);
+    const cls = byId('copy-empty').className;
+    for (const c of ['-mx-4', '-mt-4']) expect(cls.split(' ')).toContain(c);
+  });
+
+  it('hides the intro and bleeds the stripes when there is no connector', async () => {
+    setup({}, []);
+    await openCopy();
+    expect(query('copy-intro')).toBeNull();
+    const cls = byId('source-none').className;
+    for (const c of ['-mx-4', '-mt-4']) expect(cls.split(' ')).toContain(c);
+  });
+
+  it('shows the intro again once a source exists', async () => {
+    setup({ list: async () => [copy({ status: 'completed' })] });
+    await openCopy();
+    expect(byId('copy-intro')).toBeTruthy();
+    expect(query('copy-empty')).toBeNull();
   });
 });

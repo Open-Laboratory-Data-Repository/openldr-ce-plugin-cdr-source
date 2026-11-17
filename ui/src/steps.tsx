@@ -74,9 +74,9 @@ export function ConnectorRow({ connectors, connectorId, onPick, disabled = false
 }
 
 /** No connector is allowed yet: what to do about it. */
-export function NoConnector() {
+export function NoConnector({ className }: { className?: string }) {
   return (
-    <div data-testid="source-none" className="flex min-h-[16rem] flex-1">
+    <div data-testid="source-none" className={cn('flex min-h-[16rem] flex-1', className)}>
       <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('source.none')}</StripedEmpty>
     </div>
   );

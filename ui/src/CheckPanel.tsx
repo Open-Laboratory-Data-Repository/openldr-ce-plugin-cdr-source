@@ -379,7 +379,7 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
       <div className={cn('flex flex-col gap-4 p-4', run && sources.length > 0 ? 'shrink-0' : 'flex-1')}>
 
         {sources.length === 0 ? (
-          <div data-testid="check-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'check.none')}</StripedEmpty></div>
+          <div data-testid="check-none" className="-m-4 flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'check.none')}</StripedEmpty></div>
         ) : (
           <>
             <FormGrid className="lg:grid-cols-[auto_1fr]" testId="check-source-form">
@@ -432,8 +432,8 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
         {sources.length > 0 ? <Divider /> : null}
         {/* Stripes say no check has started only when the runs were read (M9). */}
         {/* The runs could not be read: say so, so the tab is not blank once the toast is closed. */}
-        {!run && sources.length > 0 && !runsRead && loadError ? <div data-testid="check-load-failed" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('page.loadFailed')}</StripedEmpty></div> : null}
-        {!run && sources.length > 0 && runsRead ? <div data-testid="check-not-started" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('check.notStarted')}</StripedEmpty></div> : null}
+        {!run && sources.length > 0 && !runsRead && loadError ? <div data-testid="check-load-failed" className="-mx-4 -mb-4 -mt-4 flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('page.loadFailed')}</StripedEmpty></div> : null}
+        {!run && sources.length > 0 && runsRead ? <div data-testid="check-not-started" className="-mx-4 -mb-4 -mt-4 flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('check.notStarted')}</StripedEmpty></div> : null}
       </div>
       {run && sources.length > 0 ? (
         <section className="flex min-h-0 flex-1 flex-col" data-testid="check-run" data-check-status={run.status}>

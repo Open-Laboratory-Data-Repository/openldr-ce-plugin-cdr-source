@@ -1034,3 +1034,18 @@ describe('the Held back tab shows its errors as toasts', () => {
     await waitFor(() => expect(toastTexts().filter((t) => t.includes('ITEM_DOWN'))).toHaveLength(0));
   });
 });
+
+describe('an empty tab shows only its stripes, edge to edge', () => {
+  it('hides the help line and bleeds the stripes when no check has run', async () => {
+    await openHeld({ list: async () => [] });
+    const none = await pane().findByTestId('held-none');
+    expect(pane().queryByText(/The requests the check held back/)).toBeNull();
+    for (const c of ['-mx-4', '-mt-4']) expect(none.className.split(' ')).toContain(c);
+  });
+
+  it('shows the help line when a check has run', async () => {
+    await openHeld({ held: heldOver([]) });
+    await pane().findByTestId('held-empty');
+    expect(pane().getByText(/The requests the check held back/)).toBeTruthy();
+  });
+});

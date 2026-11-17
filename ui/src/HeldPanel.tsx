@@ -73,6 +73,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [detailMenu, setDetailMenu] = useState(false);
   const detailMenuButton = useRef<HTMLButtonElement>(null);
   const progressLine = useRef<HTMLParagraphElement>(null);
+  // An empty tab has no progress line, so focus falls back to the panel itself.
+  const panel = useRef<HTMLDivElement>(null);
   // Bumped to read the list again with the same copy, filter and page.
   const [reads, setReads] = useState(0);
   const opener = useRef<HTMLElement | null>(null);
@@ -288,7 +290,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       items.push(...exports);
     }
   }
-  usePageActions('held', items, () => progressLine.current);
+  usePageActions('held', items, () => progressLine.current ?? panel.current);
   // Lasting errors: a toast that stays while the fault holds.
   useErrorToast('held-load', loadError ? t('check.loadError', { error: loadError }) : null);
   useErrorToast('held-list', listError ? t('check.loadError', { error: listError }) : null);
@@ -311,11 +313,11 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="held-panel">
+    <div ref={panel} tabIndex={-1} className="flex min-h-0 flex-1 flex-col gap-3 outline-none" data-testid="held-panel">
       <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="held-main" {...inert(open !== null)}>
-        <Note tone="muted">{t('held.help')}</Note>
+        {checked.length > 0 ? <Note tone="muted">{t('held.help')}</Note> : null}
         {checked.length === 0 ? (
-          <div data-testid="held-none" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'held.none')}</StripedEmpty></div>
+          <div data-testid="held-none" className="-mx-4 -mt-4 flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'held.none')}</StripedEmpty></div>
         ) : (
           <>
             {/* A compact toolbar above the table, as the studio's Users page: the two filters at a

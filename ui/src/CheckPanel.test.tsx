@@ -1072,3 +1072,26 @@ describe('the Check tab shows its errors as toasts', () => {
     expect(pane().queryByTestId('check-not-started')).toBeNull();
   });
 });
+
+describe('an empty tab shows only its stripes, edge to edge', () => {
+  it('bleeds the stripes on all four sides when no source has finished', async () => {
+    await openCheck({}, [unfinished]);
+    const cls = byId('check-none').className.split(' ');
+    for (const c of ['-m-4']) expect(cls).toContain(c);
+  });
+
+  it('keeps the form and bleeds the stripes to the left, right and bottom when no check has started', async () => {
+    await openCheck({ list: async () => [] });
+    const cls = (await pane().findByTestId('check-not-started')).className.split(' ');
+    for (const c of ['-mx-4', '-mb-4', '-mt-4']) expect(cls).toContain(c);
+    expect(pane().getByTestId('check-source')).toBeTruthy();
+  });
+
+  it('keeps the form and bleeds the stripes when the runs could not load', async () => {
+    await openCheck({ list: async () => { throw new Error('RUNS_DOWN2'); } });
+    await findToast('RUNS_DOWN2');
+    const cls = byId('check-load-failed').className.split(' ');
+    for (const c of ['-mx-4', '-mb-4', '-mt-4']) expect(cls).toContain(c);
+    expect(pane().getByTestId('check-source')).toBeTruthy();
+  });
+});
