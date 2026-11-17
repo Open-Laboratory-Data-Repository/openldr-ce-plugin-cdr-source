@@ -1025,4 +1025,12 @@ describe('the Held back tab shows its errors as toasts', () => {
     await findToast('ITEM_DOWN');
     expect(screen.queryByTestId('held-detail-error')).toBeNull();
   });
+
+  it('takes the could-not-open toast away when the sheet is closed', async () => {
+    await openHeld({ held: heldOver([heldRow({ key: 'REQ0001' })]), heldItem: async () => { throw new Error('ITEM_DOWN'); } });
+    fireEvent.click(await pane().findByTestId('held-open-REQ0001'));
+    await findToast('ITEM_DOWN');
+    fireEvent.click(byId('held-detail-close'));
+    await waitFor(() => expect(toastTexts().filter((t) => t.includes('ITEM_DOWN'))).toHaveLength(0));
+  });
 });

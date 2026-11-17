@@ -303,7 +303,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // One run per source, so the sources that have held rows are the sources of the runs. Only
   // sources that exist are offered.
   const checked = [...new Set(withSource(runs, copies).map((r) => r.copyId))];
-  const close = () => setOpen(null);
+  const close = () => { setOpen(null); setDetailError(null); };
   // The row's own button, found again by key in case the list was drawn again.
   const backToRow = (key: string) => {
     const button = [...document.querySelectorAll<HTMLElement>('button[data-held-key]')].find((b) => b.dataset.heldKey === key) ?? opener.current;

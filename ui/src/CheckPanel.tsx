@@ -431,6 +431,8 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
 
         {sources.length > 0 ? <Divider /> : null}
         {/* Stripes say no check has started only when the runs were read (M9). */}
+        {/* The runs could not be read: say so, so the tab is not blank once the toast is closed. */}
+        {!run && sources.length > 0 && !runsRead && loadError ? <div data-testid="check-load-failed" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('page.loadFailed')}</StripedEmpty></div> : null}
         {!run && sources.length > 0 && runsRead ? <div data-testid="check-not-started" className="flex min-h-[16rem] flex-1"><StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t('check.notStarted')}</StripedEmpty></div> : null}
       </div>
       {run && sources.length > 0 ? (

@@ -1064,4 +1064,11 @@ describe('the Check tab shows its errors as toasts', () => {
     await findToast('DB_GONE');
     expect(pane().queryByTestId('check-last-error')).toBeNull();
   });
+
+  it('says the tab could not load under the form when the sources load but the runs do not', async () => {
+    await openCheck({ list: async () => { throw new Error('RUNS_DOWN'); } });
+    await findToast('RUNS_DOWN');
+    expect(byId('check-load-failed').textContent).toBe('This tab could not load.');
+    expect(pane().queryByTestId('check-not-started')).toBeNull();
+  });
 });
