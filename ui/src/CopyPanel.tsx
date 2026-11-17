@@ -300,13 +300,13 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
   return (
     <div ref={panel} tabIndex={-1} className="flex min-h-0 flex-1 flex-col gap-3 outline-none" data-testid="copy-panel">
       <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="copy-main" {...inert(stepOpen)}>
-        {/* An empty tab shows only its stripes. */}
+        {/* An empty tab shows only its stripes. An allowed list that failed to load says so, not that none is allowed. */}
         {copies.length > 0 ? <Note tone="muted" ref={intro} tabIndex={-1} className="outline-none" testId="copy-intro">{t('copy.intro')}</Note> : null}
         {pollFailed ? <Note tone="muted" testId="copy-poll-error">{t('run.pollError')}</Note> : null}
         {deleted ? <Note tone="ok" testId="copy-deleted">{t('copy.deleted')}</Note> : null}
         {copies.length === 0 ? null : connectors.length > 0 && free.length === 0 ? <Note tone="muted" testId="copy-all-taken">{t('copy.allTaken')}</Note> : <Note tone="muted">{t('copy.connectorHelp')}</Note>}
 
-        {connectors.length === 0 && copies.length === 0 ? <NoConnector className={flush} /> : copies.length === 0 ? (
+        {allowedError === null && connectors.length === 0 && copies.length === 0 ? <NoConnector className={flush} /> : copies.length === 0 ? (
           <div data-testid="copy-empty" className={cn('flex min-h-[16rem] flex-1', flush)}>
             <StripedEmpty className="min-h-[16rem] flex-1 p-4 text-center">{t(loadError ? 'page.loadFailed' : 'copy.empty')}</StripedEmpty>
           </div>

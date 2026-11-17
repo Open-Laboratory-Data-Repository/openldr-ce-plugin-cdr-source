@@ -1546,6 +1546,17 @@ describe('the Sources tab shows its errors as toasts', () => {
     expect(byId('copy-empty').textContent).toBe('This tab could not load.');
   });
 
+  it('says the tab could not load, not that no connector is allowed, when the allowed list failed', async () => {
+    setup({ list: async () => [] });
+    Object.assign((window as unknown as { openldr: { imports: object } }).openldr.imports, {
+      allowed: async () => { throw new Error('connector store down'); },
+    });
+    await openCopy();
+    expect(query('source-none')).toBeNull();
+    expect(byId('copy-empty').textContent).toBe('This tab could not load.');
+    for (const c of ['-mx-4', '-mt-4']) expect(byId('copy-empty').className.split(' ')).toContain(c);
+  });
+
   it('keeps its own empty text for a tab that loaded with no sources', async () => {
     setup({ list: async () => [] });
     await openCopy();
