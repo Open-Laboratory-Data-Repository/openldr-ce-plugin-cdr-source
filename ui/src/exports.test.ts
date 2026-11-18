@@ -49,7 +49,7 @@ describe('the summary names the kind of source (M3)', () => {
     const rows = summaryRows(run, (id) => id);
     expect(rows).toContainEqual(['Option: Kind', 'OpenLDR v1']);
     expect(rows.flat()).not.toContain('openldr-v1');
-    expect(rows).toContainEqual(['Option: Time zone', '+03:00']);
+    expect(rows).toContainEqual(['Option: UTC offset', '+03:00']);
   });
 });
 
