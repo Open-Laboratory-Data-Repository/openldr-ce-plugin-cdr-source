@@ -66,6 +66,37 @@ describe('correcting a held request', () => {
     expect((await screen.findByTestId('held-correct-result')).textContent).toMatch(/saved/i);
   });
 
+  it('starts from an earlier correction, says so, and can go back to the value as read (review H7)', async () => {
+    const correct = vi.fn(async () => ({ corrections: [] }));
+    const earlier = [{ field: 'sex', value: 'M', original: 'F', reason: 'typed wrong', correctedBy: 'amina', correctedAt: '2026-11-18T09:00:00.000Z' }];
+    await openItem({ heldItem: async () => correctable({ corrections: earlier }), correct, recheck: vi.fn(async () => checkRun({ status: 'queued' })) });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    expect((byId('held-correct-sex') as HTMLInputElement).value).toBe('M');
+    expect(within(byId('held-correct')).getByText(/Corrected earlier: M/)).toBeTruthy();
+    fireEvent.change(byId('held-correct-sex'), { target: { value: 'F' } });
+    fireEvent.change(byId('held-correct-reason'), { target: { value: 'Back to the source value' } });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-recheck'));
+    await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { sex: 'F' }, reason: 'Back to the source value' }));
+  });
+
+  it('says the correction was saved when only checking again failed (review H9)', async () => {
+    const recheck = vi.fn(async () => { throw new Error('check ck1 is running; wait for it to end'); });
+    await openItem({ heldItem: async () => correctable(), correct: vi.fn(async () => ({ corrections: [] })), recheck });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    fireEvent.change(byId('held-correct-dob_age'), { target: { value: '2023-03-11' } });
+    fireEvent.change(byId('held-correct-reason'), { target: { value: 'typed wrong' } });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-recheck'));
+    const result = await screen.findByTestId('held-correct-result');
+    expect(result.textContent).toMatch(/saved/i);
+    expect(result.textContent).not.toMatch(/not saved/i);
+  });
+
   it('keeps Save and check again off until a field changed and a reason is given', async () => {
     await openItem({ heldItem: async () => correctable(), correct: vi.fn(), recheck: vi.fn() });
     pressMenu(byId('held-detail-actions'));

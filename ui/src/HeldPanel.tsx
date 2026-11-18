@@ -78,7 +78,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [rechecking, setRechecking] = useState(false);
-  const [correctResult, setCorrectResult] = useState<'saved' | 'held' | 'failed' | null>(null);
+  const [correctResult, setCorrectResult] = useState<'saved' | 'held' | 'failed' | 'notChecked' | null>(null);
   const detailMenuButton = useRef<HTMLButtonElement>(null);
   const progressLine = useRef<HTMLParagraphElement>(null);
   // An empty tab has no progress line, so focus falls back to the panel itself.
@@ -320,10 +320,15 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   /** The fields this request offers: those CE lets a person correct that the plugin sent a value for. */
   const offered = (item: HeldItem | null | undefined): string[] =>
     !item || !item.fields || !checkApi.canCorrect() ? [] : (item.correctable ?? []).filter((f) => Object.prototype.hasOwnProperty.call(item.fields, f));
+  /** The value in force for a field: its latest correction, else the value as read (review H7). */
+  const current = (item: HeldItem, f: string): string => {
+    const c = [...(item.corrections ?? [])].reverse().find((x) => x.field === f);
+    return c ? c.value ?? '' : item.fields?.[f] ?? '';
+  };
   const startCorrecting = (item: HeldItem) => {
-    const asRead: Record<string, string> = {};
-    for (const f of offered(item)) asRead[f] = item.fields?.[f] ?? '';
-    setDraft(asRead);
+    const now: Record<string, string> = {};
+    for (const f of offered(item)) now[f] = current(item, f);
+    setDraft(now);
     setReason('');
     setCorrectResult(null);
     setCorrecting(true);
@@ -332,7 +337,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const changedValues = (item: HeldItem): Record<string, string | null> => {
     const out: Record<string, string | null> = {};
     for (const f of offered(item)) {
-      const was = item.fields?.[f] ?? '';
+      const was = current(item, f);
       const now = (draft[f] ?? '').trim();
       if (now !== was) out[f] = now === '' ? null : now;
     }
@@ -347,6 +352,14 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     setCorrectResult(null);
     try {
       await checkApi.correct({ copyId: item.copyId, key: item.key, values, reason: reason.trim() });
+    } catch (e) {
+      toastError(errorText(e));
+      setCorrectResult('failed');
+      setRechecking(false);
+      return;
+    }
+    // The correction is stored from here on. A failure now only means checking again did not finish (review H9).
+    try {
       const run = await checkApi.recheck({ copyId: item.copyId, key: item.key });
       for (let i = 0; i < 600; i += 1) {
         const now = await checkApi.status(run.id);
@@ -364,7 +377,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       setReads((n) => n + 1);
     } catch (e) {
       toastError(errorText(e));
-      setCorrectResult('failed');
+      setCorrectResult('notChecked');
     } finally {
       setRechecking(false);
     }
@@ -536,6 +549,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
               <CorrectForm
                 fields={offered(detail.item)}
                 asRead={detail.item.fields ?? {}}
+                inForce={Object.fromEntries(offered(detail.item).map((f) => [f, current(detail.item!, f)]))}
+                earlier={Object.fromEntries((detail.item.corrections ?? []).map((c) => [c.field, c.value ?? '']))}
                 draft={draft}
                 onDraft={(f, v) => setDraft((d) => ({ ...d, [f]: v }))}
                 reason={reason}
@@ -571,12 +586,14 @@ const CORRECT_FIELD: Record<string, string> = {
   taken: 'held.correct.field.taken', collected: 'held.correct.field.collected', received_in_lab: 'held.correct.field.receivedInLab',
   registered: 'held.correct.field.registered', analysed: 'held.correct.field.analysed', authorised: 'held.correct.field.authorised',
 };
-const CORRECT_RESULT = { saved: 'held.correct.result.saved', held: 'held.correct.result.held', failed: 'held.correct.result.failed' } as const;
+const CORRECT_RESULT = {
+  saved: 'held.correct.result.saved', held: 'held.correct.result.held', failed: 'held.correct.result.failed', notChecked: 'held.correct.result.notChecked',
+} as const;
 
 /** The correction form: one row a field, label and value as read on the left, the new value on the
  *  right, then the reason. The sheet's dots menu saves it. */
-function CorrectForm({ fields, asRead, draft, onDraft, reason, onReason, busy }: {
-  fields: string[]; asRead: Record<string, string | null>; draft: Record<string, string>;
+function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason, onReason, busy }: {
+  fields: string[]; asRead: Record<string, string | null>; inForce: Record<string, string>; earlier: Record<string, string>; draft: Record<string, string>;
   onDraft: (field: string, value: string) => void; reason: string; onReason: (v: string) => void; busy: boolean;
 }) {
   return (
@@ -588,8 +605,11 @@ function CorrectForm({ fields, asRead, draft, onDraft, reason, onReason, busy }:
             <Label htmlFor={`held-correct-${f}`} className="flex flex-col gap-0.5">
               <span>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</span>
               <span className="text-xs font-normal text-muted-foreground">{t('held.correct.asRead', { value: asRead[f] ?? t('held.correct.empty') })}</span>
+              {f in earlier ? (
+                <span className="text-xs font-normal text-muted-foreground">{t('held.correct.earlier', { value: earlier[f] || t('held.correct.empty') })}</span>
+              ) : null}
             </Label>
-            <Input id={`held-correct-${f}`} data-testid={`held-correct-${f}`} value={draft[f] ?? ''} disabled={busy} onChange={(e) => onDraft(f, e.target.value)} className={cn((draft[f] ?? '') !== (asRead[f] ?? '') && 'border-amber-500')} />
+            <Input id={`held-correct-${f}`} data-testid={`held-correct-${f}`} value={draft[f] ?? ''} disabled={busy} onChange={(e) => onDraft(f, e.target.value)} className={cn((draft[f] ?? '') !== (inForce[f] ?? '') && 'border-amber-500')} />
           </div>
         ))}
         <Label htmlFor="held-correct-reason" className="flex flex-col gap-0.5">

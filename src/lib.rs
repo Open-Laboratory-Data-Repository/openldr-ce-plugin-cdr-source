@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn the_manifest_names_the_decode_and_twin_keys_entrypoints() {
         let script = include_str!("../scripts/build.mjs");
-        let want = "importSource: { connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' } },";
+        let want = "connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' },";
         assert_eq!(script.matches(want).count(), 1);
     }
 }

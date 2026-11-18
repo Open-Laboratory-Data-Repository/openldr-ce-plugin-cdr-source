@@ -136,7 +136,7 @@ pub fn decode(input: &Value) -> Result<Value, String> {
     }
     .ok_or("keys must be a list of texts")?;
     let rows = input.get("rows").unwrap_or(&Value::Null);
-    let (Some(requests), Some(_)) = (list(rows, "requests"), list(rows, "results")) else {
+    let (Some(_), Some(_)) = (list(rows, "requests"), list(rows, "results")) else {
         return Err("rows must hold the lists requests and results".into());
     };
     let owned: Vec<String> = keys.iter().map(|k| (*k).to_string()).collect();
