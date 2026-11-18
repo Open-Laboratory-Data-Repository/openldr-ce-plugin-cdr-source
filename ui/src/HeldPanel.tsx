@@ -17,7 +17,7 @@ import { TablePagination } from '@/components/ui/table-pagination';
 import { cn } from '@/lib/cn';
 import { api, checkApi, copyApi, filesApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
 import { formatNumber, formatTime, formatWallClock, t } from './i18n';
-import { CorrectField } from './CorrectDateField';
+import { CorrectField, DATE_FIELDS } from './CorrectDateField';
 import { cmpName, errorText, fieldName, severityName, verdictName } from './names';
 import { checkOf, findingsOf, FILTERS, sideValue, whyOf, type Filter } from './held-data';
 import { inert } from './CopyPanel';
@@ -615,7 +615,7 @@ function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason,
           <div key={f} className="contents">
             <Label htmlFor={`held-correct-${f}`}>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</Label>
             <CorrectField
-              id={`held-correct-${f}`} value={draft[f] ?? ''} asRead={asRead[f] ?? ''} disabled={busy}
+              id={`held-correct-${f}`} value={draft[f] ?? ''} asRead={asRead[f] ?? ''} date={DATE_FIELDS.has(f)} disabled={busy}
               changed={(draft[f] ?? '') !== (inForce[f] ?? '')} onChange={(v) => onDraft(f, v)}
             />
             {/* Across both columns, so a date shown in full does not squeeze the control. */}

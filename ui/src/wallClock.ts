@@ -11,7 +11,7 @@ export interface WallClock {
   hh: number; mi: number; ss: number;
   hasTime: boolean;
   hasSeconds: boolean;
-  /** The fraction of a second as written, such as `.000`, kept on a value written back. */
+  /** The fraction of a second as written, such as `.000` or `.120`, kept as it is on a value written back. */
   fraction: string;
 }
 
@@ -41,7 +41,7 @@ export function readWallClock(text: string): WallClock | null {
     y: n(y), m: n(m), d: n(d), hh: n(hh), mi: n(mi), ss: n(ss),
     hasTime: hh !== undefined,
     hasSeconds: ss !== undefined,
-    fraction: iso?.[7] ? `.${'0'.repeat(iso[7].length - 1)}` : '',
+    fraction: iso?.[7] ?? '',
   };
 }
 

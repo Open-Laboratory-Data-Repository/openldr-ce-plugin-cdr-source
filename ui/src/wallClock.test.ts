@@ -10,6 +10,11 @@ describe('reading and writing a source date', () => {
     expect(writeWallClock(w, { y: 2016, m: 3, d: 24 }, '21:15')).toBe('2016-03-24T21:15:00.000');
   });
 
+  it('keeps a fraction of a second as written when only the day changes (D1)', () => {
+    const w = readWallClock('2016-03-23T20:08:02.120')!;
+    expect(writeWallClock(w, { y: 2016, m: 3, d: 24 }, '20:08:02')).toBe('2016-03-24T20:08:02.120');
+  });
+
   it('reads a v1 time without fraction and keeps that', () => {
     const w = readWallClock('2020-01-05T07:00:00')!;
     expect(writeWallClock(w, { y: 2020, m: 1, d: 6 }, '07:00:00')).toBe('2020-01-06T07:00:00');

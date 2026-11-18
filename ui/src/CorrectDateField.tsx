@@ -3,8 +3,15 @@ import { Calendar, CALENDAR_END_MONTH } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/cn';
-import { formatWallClock, t } from './i18n';
+import { enUS, fr, pt } from 'react-day-picker/locale';
+import { formatWallClock, resolveLocale, t } from './i18n';
 import { readWallClock, timeOf, writeWallClock, type WallClock } from './wallClock';
+
+/** The fields that hold a date. Only these get a calendar; any other field stays a text box whatever
+ *  its value looks like (Codex review D5). */
+export const DATE_FIELDS = new Set(['dob_age', 'taken', 'collected', 'received_in_lab', 'registered', 'analysed', 'authorised']);
+
+const CALENDAR_LOCALE = { en: enUS, fr, pt } as const;
 
 // Old enough for a date of birth, which the studio's filter calendar does not reach.
 const START_MONTH = new Date(1900, 0, 1);
@@ -12,13 +19,13 @@ const START_MONTH = new Date(1900, 0, 1);
 /** One correctable field: a calendar and a time box when the value is a date this form can write
  *  back in the source's own form, a text box otherwise (an age, a code, an unreadable value).
  *  Renders the control cell and, when open, a calendar row across both grid columns. */
-export function CorrectField({ id, value, asRead, changed, disabled, onChange }: {
-  id: string; value: string; asRead: string; changed: boolean; disabled: boolean; onChange: (v: string) => void;
+export function CorrectField({ id, value, asRead, date, changed, disabled, onChange }: {
+  id: string; value: string; asRead: string; date: boolean; changed: boolean; disabled: boolean; onChange: (v: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const current = readWallClock(value);
   // A cleared value keeps the form the source wrote, so a day picked again is written the same way.
-  const like: WallClock | null = current ?? (value === '' ? readWallClock(asRead) : null);
+  const like: WallClock | null = !date ? null : current ?? (value === '' ? readWallClock(asRead) : null);
   const ring = changed && 'border-amber-500';
 
   if (!like) {
@@ -27,12 +34,13 @@ export function CorrectField({ id, value, asRead, changed, disabled, onChange }:
 
   const day = current ? new Date(current.y, current.m - 1, current.d) : undefined;
   const pick = (d: Date | undefined) => {
-    if (!d) return;
+    if (!d || disabled) return;
     onChange(writeWallClock(like, { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() }, current ? timeOf(current) : ''));
     setOpen(false);
   };
   const setTime = (time: string) => {
-    if (!current) return;
+    // An emptied time box keeps the time there is: a missing time and midnight differ (Codex review D2).
+    if (!current || time === '' || disabled) return;
     onChange(writeWallClock(like, current, time));
   };
   const dayText = current ? formatWallClock(`${current.y}-${String(current.m).padStart(2, '0')}-${String(current.d).padStart(2, '0')}`) : t('held.correct.pickDate');
@@ -75,13 +83,15 @@ export function CorrectField({ id, value, asRead, changed, disabled, onChange }:
             selected={day}
             onSelect={pick}
             captionLayout="dropdown"
+            locale={CALENDAR_LOCALE[resolveLocale()]}
+            disabled={disabled}
             startMonth={START_MONTH}
             endMonth={CALENDAR_END_MONTH}
             defaultMonth={day ?? new Date(like.y, like.m - 1, 1)}
             className="flex justify-center"
           />
           <div className="flex justify-end border-t border-border px-3 py-2">
-            <Button type="button" variant="ghost" size="sm" data-testid={`${id}-clear`} className="text-xs text-muted-foreground" onClick={() => { onChange(''); setOpen(false); }}>
+            <Button type="button" variant="ghost" size="sm" data-testid={`${id}-clear`} disabled={disabled} className="text-xs text-muted-foreground" onClick={() => { onChange(''); setOpen(false); }}>
               {t('held.correct.clear')}
             </Button>
           </div>
