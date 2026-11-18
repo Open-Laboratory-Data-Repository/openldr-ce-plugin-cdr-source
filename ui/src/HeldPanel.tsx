@@ -6,6 +6,7 @@ import { X } from 'lucide-react';
 import { Bleed } from '@/components/ui/bleed';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -71,6 +72,13 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // The full findings export of more than BIG_EXPORT requests waits for a yes.
   const [askBig, setAskBig] = useState<number | null>(null);
   const [detailMenu, setDetailMenu] = useState(false);
+  // Correcting the open request (CE design 2026-11-18-held-corrections): the form is shown, its
+  // values, the reason, and what the last Save and check again found.
+  const [correcting, setCorrecting] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const [rechecking, setRechecking] = useState(false);
+  const [correctResult, setCorrectResult] = useState<'saved' | 'held' | 'failed' | null>(null);
   const detailMenuButton = useRef<HTMLButtonElement>(null);
   const progressLine = useRef<HTMLParagraphElement>(null);
   // An empty tab has no progress line, so focus falls back to the panel itself.
@@ -197,6 +205,8 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     let cancelled = false;
     setDetail(null);
     setDetailError(null);
+    setCorrecting(false);
+    setCorrectResult(null);
     checkApi.heldItem({ copyId: open.copyId, key: open.key })
       .then((item) => { if (!cancelled) setDetail({ item }); })
       .catch((e) => { if (!cancelled) setDetailError(errorText(e)); });
@@ -306,6 +316,59 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // sources that exist are offered.
   const checked = [...new Set(withSource(runs, copies).map((r) => r.copyId))];
   const close = () => { setOpen(null); setDetailError(null); };
+
+  /** The fields this request offers: those CE lets a person correct that the plugin sent a value for. */
+  const offered = (item: HeldItem | null | undefined): string[] =>
+    !item || !item.fields || !checkApi.canCorrect() ? [] : (item.correctable ?? []).filter((f) => Object.prototype.hasOwnProperty.call(item.fields, f));
+  const startCorrecting = (item: HeldItem) => {
+    const asRead: Record<string, string> = {};
+    for (const f of offered(item)) asRead[f] = item.fields?.[f] ?? '';
+    setDraft(asRead);
+    setReason('');
+    setCorrectResult(null);
+    setCorrecting(true);
+  };
+  /** The fields whose value differs from the value as read. An empty value clears the field. */
+  const changedValues = (item: HeldItem): Record<string, string | null> => {
+    const out: Record<string, string | null> = {};
+    for (const f of offered(item)) {
+      const was = item.fields?.[f] ?? '';
+      const now = (draft[f] ?? '').trim();
+      if (now !== was) out[f] = now === '' ? null : now;
+    }
+    return out;
+  };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Saves the changes, checks the request again in its run, and waits for the run to end. */
+  const saveAndCheck = async (item: HeldItem) => {
+    const values = changedValues(item);
+    if (Object.keys(values).length === 0 || reason.trim() === '') return;
+    setRechecking(true);
+    setCorrectResult(null);
+    try {
+      await checkApi.correct({ copyId: item.copyId, key: item.key, values, reason: reason.trim() });
+      const run = await checkApi.recheck({ copyId: item.copyId, key: item.key });
+      for (let i = 0; i < 600; i += 1) {
+        const now = await checkApi.status(run.id);
+        if (!now || !isCheckLive(now.status)) break;
+        await sleep(pollMs);
+      }
+      const after = await checkApi.heldItem({ copyId: item.copyId, key: item.key });
+      if (after) {
+        setDetail({ item: after });
+        setCorrectResult('held');
+      } else {
+        setCorrectResult('saved');
+        setCorrecting(false);
+      }
+      setReads((n) => n + 1);
+    } catch (e) {
+      toastError(errorText(e));
+      setCorrectResult('failed');
+    } finally {
+      setRechecking(false);
+    }
+  };
   // The row's own button, found again by key in case the list was drawn again.
   const backToRow = (key: string) => {
     const button = [...document.querySelectorAll<HTMLElement>('button[data-held-key]')].find((b) => b.dataset.heldKey === key) ?? opener.current;
@@ -424,7 +487,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             <div className="flex items-start justify-between gap-2">
               <SheetTitle className="min-w-0 font-mono [overflow-wrap:anywhere]">{open?.key ?? ''}</SheetTitle>
               <div className="flex shrink-0 items-center gap-1">
-              {files && detail?.item ? (
+              {detail?.item && (files || offered(detail.item).length > 0) ? (
                 <DotsMenu
                   testId="held-detail-actions"
                   label={t('page.actions')}
@@ -434,7 +497,19 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   triggerRef={detailMenuButton}
                   fallback={() => detailMenuButton.current}
                 >
-                  <MenuItem data-testid="held-detail-export" onSelect={() => { if (detail.item) void exportRequest(detail.item); }}>{t('export.request')}</MenuItem>
+                  {files ? <MenuItem data-testid="held-detail-export" onSelect={() => { if (detail.item) void exportRequest(detail.item); }}>{t('export.request')}</MenuItem> : null}
+                  {offered(detail.item).length > 0 && !correcting ? (
+                    <MenuItem data-testid="held-detail-correct" onSelect={() => { if (detail.item) startCorrecting(detail.item); }}>{t('held.correct.open')}</MenuItem>
+                  ) : null}
+                  {correcting ? (
+                    <MenuItem
+                      data-testid="held-detail-recheck"
+                      disabled={rechecking || reason.trim() === '' || Object.keys(changedValues(detail.item)).length === 0}
+                      onSelect={() => { if (detail.item) void saveAndCheck(detail.item); }}
+                    >
+                      {t('held.correct.save')}
+                    </MenuItem>
+                  ) : null}
                 </DotsMenu>
               ) : null}
               <Button variant="ghost" size="icon" className="shrink-0" data-testid="held-detail-close" aria-label={t('held.close')} onClick={close}>
@@ -453,6 +528,20 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             ) : null}
             {detail && !detail.item ? (
               <div data-testid="held-gone" className="min-h-[8rem]"><StripedEmpty className="min-h-[8rem] p-4 text-center">{t('held.gone')}</StripedEmpty></div>
+            ) : null}
+            {correctResult ? (
+              <Note tone={correctResult === 'saved' ? 'ok' : 'warn'} testId="held-correct-result">{t(CORRECT_RESULT[correctResult])}</Note>
+            ) : null}
+            {detail?.item && correcting ? (
+              <CorrectForm
+                fields={offered(detail.item)}
+                asRead={detail.item.fields ?? {}}
+                draft={draft}
+                onDraft={(f, v) => setDraft((d) => ({ ...d, [f]: v }))}
+                reason={reason}
+                onReason={setReason}
+                busy={rechecking}
+              />
             ) : null}
             {detail?.item ? <Detail item={detail.item} /> : null}
           </div>
@@ -476,6 +565,44 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
 }
 
 /** A checkbox above a table: show only the rows that differ. */
+/** The page string of each field a person may correct. A field the page does not know shows its name. */
+const CORRECT_FIELD: Record<string, string> = {
+  dob_age: 'held.correct.field.dobAge', sex: 'held.correct.field.sex', specimen: 'held.correct.field.specimen',
+  taken: 'held.correct.field.taken', collected: 'held.correct.field.collected', received_in_lab: 'held.correct.field.receivedInLab',
+  registered: 'held.correct.field.registered', analysed: 'held.correct.field.analysed', authorised: 'held.correct.field.authorised',
+};
+const CORRECT_RESULT = { saved: 'held.correct.result.saved', held: 'held.correct.result.held', failed: 'held.correct.result.failed' } as const;
+
+/** The correction form: one row a field, label and value as read on the left, the new value on the
+ *  right, then the reason. The sheet's dots menu saves it. */
+function CorrectForm({ fields, asRead, draft, onDraft, reason, onReason, busy }: {
+  fields: string[]; asRead: Record<string, string | null>; draft: Record<string, string>;
+  onDraft: (field: string, value: string) => void; reason: string; onReason: (v: string) => void; busy: boolean;
+}) {
+  return (
+    <section data-testid="held-correct" aria-label={t('held.correct.title')}>
+      <h3 className={SUBHEAD}>{t('held.correct.title')}</h3>
+      <div className="mt-2 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3">
+        {fields.map((f) => (
+          <div key={f} className="contents">
+            <Label htmlFor={`held-correct-${f}`} className="flex flex-col gap-0.5">
+              <span>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</span>
+              <span className="text-xs font-normal text-muted-foreground">{t('held.correct.asRead', { value: asRead[f] ?? t('held.correct.empty') })}</span>
+            </Label>
+            <Input id={`held-correct-${f}`} data-testid={`held-correct-${f}`} value={draft[f] ?? ''} disabled={busy} onChange={(e) => onDraft(f, e.target.value)} className={cn((draft[f] ?? '') !== (asRead[f] ?? '') && 'border-amber-500')} />
+          </div>
+        ))}
+        <Label htmlFor="held-correct-reason" className="flex flex-col gap-0.5">
+          <span>{t('held.correct.reason')}</span>
+          <span className="text-xs font-normal text-muted-foreground">{t('held.correct.reasonHint')}</span>
+        </Label>
+        <Input id="held-correct-reason" data-testid="held-correct-reason" value={reason} disabled={busy} onChange={(e) => onReason(e.target.value)} maxLength={500} />
+      </div>
+      <p className="mt-3 text-xs text-muted-foreground">{t('held.correct.note')}</p>
+    </section>
+  );
+}
+
 function OnlyDiff({ id, on, onChange }: { id: string; on: boolean; onChange: (on: boolean) => void }) {
   return (
     <Label className="flex items-center gap-2 font-normal">

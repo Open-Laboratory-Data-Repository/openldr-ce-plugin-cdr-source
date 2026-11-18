@@ -4,6 +4,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
 import { cn } from '@/lib/cn';
 import { getOpenldr } from './sdk';
+import { checkApi } from './api';
 import { t } from './i18n';
 import { CopyPanel } from './CopyPanel';
 import { CheckPanel } from './CheckPanel';
@@ -37,6 +38,9 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
     guide: { actions: [], fallback: () => null },
   });
   const button = useRef<HTMLButtonElement>(null);
+  /** The tabs this person may use. A person who may only correct held requests sees Feedback and
+   *  Guide (CE design 2026-11-18-held-corrections). */
+  const [allowed, setAllowed] = useState<readonly Tab[]>(TABS);
 
   const publish = useCallback((name: Tab, actions: PageAction[], fallback: () => HTMLElement | null) => {
     handlers.current[name] = { actions, fallback };
@@ -47,7 +51,18 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
 
   useEffect(() => {
     let cancelled = false;
-    const go = () => { if (!cancelled) setReady(true); };
+    const go = () => {
+      if (cancelled) return;
+      void checkApi.access().then((a) => {
+        if (cancelled) return;
+        if (!a.full) {
+          setAllowed(['held', 'guide']);
+          setTab('held');
+          setOpened((o) => ({ ...o, held: true }));
+        }
+        setReady(true);
+      });
+    };
     // If the host never injected the SDK, draw anyway: the panel then shows the load error.
     try { getOpenldr().ready.then(go, go); } catch { go(); }
     return () => { cancelled = true; };
@@ -77,7 +92,7 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
   // the page marks it hidden while another tab is in front (Radix does not, for a forced mount).
   // Each panel fills the frame's height. The Copy and Held back tables scroll their own rows, so
   // their pagination stays in view; Check results and the guide scroll as a whole.
-  const pane = (name: Tab, body: ReactNode) => (opened[name] ? (
+  const pane = (name: Tab, body: ReactNode) => (opened[name] && allowed.includes(name) ? (
     <TabsContent value={name} forceMount hidden={tab !== name} id={`panel-${name}`} aria-labelledby={`tab-${name}`} className={cn('mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden', name === 'guide' ? 'p-4' : name !== 'check' && 'px-4 pt-4', name === 'guide' ? 'overflow-y-auto' : 'overflow-hidden')}>
       {body}
     </TabsContent>
@@ -92,7 +107,7 @@ export function App({ pollMs = 2000 }: { pollMs?: number }) {
           {/* The tab bar: the tabs, and at its right end the page's one dots menu. Its rule runs edge to edge. */}
           <div className="flex items-center gap-2 border-b border-border pl-4 pr-2" data-testid="tab-bar">
             <TabsList aria-label={t('tabs.label')} className="h-auto min-w-0 flex-1 gap-0 overflow-x-auto border-b-0 sm:gap-1">
-              {TABS.map((name) => (
+              {allowed.map((name) => (
                 <TabsTrigger
                   key={name}
                   className="px-2 sm:px-3"

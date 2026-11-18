@@ -46,6 +46,10 @@ export interface FakeCheck {
   held: (input: HeldQuery) => Promise<{ rows: HeldRow[]; total: number }>;
   heldItem: (input: { copyId: string; key: string }) => Promise<HeldItem | null>;
   heldItems?: (input: HeldQuery & { after?: string | null }) => Promise<{ items: HeldItem[]; total: number; next?: string | null }>;
+  /** Held corrections (CE design 2026-11-18-held-corrections). Left out: a CE without them. */
+  correct?: (input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }) => Promise<{ corrections: unknown[] }>;
+  recheck?: (input: { copyId: string; key: string }) => Promise<CheckRun>;
+  access?: () => Promise<{ full: boolean; correct: boolean }>;
 }
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];

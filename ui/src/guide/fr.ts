@@ -144,6 +144,7 @@ export const fr: Guide = {
         ] },
         { result: ['le panneau montre pourquoi la demande a été retenue et où elle diffère de la référence. Fermez le panneau pour revenir à la même ligne.'] },
         { para: ['Sous ', { ui: 'held.results' }, ', chaque résultat d’analyse est comparé de la même façon, les différences en premier. Pendant une vérification, la liste se relit d’elle-même. Pour la relire tout de suite, ouvrez le menu à trois points de la ligne des onglets et choisissez ', { ui: 'held.refresh' }, '.'] },
+        { para: ['Pour corriger un champ, ouvrez le menu à points de la fiche et choisissez ', { ui: 'held.correct.open' }, '. Chaque champ montre sa valeur telle que lue. Changez les valeurs, donnez un motif, puis choisissez ', { ui: 'held.correct.save' }, ' dans le même menu. Les lignes de la source ne changent pas. La demande n’est enregistrée que si elle passe les règles. Une personne qui a la permission Corriger les demandes retenues ne voit que cet onglet.'] },
       ],
     },
     {

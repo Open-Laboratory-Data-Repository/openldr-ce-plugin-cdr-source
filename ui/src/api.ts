@@ -59,7 +59,17 @@ export interface HeldRow {
 /** What CE's held list filters by. `laboratory` is a code from the run's `laboratories`. */
 export interface HeldQuery { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string; offset: number; limit: number }
 /** `findings` and `check` are the plugin's own output, kept as it gave them. The page reads them with care. */
-export interface HeldItem extends HeldRow { findings: unknown; check: unknown }
+export interface HeldItem extends HeldRow {
+  findings: unknown;
+  check: unknown;
+  /** The values as read of the fields a person may correct (CE design 2026-11-18-held-corrections). */
+  fields?: Record<string, string | null> | null;
+  /** The corrections made so far. Absent on a CE without corrections. */
+  corrections?: HeldCorrection[];
+  /** The fields CE lets a person correct for this plugin. Absent or empty: none. */
+  correctable?: string[];
+}
+export interface HeldCorrection { field: string; value: string | null; original: string | null; reason: string; correctedBy: string; correctedAt: string }
 /** The batch read by key (design 11.2). With `after` present, rows come in key order with keys
  *  greater than it, and the answer has `next`: the last key of the page, or null on the last
  *  page. `offset` is sent as 0 beside it, since CE's schema has required it. */
@@ -79,6 +89,10 @@ interface CheckOps {
   /** The same rows as `held`, each with its findings and check. `limit` is 1 to 200. With
    *  `after`, read by key. Present on a CE that has it; absent on an older one. */
   heldItems?(input: HeldItemsQuery): Promise<HeldItemsPage>;
+  /** Held corrections. Present on a CE that has them. */
+  correct?(input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }): Promise<{ corrections: HeldCorrection[] }>;
+  recheck?(input: { copyId: string; key: string }): Promise<CheckRun>;
+  access?(): Promise<{ full: boolean; correct: boolean }>;
 }
 
 /** The check operations. A CE without them gives a plain error, which the tab shows. */
@@ -104,6 +118,21 @@ export const checkApi = {
     const ops = checks();
     if (!ops.heldItems) throw new Error('NO_HELD_ITEMS');
     return ops.heldItems(input);
+  },
+  /** Whether this CE can correct a held request and check it again. */
+  canCorrect: (): boolean => {
+    try { const ops = checks(); return typeof ops.correct === 'function' && typeof ops.recheck === 'function'; } catch { return false; }
+  },
+  correct: (input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }) => checks().correct!(input),
+  recheck: (input: { copyId: string; key: string }) => checks().recheck!(input),
+  /** What this person may do. A CE without the call: everything, as before. */
+  access: async (): Promise<{ full: boolean; correct: boolean }> => {
+    try {
+      const ops = checks();
+      return typeof ops.access === 'function' ? await ops.access() : { full: true, correct: false };
+    } catch {
+      return { full: true, correct: false };
+    }
   },
 };
 

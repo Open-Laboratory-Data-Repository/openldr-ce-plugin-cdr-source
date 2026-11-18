@@ -144,6 +144,7 @@ export const en: Guide = {
         ] },
         { result: ['the sheet shows why the request was held and where it differs from the reference. Close the sheet to go back to the same row.'] },
         { para: ['Under ', { ui: 'held.results' }, ', each test result is compared the same way, differences first. While a check runs, the list is read again by itself. To read it again now, open the dots menu on the tab line and select ', { ui: 'held.refresh' }, '.'] },
+        { para: ['To correct a field, open the dots menu of the sheet and select ', { ui: 'held.correct.open' }, '. Each field shows its value as read. Change the values, give a reason, then select ', { ui: 'held.correct.save' }, ' in the same menu. The source rows are not changed. The request is saved only if it now passes the rules. A person with the Correct held requests permission sees only this tab.'] },
       ],
     },
     {
