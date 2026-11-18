@@ -230,6 +230,19 @@ A request that is saved has one request attribute on its ServiceRequest. It is t
 `urn:openldr:ext:request-attribute` with the code `v1-check`, in the code system
 `urn:openldr:cs:request-attribute`, and a text value: `passed` or `unchecked`.
 
+### The findings of a saved request
+
+A saved request can still have findings: a warning or an info finding does not hold it. When it has
+any, each ServiceRequest also carries two request attributes, just before the `v1-check` mark:
+
+- `v1-flags`: the classes of its findings, each once, sorted, joined by commas, such as
+  `dates_out_of_order,dob_future_dated`. An analyst filters on this one.
+- `v1-findings`: the findings in full as JSON text: class, severity, message, the panel and
+  observation fields when set, and details. It is the `anomalies` list the old tool sent in its
+  `data_quality` block.
+
+A request with no finding has neither. A held request keeps its findings in CE's held list instead.
+
 ### A date of birth worked out from the age
 
 Where no birth row gives a date of birth, the plugin works one out from the stored age: the

@@ -3,7 +3,7 @@
 //! Layer proven by the tests here: the joined stages, natively, on the made-up fixtures. Not
 //! proven: the wasm build, CE's call into it, and real rows.
 
-use crate::audit::audit;
+use crate::audit::{audit, Anomaly, AuditReport};
 use crate::check::{check, Check};
 use crate::check_request::SourceFields;
 use crate::codebook::Codebook;
@@ -160,6 +160,38 @@ struct PageCtx<'a> {
     now_ms: i64,
 }
 
+/// The finding classes of a report, each once, sorted, joined by commas: what `v1-flags` holds.
+fn flags_value(anomalies: &[Anomaly]) -> String {
+    let mut classes: Vec<&str> = anomalies.iter().map(|a| a.class).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    classes.join(",")
+}
+
+/// Adds the audit's findings to every ServiceRequest as two request attributes: `v1-flags` to
+/// filter on, and `v1-findings` with each finding in full, as the toolchain's `data_quality`
+/// block carried them (design 2026-11-18-anomaly-flags). A request with no finding gets neither.
+fn add_findings(list: &mut [Value], report: &AuditReport) {
+    if report.anomalies.is_empty() {
+        return;
+    }
+    let findings = Value::Array(report.anomalies.iter().map(Anomaly::to_json).collect()).to_string();
+    let attribute = |code: &str, value: String| json!({
+        "url": "urn:openldr:ext:request-attribute",
+        "extension": [
+            { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": code } },
+            { "url": "value", "valueString": value },
+        ],
+    });
+    for r in list.iter_mut().filter(|r| r["resourceType"] == "ServiceRequest") {
+        let added = [attribute("v1-flags", flags_value(&report.anomalies)), attribute("v1-findings", findings.clone())];
+        match r.get_mut("extension").and_then(Value::as_array_mut) {
+            Some(ext) => ext.extend(added),
+            None => r["extension"] = Value::Array(added.to_vec()),
+        }
+    }
+}
+
 /// Adds the mark of the check to every ServiceRequest, in the shape of any request attribute.
 fn add_mark(list: &mut [Value], value: &str) {
     for r in list.iter_mut().filter(|r| r["resourceType"] == "ServiceRequest") {
@@ -208,6 +240,7 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
     let payload = to_payload(&req, &payload_ctx);
     match resources(&req, &payload, &payload_ctx) {
         Ok(mut list) => {
+            add_findings(&mut list, &report);
             add_mark(&mut list, verdict.status());
             json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list, "label": label })
         }
@@ -294,15 +327,32 @@ mod tests {
             { "url": "value", "valueString": value }] })
     }
 
-    /// `resources` with the mark added to every ServiceRequest.
-    fn marked(resources: &Value, value: &str) -> Value {
+    /// A request attribute as the plugin writes them.
+    fn attribute(code: &str, value: &str) -> Value {
+        json!({ "url": "urn:openldr:ext:request-attribute", "extension": [
+            { "url": "code", "valueCoding": { "system": "urn:openldr:cs:request-attribute", "code": code } },
+            { "url": "value", "valueString": value }] })
+    }
+
+    /// `resources` with, on every ServiceRequest, the group's findings as `v1-flags` and
+    /// `v1-findings` when there are any, then the mark.
+    fn marked(resources: &Value, findings: &Value, value: &str) -> Value {
+        let list = findings.as_array().cloned().unwrap_or_default();
+        let mut classes: Vec<&str> = list.iter().map(|f| f["class"].as_str().unwrap()).collect();
+        classes.sort_unstable();
+        classes.dedup();
         let mut out = resources.clone();
         for r in out.as_array_mut().unwrap() {
             if r["resourceType"] == "ServiceRequest" {
                 if !r["extension"].is_array() {
                     r["extension"] = json!([]);
                 }
-                r["extension"].as_array_mut().unwrap().push(mark(value));
+                let ext = r["extension"].as_array_mut().unwrap();
+                if !list.is_empty() {
+                    ext.push(attribute("v1-flags", &classes.join(",")));
+                    ext.push(attribute("v1-findings", &Value::Array(list.clone()).to_string()));
+                }
+                ext.push(mark(value));
             }
         }
         out
@@ -515,7 +565,7 @@ mod tests {
         let out = source_decode(&page(&[&name])).unwrap();
         let g = &groups(&out)[0];
         assert_eq!(g["held"], json!(false));
-        assert_eq!(g["resources"], marked(&crate::fixture_overrides::expected(&name, "fhir", &f)["resources"], "unchecked"));
+        assert_eq!(g["resources"], marked(&crate::fixture_overrides::expected(&name, "fhir", &f)["resources"], &g["findings"], "unchecked"));
         assert!(!g["resources"].as_array().unwrap().is_empty());
         assert!(g.as_object().unwrap().get("error").is_none());
     }
@@ -834,7 +884,7 @@ mod tests {
             } else {
                 clean += 1;
                 assert!(fhir["resources"].is_array(), "{name}");
-                assert_eq!(group["resources"], marked(&fhir["resources"], "unchecked"), "{name}");
+                assert_eq!(group["resources"], marked(&fhir["resources"], &group["findings"], "unchecked"), "{name}");
                 assert!(!obj.contains_key("error"), "{name}");
             }
         }
@@ -1085,7 +1135,7 @@ mod tests {
             }
             // The resources are the stored ones plus the mark and nothing else.
             let f = fixture(name);
-            let want = marked(&crate::fixture_overrides::expected(name, "fhir", &f)["resources"], "passed");
+            let want = marked(&crate::fixture_overrides::expected(name, "fhir", &f)["resources"], &g["findings"], "passed");
             assert_eq!(g["resources"], want, "{name}");
         }
     }
@@ -1096,6 +1146,64 @@ mod tests {
             return None;
         }
         e["extension"][0]["valueCoding"]["code"].as_str()
+    }
+
+    /// A request attribute's string value by code, else None.
+    fn attribute_value<'a>(sr: &'a Value, code: &str) -> Option<&'a Value> {
+        sr["extension"].as_array()?.iter().find(|e| attribute_code(e) == Some(code)).map(|e| &e["extension"][1]["valueString"])
+    }
+
+    #[test]
+    fn a_saved_request_carries_its_findings_as_flags_and_findings_and_none_without() {
+        // The toolchain sent each saved request's findings in a data_quality block; CE keeps them as
+        // two request attributes before the check mark (design 2026-11-18-anomaly-flags).
+        let (mut with, mut without) = (0, 0);
+        for name in clean_names() {
+            let out = source_decode(&clean_page_with_twin(&name)).unwrap();
+            let g = &groups(&out)[0];
+            if g["held"] != json!(false) {
+                continue;
+            }
+            let findings = g["findings"].as_array().cloned().unwrap_or_default();
+            for sr in service_requests(g) {
+                let codes: Vec<Option<&str>> = sr["extension"].as_array().unwrap().iter().map(attribute_code).collect();
+                assert_eq!(codes.last(), Some(&Some("v1-check")), "{name}: the check mark stays last: {codes:?}");
+                if findings.is_empty() {
+                    without += 1;
+                    assert_eq!((attribute_value(sr, "v1-flags"), attribute_value(sr, "v1-findings")), (None, None), "{name}");
+                    continue;
+                }
+                with += 1;
+                let mut classes: Vec<&str> = findings.iter().map(|f| f["class"].as_str().unwrap()).collect();
+                classes.sort_unstable();
+                classes.dedup();
+                assert_eq!(attribute_value(sr, "v1-flags"), Some(&json!(classes.join(","))), "{name}");
+                let text = attribute_value(sr, "v1-findings").and_then(Value::as_str).expect("v1-findings is text");
+                assert_eq!(serde_json::from_str::<Value>(text).unwrap(), json!(findings), "{name}");
+                let at = |c: &str| codes.iter().position(|x| *x == Some(c)).unwrap();
+                assert_eq!((at("v1-flags"), at("v1-findings")), (codes.len() - 3, codes.len() - 2), "{name}: {codes:?}");
+            }
+        }
+        assert!(with > 0, "a clean fixture has a finding: {with} with, {without} without");
+    }
+
+    #[test]
+    fn a_report_with_no_finding_adds_nothing() {
+        let report = AuditReport {
+            lab_number: "1".into(), request_id: "X1".into(), scanned_panels: 0, scanned_observations: 0, anomalies: Vec::new(), max_severity: None,
+        };
+        let mut list = vec![json!({ "resourceType": "ServiceRequest", "id": "sr1" })];
+        add_findings(&mut list, &report);
+        assert_eq!(list, vec![json!({ "resourceType": "ServiceRequest", "id": "sr1" })]);
+    }
+
+    #[test]
+    fn flags_name_each_class_once_in_order() {
+        use crate::audit::{Anomaly, Severity};
+        let a = |class: &'static str| Anomaly {
+            class, severity: Severity::Info, message: String::new(), panel_code: None, panel_index: None, observation_code: None, details: serde_json::Map::new(),
+        };
+        assert_eq!(flags_value(&[a("dob_future_dated"), a("dates_out_of_order"), a("dob_future_dated")]), "dates_out_of_order,dob_future_dated");
     }
 
     #[test]
@@ -1131,7 +1239,9 @@ mod tests {
             assert!(born.is_some() && check.is_some(), "{name}: {codes:?}");
             assert!(born < check, "{name}: the estimate comes before the check mark: {codes:?}");
             assert_eq!(check, Some(codes.len() - 1), "{name}: the check mark is last: {codes:?}");
-            assert_eq!(born, Some(codes.len() - 2), "{name}: the estimate is the last attribute before it: {codes:?}");
+            // The findings' two attributes, when there are findings, sit between the estimate and the mark.
+            let between = if at("v1-flags").is_some() { 2 } else { 0 };
+            assert_eq!(born, Some(codes.len() - 2 - between), "{name}: the estimate is the last attribute before them: {codes:?}");
         }
     }
 

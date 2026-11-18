@@ -579,3 +579,12 @@ sample (320,000 requests).
 - **Fix:** in CE, not this plugin: each run's cuts are kept in `job_interruptions`, and the run page shows them (CE branch `design/interrupted-jobs`, design 2026-11-18-interrupted-jobs).
 - **Count:** every long run on a server that restarts.
 - **State:** fix written and under review; not merged to CE main, not in any release, not yet seen on screen.
+
+### G5. A saved request's warning and info findings never reach CE
+- **Wrong:** the old tool sent every finding of a saved request in its `data_quality` block. Here a warning or an info finding was dropped: only an error, which holds the request, was kept.
+- **Signal:** `payload_results.rs` builds the `data_quality` block, and `fhir.rs` `resources()` never reads it.
+- **Found by:** the team's question on the 2026-11-18 call, "are the anomaly flags gone?".
+- **Check:** decode a clean request whose audit has a finding; its ServiceRequest carries `v1-flags` and `v1-findings`, and the findings in `v1-findings` equal the group's findings (`decode.rs` test `a_saved_request_carries_its_findings_as_flags_and_findings_and_none_without`).
+- **Fix:** each saved request with a finding carries the two request attributes before the `v1-check` mark (design 2026-11-18-anomaly-flags in CE, released in 0.1.2).
+- **Count:** every saved request with a warning or info finding; all 8 clean test fixtures have one.
+- **State:** fixed in code; not yet released or seen in CE's warehouse.
