@@ -570,3 +570,12 @@ sample (320,000 requests).
 - **Count:** one field.
 - **State:** fixed.
 
+
+### G4. A copy or check run cut by an API restart carries on with no word on the page
+- **Wrong:** a copy run and a check run each survived API restarts, and the check survived a crash. Both finished. The page kept saying Reading or Checking the whole time, and never said the run had been cut or how it came back.
+- **Signal:** CE kept no record of the cut. A run it took back looked the same as a run that never stopped.
+- **Found by:** run (parts C and D of the 2026-11-18 test).
+- **Check:** start a check, stop the API mid-run, start it again. The run carries on, and the run's page shows an "Interrupted once" badge whose tooltip says it carried on by itself. After three cuts at the same point the run waits for Continue instead of looping.
+- **Fix:** in CE, not this plugin: each run's cuts are kept in `job_interruptions`, and the run page shows them (CE branch `design/interrupted-jobs`, design 2026-11-18-interrupted-jobs).
+- **Count:** every long run on a server that restarts.
+- **State:** fix written and under review; not merged to CE main, not in any release, not yet seen on screen.
