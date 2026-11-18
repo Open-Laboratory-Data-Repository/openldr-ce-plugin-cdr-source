@@ -8,6 +8,7 @@ pub mod check_request;
 pub mod check_results;
 pub mod codebook;
 pub mod collate;
+pub mod corrections;
 pub mod dates;
 pub mod decode;
 pub mod dict;

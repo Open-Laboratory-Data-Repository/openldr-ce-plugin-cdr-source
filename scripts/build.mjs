@@ -118,8 +118,15 @@ const manifest = {
     // wasm32-wasip1's std imports wasi_snapshot_preview1, so the sandbox must enable WASI.
     wasi: true,
     limits: { memoryMb: 512, timeoutMs: 30000 },
-    importSource: { connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' } },
-    ui: { entry: 'ui.html', sha256: uiSha, nav: { label: 'CDR source', icon: 'database', section: 'apps' }, uiSdkVersion: '1', requiredRoles: ['lab_admin'] },
+    // `corrections.fields`: what a person may correct in a held request (CE design
+    // 2026-11-18-held-corrections). The same list as `corrections::declared_fields` in src/corrections.rs;
+    // a Rust test compares them.
+    importSource: {
+      connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' },
+      corrections: { fields: ['dob_age', 'sex', 'specimen', 'taken', 'collected', 'received_in_lab', 'registered', 'analysed', 'authorised'] },
+    },
+    // A holder of imports.correct_held opens the page too, and sees only the Feedback tab.
+    ui: { entry: 'ui.html', sha256: uiSha, nav: { label: 'CDR source', icon: 'database', section: 'apps' }, uiSdkVersion: '1', requiredRoles: ['lab_admin'], requiredCapabilities: ['imports.correct_held'] },
   },
 };
 writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);

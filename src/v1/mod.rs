@@ -140,21 +140,51 @@ pub fn decode(input: &Value) -> Result<Value, String> {
         return Err("rows must hold the lists requests and results".into());
     };
     let owned: Vec<String> = keys.iter().map(|k| (*k).to_string()).collect();
+    // A person's corrections (CE design 2026-11-18-held-corrections) replace order-row dates before
+    // the dates rule and the mapping read them. The rows as read stay for the values a held group shows.
+    let mut corrected_rows = rows.clone();
+    let mut by_key: Vec<Vec<crate::corrections::Correction>> = Vec::with_capacity(keys.len());
+    let mut bad: Vec<bool> = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let list = crate::corrections::for_key(input, key).unwrap_or_default();
+        let ok = crate::corrections::for_key(input, key).is_ok()
+            && corrected_rows.get_mut("requests").and_then(Value::as_array_mut)
+                .map(|reqs| crate::corrections::apply_to_v1_rows(reqs, key, &list).is_ok())
+                .unwrap_or(false);
+        bad.push(!ok);
+        by_key.push(list);
+    }
+    let rows_as_read = rows;
+    let rows = &corrected_rows;
+    let requests = list(rows, "requests").expect("checked above");
     let mapped = mapping::map_page(&owned, rows, &tz);
     let groups: Vec<Value> = mapped
         .into_iter()
         .zip(&keys)
-        .map(|(group, key)| {
+        .enumerate()
+        .map(|(i, (group, key))| {
             let order_rows: Vec<&Row> = requests.iter().filter_map(Value::as_object).filter(|r| r.get("RequestID").and_then(Value::as_str) == Some(*key)).collect();
             let lab = order_rows.first().map(|r| laboratory(r));
-            let mut out = match group.get("error") {
-                Some(code) => json!({ "key": key, "held": false, "findings": [], "error": code }),
-                None => {
-                    let pairs = date_pairs(&order_rows);
-                    if pairs.is_empty() {
-                        json!({ "key": key, "held": false, "findings": [], "check": null, "resources": group["resources"], "label": "unchecked" })
-                    } else {
-                        json!({ "key": key, "held": true, "findings": [dates_finding(pairs)], "check": null, "label": "held_rules" })
+            let mut out = if bad[i] {
+                json!({ "key": key, "held": false, "findings": [], "error": "BAD_CORRECTION" })
+            } else {
+                match group.get("error") {
+                    Some(code) => json!({ "key": key, "held": false, "findings": [], "error": code }),
+                    None => {
+                        let pairs = date_pairs(&order_rows);
+                        if pairs.is_empty() {
+                            let mut resources = group["resources"].clone();
+                            if let Some(list) = resources.as_array_mut() {
+                                crate::corrections::add_to_resources(list, &by_key[i]);
+                            }
+                            json!({ "key": key, "held": false, "findings": [], "check": null, "resources": resources, "label": "unchecked" })
+                        } else {
+                            // The values as read, from the first order row as the source holds it.
+                            let as_read = list(rows_as_read, "requests").into_iter().flatten().filter_map(Value::as_object)
+                                .find(|r| r.get("RequestID").and_then(Value::as_str) == Some(*key))
+                                .map(crate::corrections::v1_fields).unwrap_or(Value::Null);
+                            json!({ "key": key, "held": true, "findings": [dates_finding(pairs)], "check": null, "label": "held_rules", "fields": as_read })
+                        }
                     }
                 }
             };
@@ -333,6 +363,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_held_v1_request_reports_its_dates_as_read_and_a_correction_saves_it() {
+        let input = dates(&[
+            ("SpecimenDateTime", json!("2024-03-05T10:00:00.000")),
+            ("ReceivedDateTime", json!("2024-03-04T10:00:00.000")),
+        ]);
+        let g = first(&input);
+        assert_eq!(g["held"], json!(true));
+        assert_eq!(g["fields"]["collected"], json!("2024-03-05T10:00:00.000"));
+        assert_eq!(g["fields"]["received_in_lab"], json!("2024-03-04T10:00:00.000"));
+        assert_eq!(g["fields"]["registered"], Value::Null);
+        let key = input["keys"][0].as_str().unwrap().to_string();
+        let mut fixed = input.clone();
+        fixed["corrections"] = json!({ key.clone(): [{ "field": "collected", "value": "2024-03-03T10:00:00.000", "original": "2024-03-05T10:00:00.000", "reason": "year typed wrong", "by": "amina", "at": "2026-11-18T09:00:00.000Z" }] });
+        let g = first(&fixed);
+        assert_eq!((&g["held"], &g["label"]), (&json!(false), &json!("unchecked")));
+        let sr = g["resources"].as_array().unwrap().iter().find(|r| r["resourceType"] == "ServiceRequest").unwrap();
+        let code = |e: &Value| e["extension"][0]["valueCoding"]["code"].as_str().map(str::to_string);
+        let codes: Vec<Option<String>> = sr["extension"].as_array().unwrap().iter().map(code).collect();
+        assert!(codes.contains(&Some("v1-corrected".into())) && codes.contains(&Some("v1-corrections".into())), "{codes:?}");
+        // A field v1 has no column for is an error group.
+        let mut bad = input.clone();
+        bad["corrections"] = json!({ key.clone(): [{ "field": "sex", "value": "F", "reason": "r", "by": "amina", "at": "t" }] });
+        assert_eq!(first(&bad)["error"], json!("BAD_CORRECTION"));
     }
 
     #[test]
@@ -531,11 +587,14 @@ mod tests {
     }
 
     #[test]
-    fn the_dates_stay_in_the_finding_and_nowhere_else() {
+    fn the_dates_stay_in_the_finding_and_the_fields_and_nowhere_else() {
+        // `fields` carries the values as read for a person to correct (CE design
+        // 2026-11-18-held-corrections). CE keeps it with `findings`, in the held store only.
         let input = dates(&[("SpecimenDateTime", json!("2024-03-05T10:00:00.000")), ("ReceivedDateTime", json!("2024-03-04T10:00:00.000"))]);
         let g = first(&input);
         let mut other = g.clone();
         other.as_object_mut().unwrap().remove("findings");
+        other.as_object_mut().unwrap().remove("fields");
         assert!(!other.to_string().contains("2024-03-0"));
     }
 
@@ -604,7 +663,7 @@ mod tests {
         let g = first(&dates(&[("SpecimenDateTime", json!("2024-03-05T10:00:00.000")), ("ReceivedDateTime", json!("2024-03-04T10:00:00.000"))]));
         let mut keys: Vec<_> = g.as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["check", "findings", "held", "key", "label", "laboratory"]);
+        assert_eq!(keys, ["check", "fields", "findings", "held", "key", "label", "laboratory"]);
         assert_eq!(g["held"], json!(true));
         assert!(g["laboratory"].get("code").is_some(), "{g}");
     }

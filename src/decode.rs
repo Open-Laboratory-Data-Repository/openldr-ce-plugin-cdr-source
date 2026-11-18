@@ -103,7 +103,7 @@ pub fn source_decode(input: &Value) -> Result<Value, String> {
         return Err("twins must hold requests and results".into());
     };
     check_twin_rows(twin_requests, twin_results)?;
-    let ctx = PageCtx { dict: &dict, cb: &cb, twins: TwinIndex::new(twin_requests, twin_results), options: &options, now, now_ms };
+    let ctx = PageCtx { dict: &dict, cb: &cb, twins: TwinIndex::new(twin_requests, twin_results), options: &options, now, now_ms, input };
 
     let groups: Vec<Value> = keys.iter().map(|key| with_laboratory(decode_one(key, &page, &ctx), key, options.site.lab_code_len)).collect();
     Ok(json!({ "groups": groups }))
@@ -158,6 +158,8 @@ struct PageCtx<'a> {
     options: &'a DecodeOptions,
     now: &'a str,
     now_ms: i64,
+    /** The decode input, for the corrections of each key (`crate::corrections`). */
+    input: &'a Value,
 }
 
 /// The finding classes of a report, each once, sorted, joined by commas: what `v1-flags` holds.
@@ -221,26 +223,38 @@ fn label(rules_held: bool, status: &'static str) -> &'static str {
 }
 
 fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
-    let PageCtx { dict, cb, twins, options, now, now_ms } = ctx;
+    let PageCtx { dict, cb, twins, options, now, now_ms, input } = ctx;
     let req = match decode_request(key, page, dict) {
         Ok(r) => r,
         Err(code) => return json!({ "key": key, "held": false, "findings": [], "error": code }),
+    };
+    // A person's corrections (CE design 2026-11-18-held-corrections). The comparison with the
+    // reference reads the request as the source holds it; the rules and the saved request read it
+    // corrected.
+    let Ok(corrections) = crate::corrections::for_key(input, key) else {
+        return json!({ "key": key, "held": false, "findings": [], "error": "BAD_CORRECTION" });
     };
     let (kept, _) = supersede(flatten(&req, false), &req.test_orders, &run_keys(&req));
     let twin = twin_key(key, &options.prefix).and_then(|k| twins.find(&k));
     let verdict: Check = check(&SourceFields::from_request(&req), &kept, twin.as_ref(), options.poc_format);
     let check_json = verdict.to_json();
-    let report = audit(&req, &options.prefix, cb, options.site, *now_ms);
+    let mut fixed = req.clone();
+    if let Err(code) = crate::corrections::apply_to_request(&mut fixed, &corrections) {
+        return json!({ "key": key, "held": false, "findings": [], "error": code });
+    }
+    let report = audit(&fixed, &options.prefix, cb, options.site, *now_ms);
     let findings = report.to_json()["anomalies"].take();
     let label = label(report.held(), verdict.status());
     if report.held() || verdict.status() == "failed" {
-        return json!({ "key": key, "held": true, "findings": findings, "check": check_json, "label": label });
+        // The values as read, so a person can correct them on the page.
+        return json!({ "key": key, "held": true, "findings": findings, "check": check_json, "label": label, "fields": crate::corrections::request_fields(&req) });
     }
     let payload_ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: now };
-    let payload = to_payload(&req, &payload_ctx);
-    match resources(&req, &payload, &payload_ctx) {
+    let payload = to_payload(&fixed, &payload_ctx);
+    match resources(&fixed, &payload, &payload_ctx) {
         Ok(mut list) => {
             add_findings(&mut list, &report);
+            crate::corrections::add_to_resources(&mut list, &corrections);
             add_mark(&mut list, verdict.status());
             json!({ "key": key, "held": false, "findings": findings, "check": check_json, "resources": list, "label": label })
         }
@@ -544,6 +558,80 @@ mod tests {
             .find(|(_, f)| (f["expected"]["audit"]["max_severity"] == "error") == held && (held || f["expected"]["fhir"]["resources"].is_array()))
             .unwrap()
             .0
+    }
+
+    /// A clean page with a twin, and the corrections of its one key.
+    fn corrected(name: &str, list: Value) -> Value {
+        let mut input = clean_page_with_twin(name);
+        let key = input["keys"][0].as_str().unwrap().to_string();
+        input["corrections"] = json!({ key: list });
+        groups(&source_decode(&input).unwrap())[0].clone()
+    }
+    fn correction(field: &str, value: Value) -> Value {
+        json!({ "field": field, "value": value, "original": "as read", "reason": "typed wrong", "by": "amina", "at": "2026-11-18T09:00:00.000Z" })
+    }
+
+    #[test]
+    fn a_held_request_reports_its_correctable_fields_as_read() {
+        let name = first_with(true);
+        let out = source_decode(&page(&[&name])).unwrap();
+        let g = &groups(&out)[0];
+        assert_eq!(g["held"], json!(true));
+        let keys: Vec<&String> = g["fields"].as_object().expect("fields").keys().collect();
+        assert_eq!(keys.len(), 7, "{name}");
+        for f in crate::corrections::REQUEST_FIELDS {
+            assert!(g["fields"].get(f).is_some(), "{name}: {f}");
+        }
+    }
+
+    #[test]
+    fn a_correction_reaches_the_rules_but_not_the_comparison_with_the_reference() {
+        let name = &clean_names()[0];
+        // Clearing the specimen trips the specimen_missing rule, an error: the request is held.
+        let g = corrected(name, json!([correction("specimen", Value::Null)]));
+        assert_eq!(g["held"], json!(true), "{name}");
+        assert!(g["findings"].as_array().unwrap().iter().any(|f| f["class"] == "specimen_missing"), "{name}: {}", g["findings"]);
+        // The comparison with the reference saw the specimen as read, so it still passes.
+        assert_eq!(g["check"]["status"], json!("passed"), "{name}");
+    }
+
+    #[test]
+    fn a_corrected_request_that_passes_is_saved_with_what_was_corrected() {
+        let name = &clean_names()[0];
+        let as_read = groups(&source_decode(&clean_page_with_twin(name)).unwrap())[0].clone();
+        let specimen = {
+            let input = clean_page_with_twin(name);
+            let dict = crate::dict::Dictionaries::from_rows(&input["dictionaries"]).unwrap();
+            let key = input["keys"][0].as_str().unwrap().to_string();
+            crate::request::decode_request(&key, &crate::request::PageRows::new(&input["rows"]), &dict).unwrap().specimen
+        };
+        let g = corrected(name, json!([correction("specimen", json!(specimen))]));
+        assert_eq!(g["held"], json!(false), "{name}");
+        for sr in service_requests(&g) {
+            let codes: Vec<Option<&str>> = sr["extension"].as_array().unwrap().iter().map(attribute_code).collect();
+            assert_eq!(codes.last(), Some(&Some("v1-check")), "{name}: the mark stays last");
+            assert_eq!(attribute_value(sr, "v1-corrected"), Some(&json!("specimen")));
+            let full: Value = serde_json::from_str(attribute_value(sr, "v1-corrections").and_then(Value::as_str).unwrap()).unwrap();
+            assert_eq!(full[0]["reason"], json!("typed wrong"));
+        }
+        // Nothing else changed: the same resources less the two attributes.
+        let strip = |v: &Value| {
+            let mut v = v.clone();
+            for r in v.as_array_mut().unwrap() {
+                if let Some(ext) = r.get_mut("extension").and_then(Value::as_array_mut) {
+                    ext.retain(|e| !matches!(attribute_code(e), Some("v1-corrected" | "v1-corrections")));
+                }
+            }
+            v
+        };
+        assert_eq!(strip(&g["resources"]), as_read["resources"], "{name}");
+    }
+
+    #[test]
+    fn a_correction_of_a_field_the_request_lacks_is_an_error_group() {
+        let name = &clean_names()[0];
+        let g = corrected(name, json!([correction("analysed", json!("2024-01-01"))]));
+        assert_eq!((&g["held"], &g["error"]), (&json!(false), &json!("BAD_CORRECTION")));
     }
 
     #[test]
