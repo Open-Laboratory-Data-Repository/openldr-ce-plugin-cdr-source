@@ -506,7 +506,7 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
       ['Passed', '17000'], ['Held by rules', '1500'], ['zz_new', '3'],
       ['Status', 'Finished'], ['Started', '2026-11-16T08:00:00.000Z'], ['Finished', '2026-11-16T09:00:00.000Z'],
       ['Source', 'Main source'], ['Reference', 'Old warehouse'],
-      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: Time zone', '+03:00'],
+      ['Option: Site profile', 'tanzania'], ['Option: Laboratory code', "'=CMD"], ['Option: UTC offset', '+03:00'],
       ['Option: Request id prefix', 'TZDISA'], ['Option: Point of care in the reference', 'facility_ward'],
     ]);
   });
@@ -525,7 +525,7 @@ describe('Check results and settings sheet', () => {
     expect(sheet.contains(screen.getByTestId('check-form'))).toBe(true);
     fireEvent.input(screen.getByTestId('check-opt-tz'), { target: { value: 'Z' } });
     expect(byId('check-run-context').textContent).toContain('+03:00');
-    expect(byId('check-run-context').textContent).not.toContain('Time zoneZ');
+    expect(byId('check-run-context').textContent).not.toContain('UTC offsetZ');
     fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByTestId('check-settings-sheet')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(byId('page-actions')));
@@ -695,7 +695,7 @@ describe('a check on an OpenLDR v1 source (P8)', () => {
     await openCheck({}, [v1Source]);
     byId('check-opt-tz');
     const labels = [...byId('check-form').querySelectorAll('label')].map((l) => l.textContent);
-    expect(labels).toEqual(['Time zone']);
+    expect(labels).toEqual(['UTC offset']);
     for (const gone of ['site', 'labCode', 'labName', 'requestIdPrefix', 'pocFormat']) expect(pane().queryByTestId(`check-opt-${gone}`), gone).toBeNull();
   });
 

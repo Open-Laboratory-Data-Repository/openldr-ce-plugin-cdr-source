@@ -1,5 +1,5 @@
 import { filesApi, type CheckRun, type HeldItem, type HeldRow } from './api';
-import { fileName, toCsv } from './csv';
+import { csvParts, fileName, partName } from './csv';
 import { checkOf, findingsOf, sideValue, whyOf } from './held-data';
 import { t } from './i18n';
 import { checkStatusName, cmpName, fieldName, labelName, orderedLabels, severityName } from './names';
@@ -121,9 +121,22 @@ export async function readByKey<T, R>(
   return kept;
 }
 
-/** Hands a CSV file to the host to save. Throws when this CE cannot save files. */
-export async function saveCsv(kind: string, header: readonly string[], rows: ReadonlyArray<readonly string[]>): Promise<void> {
+/** CE allows one saved file a second, and holds at most two 64 MiB files until each is released
+ *  10 seconds after its save. So parts go out a second apart, and from the third on, 11 seconds
+ *  apart. */
+const PART_GAP_MS = 1100;
+const PART_RELEASE_MS = 11_000;
+
+/** Hands a CSV file to the host to save, in parts when it is over CE's per-file limit. Throws
+ *  when this CE cannot save files, and on the first part the host refuses. */
+export async function saveCsv(kind: string, header: readonly string[], rows: ReadonlyArray<readonly string[]>,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
   const files = filesApi();
   if (!files) throw new Error('NO_FILES');
-  await files.download({ filename: fileName(kind), mime: 'text/csv', text: toCsv(header, rows) });
+  const name = fileName(kind);
+  const parts = csvParts(header, rows);
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i > 0) await wait(i >= 2 ? PART_RELEASE_MS : PART_GAP_MS);
+    await files.download({ filename: partName(name, i + 1, parts.length), mime: 'text/csv', text: parts[i]! });
+  }
 }

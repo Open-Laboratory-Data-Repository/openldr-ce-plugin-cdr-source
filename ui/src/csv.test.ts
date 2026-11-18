@@ -1,4 +1,4 @@
-import { csvCell, fileName, toCsv } from './csv';
+import { csvCell, csvParts, fileName, partName, toCsv } from './csv';
 
 // Layer proven here: the CSV text the page hands the host. Not proven: how a spreadsheet opens it.
 
@@ -48,3 +48,33 @@ describe('the CSV helper', () => {
   });
 });
 
+
+describe('a big export is split into parts under the per-file limit of CE (real test F14)', () => {
+  const header = ['A', 'B'];
+  const rows = Array.from({ length: 10 }, (_, i) => [`row${i}`, 'x'.repeat(20)]);
+
+  it('keeps one part, equal to the whole file, when it fits', () => {
+    expect(csvParts(header, rows)).toEqual([toCsv(header, rows)]);
+  });
+
+  it('splits by size, every part starting with the header, and loses no row', () => {
+    const parts = csvParts(header, rows, 120);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const p of parts) {
+      expect(p.startsWith('\uFEFF"A","B"\r\n')).toBe(true);
+      expect(new TextEncoder().encode(p).length).toBeLessThanOrEqual(120);
+    }
+    const body = parts.map((p) => p.split('\r\n').slice(1, -1)).flat();
+    expect(body).toEqual(rows.map((r) => `"${r[0]}","${r[1]}"`));
+  });
+
+  it('counts a non-ASCII character by its UTF-8 bytes', () => {
+    const parts = csvParts(['é'], [['ééééé'], ['ééééé']], 30);
+    for (const p of parts) expect(new TextEncoder().encode(p).length).toBeLessThanOrEqual(30);
+  });
+
+  it('names the parts, and leaves a single file its plain name', () => {
+    expect(partName('held-findings-all-2026-11-18.csv', 1, 2)).toBe('held-findings-all-2026-11-18-part-1-of-2.csv');
+    expect(partName('held-findings-all-2026-11-18.csv', 1, 1)).toBe('held-findings-all-2026-11-18.csv');
+  });
+});

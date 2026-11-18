@@ -267,11 +267,11 @@ describe('an OpenLDR v1 source (P8)', () => {
     expect(keys).toContain('copy.delete');
   });
 
-  it('says a check on one asks for the time zone only and names no reference', () => {
+  it('says a check on one asks for the UTC offset only and names no reference', () => {
     const keys = keysOf(guides.en, 'run-check');
     expect(keys).toContain('check.referenceNotApplicable');
     expect(keysOf(guides.en, 'copy-v1')).toContain('check.v1NotCompared');
-    expect(textOf(guides.en, 'run-check')).toMatch(/time zone/i);
+    expect(textOf(guides.en, 'run-check')).toMatch(/UTC offset/i);
   });
 
   it('says a site with an OpenLDR v1 source cannot have a reference, in the reference task', () => {
