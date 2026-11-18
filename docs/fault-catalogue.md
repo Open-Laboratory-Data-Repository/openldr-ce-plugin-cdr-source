@@ -451,6 +451,8 @@ tests that were meant to catch the faults above.
 | E8 | 27,386 v1 result rows have a null sort column, all from another system | count | cannot reach a twin |
 | E9 | The wasm build read long numbers one step off, because a parsing option was on for tests only | review | fixed (d397d50) |
 | E10 | One backup file fails to restore at 10% | run | worked around |
+| E11 | The generated v1 sample has its registered and received dates swapped on 557,117 of 557,151 requests; real data has the opposite. 99.96% of a check is held for date order | count | not a plugin fault; a copy with the two dates swapped saves 130,971 of 320,000 |
+| E12 | A check cut off by a server restart or crash carries on by itself, but the page never says it was interrupted | run | fixed in CE (interrupted-jobs design, 2026-11-18) |
 
 What holds requests back, from the old tool's own rules on the sample: 1,438 of 20,000. 1,055
 have no result at all, 329 have no specimen recorded, 31 have a specimen that does not fit the
@@ -533,3 +535,38 @@ of 20,000 requests.
 - **Check:** the signal above. Where there is no collected date, the received in lab date (666 to 669) and then the registered date (126 to 129) in its place, as v1 counted.
 - **Count:** 54 of 882,043.
 - **State:** open. Nothing is built. Two birth dates are A10.
+
+---
+
+## G. Faults in this plugin's page
+
+Found by people using the page during the real-environment test of 2026-11-18, on the generated v1
+sample (320,000 requests).
+
+### G1. A full findings export over 64 MiB fails with no reason
+- **Wrong:** "Export all findings" read every held request, then said "The export did not work. Nothing was saved."
+- **Signal:** the CSV text the page builds is over CE's 64 MiB limit for one saved file (`plugin-ui-sdk` `DOWNLOAD_MAX_BYTES`). Findings average about 244 bytes per held request, so 319,869 requests come to about 78 MB.
+- **Found by:** run.
+- **Check:** the UTF-8 byte length of any file the page hands to `files.download` stays under 64 MiB; a test builds parts from rows of known size and asserts each part's length (`ui/src/csv.test.ts`).
+- **Fix:** the page saves a big export in parts under 60 MiB, each with the header, spaced to CE's one-file-a-second and two-files-waiting rules (135154a, released in 0.1.1).
+- **Count:** 1 of 5 export actions; any source with more than about 260,000 held requests.
+- **State:** fixed; the split is proven by tests, not yet by a real 78 MB export on screen.
+
+### G2. The loading spinner draws over the empty-state stripes
+- **Wrong:** while the page loads, the hatch that means "empty" shows behind the spinner.
+- **Signal:** `LoadingState` was built on `StripedEmpty`.
+- **Found by:** run.
+- **Check:** a loading state renders no element with the stripe pattern; compare `ui/src/components/ui/spinner.tsx` against CE's own `LoadingState`.
+- **Fix:** `LoadingState` copied again from CE, with no stripes (135154a, 0.1.1).
+- **Count:** every load of every tab.
+- **State:** fixed; not yet looked at on screen.
+
+### G3. The check's "Time zone" field asks for a UTC offset
+- **Wrong:** the label says time zone, but the field takes an offset such as +02:00, not a zone name.
+- **Signal:** the label key `check.opt.tz` against the help text and the parser, which reads `+HH:MM` or `Z`.
+- **Found by:** run.
+- **Check:** every option label names what its parser accepts.
+- **Fix:** the label reads "UTC offset" in en, fr and pt, and in the guide (135154a, 0.1.1).
+- **Count:** one field.
+- **State:** fixed.
+
