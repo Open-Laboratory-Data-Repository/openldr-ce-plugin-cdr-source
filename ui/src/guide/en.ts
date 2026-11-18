@@ -125,6 +125,7 @@ export const en: Guide = {
           { term: [{ ui: 'label.held_both' }], text: ['The rules found an error, and the request differs from the reference.'] },
           { term: [{ ui: 'label.other' }], text: ['Any further labels, counted together.'] },
         ] },
+        { para: ['A saved request can still have findings that did not hold it back: a warning or a note. OpenLDR keeps them with the request, as two request attributes: v1-flags names the kinds of finding, and v1-findings holds each finding in full. Use them to find saved requests worth a second look.'] },
       ],
     },
     {

@@ -125,6 +125,7 @@ export const fr: Guide = {
           { term: [{ ui: 'label.held_both' }], text: ['Les règles ont trouvé une erreur, et la demande diffère de la référence.'] },
           { term: [{ ui: 'label.other' }], text: ['Les autres étiquettes, comptées ensemble.'] },
         ] },
+        { para: ['Une demande enregistrée peut encore avoir des constats qui ne l’ont pas retenue : un avertissement ou une note. OpenLDR les garde avec la demande, sous forme de deux attributs de demande : v1-flags nomme les types de constat, et v1-findings contient chaque constat en entier. Servez-vous-en pour retrouver les demandes enregistrées à revoir.'] },
       ],
     },
     {

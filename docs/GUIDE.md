@@ -39,6 +39,8 @@ The counts cover the whole source. A Laboratory picker appears above them only w
 | Held back | It is not saved. It is kept, with why, on the Feedback tab. |
 | Failed | The plugin could not decode it, or OpenLDR could not save it. A request that could not be decoded is listed on the Feedback tab with an error code. |
 
+A saved request can still have findings that did not hold it back: a warning or a note. OpenLDR keeps them with the request, as two request attributes: `v1-flags` names the kinds of finding, and `v1-findings` holds each finding in full. Use them to find saved requests worth a second look.
+
 ## The full guide
 
 The Guide tab on the plugin's page has every task step by step, in English, French and Portuguese. It follows the language of the studio.

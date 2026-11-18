@@ -125,6 +125,7 @@ export const pt: Guide = {
           { term: [{ ui: 'label.held_both' }], text: ['As regras encontraram um erro, e o pedido é diferente da referência.'] },
           { term: [{ ui: 'label.other' }], text: ['As restantes etiquetas, contadas em conjunto.'] },
         ] },
+        { para: ['Um pedido gravado pode ainda ter constatações que não o retiveram: um aviso ou uma nota. O OpenLDR guarda-as com o pedido, em dois atributos de pedido: v1-flags indica os tipos de constatação, e v1-findings contém cada constatação completa. Use-os para encontrar pedidos gravados que merecem nova análise.'] },
       ],
     },
     {
