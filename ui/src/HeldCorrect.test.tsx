@@ -97,6 +97,16 @@ describe('correcting a held request', () => {
     expect(result.textContent).not.toMatch(/not saved/i);
   });
 
+  it('offers Check again for a request with corrections, which checks it again without a change (review H16)', async () => {
+    const recheck = vi.fn(async () => checkRun({ status: 'queued' }));
+    const earlier = [{ field: 'sex', value: 'M', original: 'F', reason: 'typed wrong', correctedBy: 'amina', correctedAt: '2026-11-18T09:00:00.000Z' }];
+    await openItem({ heldItem: async () => correctable({ corrections: earlier }), correct: vi.fn(), recheck });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-check-again'));
+    await waitFor(() => expect(recheck).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001' }));
+    expect(await screen.findByTestId('held-correct-result')).toBeTruthy();
+  });
+
   it('keeps Save and check again off until a field changed and a reason is given', async () => {
     await openItem({ heldItem: async () => correctable(), correct: vi.fn(), recheck: vi.fn() });
     pressMenu(byId('held-detail-actions'));

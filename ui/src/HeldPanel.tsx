@@ -359,6 +359,13 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
       return;
     }
     // The correction is stored from here on. A failure now only means checking again did not finish (review H9).
+    await checkAgain(item);
+  };
+  /** Checks the request again in the run that held it, with the corrections in force, and waits for
+   *  the run to end. Also the menu's Check again, for corrections already saved (review H16). */
+  const checkAgain = async (item: HeldItem) => {
+    setRechecking(true);
+    setCorrectResult(null);
     try {
       const run = await checkApi.recheck({ copyId: item.copyId, key: item.key });
       for (let i = 0; i < 600; i += 1) {
@@ -513,6 +520,9 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   {files ? <MenuItem data-testid="held-detail-export" onSelect={() => { if (detail.item) void exportRequest(detail.item); }}>{t('export.request')}</MenuItem> : null}
                   {offered(detail.item).length > 0 && !correcting ? (
                     <MenuItem data-testid="held-detail-correct" onSelect={() => { if (detail.item) startCorrecting(detail.item); }}>{t('held.correct.open')}</MenuItem>
+                  ) : null}
+                  {(detail.item.corrections ?? []).length > 0 && checkApi.canCorrect() ? (
+                    <MenuItem data-testid="held-detail-check-again" disabled={rechecking} onSelect={() => { if (detail.item) void checkAgain(detail.item); }}>{t('held.correct.checkAgain')}</MenuItem>
                   ) : null}
                   {correcting ? (
                     <MenuItem
