@@ -44,6 +44,17 @@ describe('correcting a held request', () => {
     expect(within(form).queryByTestId('held-correct-analysed')).toBeNull();
   });
 
+  it('keeps the input wide enough for a full date on a phone: the label column shrinks and wraps the value as read', async () => {
+    await openItem({ heldItem: async () => correctable(), correct: vi.fn(), recheck: vi.fn() });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    const form = await screen.findByTestId('held-correct');
+    // jsdom does not lay out, so this pins the classes; the phone-width screenshot is the real check.
+    const grid = within(form).getByTestId('held-correct-grid');
+    expect(grid.className).toContain('grid-cols-[minmax(0,auto)_minmax(13rem,1fr)]');
+    expect(within(form).getByText(/As read: 2024-03-11/).className).toContain('[overflow-wrap:anywhere]');
+  });
+
   it('has no Correct fields when the plugin or CE offers none', async () => {
     await openItem({ heldItem: async () => correctable({ correctable: [] }) });
     expect(screen.queryByTestId('held-detail-actions')).toBeNull();

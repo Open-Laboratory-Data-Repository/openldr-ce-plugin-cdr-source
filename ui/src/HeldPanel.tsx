@@ -609,14 +609,14 @@ function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason,
   return (
     <section data-testid="held-correct" aria-label={t('held.correct.title')}>
       <h3 className={SUBHEAD}>{t('held.correct.title')}</h3>
-      <div className="mt-2 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3">
+      <div data-testid="held-correct-grid" className="mt-2 grid grid-cols-[minmax(0,auto)_minmax(13rem,1fr)] items-center gap-x-4 gap-y-3">
         {fields.map((f) => (
           <div key={f} className="contents">
             <Label htmlFor={`held-correct-${f}`} className="flex flex-col gap-0.5">
               <span>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</span>
-              <span className="text-xs font-normal text-muted-foreground">{t('held.correct.asRead', { value: asRead[f] ?? t('held.correct.empty') })}</span>
+              <span className="text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{t('held.correct.asRead', { value: asRead[f] ?? t('held.correct.empty') })}</span>
               {f in earlier ? (
-                <span className="text-xs font-normal text-muted-foreground">{t('held.correct.earlier', { value: earlier[f] || t('held.correct.empty') })}</span>
+                <span className="text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{t('held.correct.earlier', { value: earlier[f] || t('held.correct.empty') })}</span>
               ) : null}
             </Label>
             <Input id={`held-correct-${f}`} data-testid={`held-correct-${f}`} value={draft[f] ?? ''} disabled={busy} onChange={(e) => onDraft(f, e.target.value)} className={cn((draft[f] ?? '') !== (inForce[f] ?? '') && 'border-amber-500')} />
