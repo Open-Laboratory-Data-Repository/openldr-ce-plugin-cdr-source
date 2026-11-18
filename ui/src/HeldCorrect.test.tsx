@@ -19,6 +19,13 @@ const correctable = (over: Partial<HeldItem> & Record<string, unknown> = {}) => 
   ...over,
 }) as unknown as HeldItem;
 const byId = (id: string) => screen.getByTestId(id);
+/** Open a date field's calendar and pick a day of the month it shows. */
+function pickDay(field: string, isoDay: string) {
+  fireEvent.click(byId(`held-correct-${field}`));
+  const day = byId(`held-correct-${field}-calendar`).querySelector(`[data-day="${isoDay}"] button`);
+  if (!day) throw new Error(`no day ${isoDay} in the calendar`);
+  fireEvent.click(day);
+}
 
 async function openItem(check: Partial<FakeCheck>) {
   setupFake({ copies, check: { list: async () => runs, status: async () => runs[0]!, held: async () => ({ rows: [heldRow({ key: 'REQ0001' })], total: 1 }), ...check } });
@@ -38,21 +45,62 @@ describe('correcting a held request', () => {
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-correct'));
     const form = await screen.findByTestId('held-correct');
-    expect((within(form).getByTestId('held-correct-dob_age') as HTMLInputElement).value).toBe('2024-03-11');
-    expect(within(form).getByText(/As read: 2024-03-11/)).toBeTruthy();
+    // A date is a calendar button showing the day, and the value as read is shown as a date.
+    expect(within(form).getByTestId('held-correct-dob_age').textContent).toMatch(/Mar 11, 2024/);
+    expect(within(form).getByTestId('held-correct-dob_age-asread').textContent).toBe('As read: Mar 11, 2024');
+    // A code stays a text box.
+    expect((within(form).getByTestId('held-correct-sex') as HTMLInputElement).value).toBe('F');
     // `analysed` is correctable in general, but this request has no such field.
     expect(within(form).queryByTestId('held-correct-analysed')).toBeNull();
   });
 
-  it('keeps the input wide enough for a full date on a phone: the label column shrinks and wraps the value as read', async () => {
+  it('keeps the control wide enough on a phone: the value as read has its own line across the form', async () => {
     await openItem({ heldItem: async () => correctable(), correct: vi.fn(), recheck: vi.fn() });
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-correct'));
     const form = await screen.findByTestId('held-correct');
     // jsdom does not lay out, so this pins the classes; the phone-width screenshot is the real check.
     const grid = within(form).getByTestId('held-correct-grid');
-    expect(grid.className).toContain('grid-cols-[minmax(0,auto)_minmax(13rem,1fr)]');
-    expect(within(form).getByText(/As read: 2024-03-11/).className).toContain('[overflow-wrap:anywhere]');
+    expect(grid.className).toContain('grid-cols-[auto_minmax(0,1fr)]');
+    // The value as read is a line across both columns, not under the label.
+    expect(within(form).getByTestId('held-correct-dob_age-asread').className).toContain('col-span-2');
+  });
+
+  it('writes a v1 time back in v1 form after a day and a time are picked', async () => {
+    const correct = vi.fn(async () => ({ corrections: [] }));
+    await openItem({ heldItem: async () => correctable({ fields: { analysed: '2016-03-22T16:33:02.000' } }), correct, recheck: vi.fn(async () => checkRun({ status: 'queued' })) });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    expect(byId('held-correct-analysed-asread').textContent).toBe('As read: Mar 22, 2016, 4:33 PM');
+    pickDay('analysed', '2016-03-23');
+    fireEvent.change(byId('held-correct-analysed-time'), { target: { value: '21:00:05' } });
+    fireEvent.change(byId('held-correct-reason'), { target: { value: 'typed wrong' } });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-recheck'));
+    await waitFor(() => expect(correct).toHaveBeenCalledWith(expect.objectContaining({ values: { analysed: '2016-03-23T21:00:05.000' } })));
+  });
+
+  it('writes a lab system date back month first, keeping the time as read', async () => {
+    const correct = vi.fn(async () => ({ corrections: [] }));
+    await openItem({ heldItem: async () => correctable({ fields: { collected: '03/23/2016 20:08' }, correctable: ['collected'] }), correct, recheck: vi.fn(async () => checkRun({ status: 'queued' })) });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    pickDay('collected', '2016-03-21');
+    fireEvent.change(byId('held-correct-reason'), { target: { value: 'typed wrong' } });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-recheck'));
+    await waitFor(() => expect(correct).toHaveBeenCalledWith(expect.objectContaining({ values: { collected: '03/21/2016 20:08' } })));
+  });
+
+  it('keeps a text box for a value that is not a date it can write back, such as an age', async () => {
+    await openItem({ heldItem: async () => correctable({ fields: { dob_age: '34Y', sex: 'F' } }), correct: vi.fn(), recheck: vi.fn() });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    expect((byId('held-correct-dob_age') as HTMLInputElement).value).toBe('34Y');
+    expect(byId('held-correct-dob_age-asread').textContent).toBe('As read: 34Y');
   });
 
   it('has no Correct fields when the plugin or CE offers none', async () => {
@@ -68,11 +116,11 @@ describe('correcting a held request', () => {
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-correct'));
     await screen.findByTestId('held-correct');
-    fireEvent.change(byId('held-correct-dob_age'), { target: { value: '2023-03-11' } });
+    pickDay('dob_age', '2024-03-12');
     fireEvent.change(byId('held-correct-reason'), { target: { value: 'Year typed wrong at the lab' } });
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-recheck'));
-    await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { dob_age: '2023-03-11' }, reason: 'Year typed wrong at the lab' }));
+    await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { dob_age: '2024-03-12' }, reason: 'Year typed wrong at the lab' }));
     await waitFor(() => expect(recheck).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001' }));
     expect((await screen.findByTestId('held-correct-result')).textContent).toMatch(/saved/i);
   });
@@ -99,7 +147,7 @@ describe('correcting a held request', () => {
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-correct'));
     await screen.findByTestId('held-correct');
-    fireEvent.change(byId('held-correct-dob_age'), { target: { value: '2023-03-11' } });
+    pickDay('dob_age', '2024-03-12');
     fireEvent.change(byId('held-correct-reason'), { target: { value: 'typed wrong' } });
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-recheck'));

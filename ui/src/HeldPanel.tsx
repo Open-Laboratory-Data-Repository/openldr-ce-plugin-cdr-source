@@ -16,7 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { TablePagination } from '@/components/ui/table-pagination';
 import { cn } from '@/lib/cn';
 import { api, checkApi, copyApi, filesApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
-import { formatNumber, formatTime, t } from './i18n';
+import { formatNumber, formatTime, formatWallClock, t } from './i18n';
+import { CorrectField } from './CorrectDateField';
 import { cmpName, errorText, fieldName, severityName, verdictName } from './names';
 import { checkOf, findingsOf, FILTERS, sideValue, whyOf, type Filter } from './held-data';
 import { inert } from './CopyPanel';
@@ -609,17 +610,19 @@ function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason,
   return (
     <section data-testid="held-correct" aria-label={t('held.correct.title')}>
       <h3 className={SUBHEAD}>{t('held.correct.title')}</h3>
-      <div data-testid="held-correct-grid" className="mt-2 grid grid-cols-[minmax(0,auto)_minmax(13rem,1fr)] items-center gap-x-4 gap-y-3">
+      <div data-testid="held-correct-grid" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3">
         {fields.map((f) => (
           <div key={f} className="contents">
-            <Label htmlFor={`held-correct-${f}`} className="flex flex-col gap-0.5">
-              <span>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</span>
-              <span className="text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{t('held.correct.asRead', { value: asRead[f] ?? t('held.correct.empty') })}</span>
-              {f in earlier ? (
-                <span className="text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{t('held.correct.earlier', { value: earlier[f] || t('held.correct.empty') })}</span>
-              ) : null}
-            </Label>
-            <Input id={`held-correct-${f}`} data-testid={`held-correct-${f}`} value={draft[f] ?? ''} disabled={busy} onChange={(e) => onDraft(f, e.target.value)} className={cn((draft[f] ?? '') !== (inForce[f] ?? '') && 'border-amber-500')} />
+            <Label htmlFor={`held-correct-${f}`}>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</Label>
+            <CorrectField
+              id={`held-correct-${f}`} value={draft[f] ?? ''} asRead={asRead[f] ?? ''} disabled={busy}
+              changed={(draft[f] ?? '') !== (inForce[f] ?? '')} onChange={(v) => onDraft(f, v)}
+            />
+            {/* Across both columns, so a date shown in full does not squeeze the control. */}
+            <p data-testid={`held-correct-${f}-asread`} className="col-span-2 -mt-2 text-xs text-muted-foreground">
+              {t('held.correct.asRead', { value: asRead[f] ? formatWallClock(asRead[f]!) : t('held.correct.empty') })}
+              {f in earlier ? <><br />{t('held.correct.earlier', { value: earlier[f] ? formatWallClock(earlier[f]!) : t('held.correct.empty') })}</> : null}
+            </p>
           </div>
         ))}
         <Label htmlFor="held-correct-reason" className="flex flex-col gap-0.5">

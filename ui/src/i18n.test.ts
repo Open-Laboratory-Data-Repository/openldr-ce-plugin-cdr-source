@@ -46,7 +46,7 @@ describe('page strings', () => {
     const files = (import.meta as unknown as {
       glob: (pattern: string[], opts: { query: string; import: string; eager: true }) => Record<string, string>;
     }).glob(['./*.ts', './*.tsx', './components/ui/*.tsx', '!./*.test.ts', '!./*.test.tsx', '!./i18n.ts'], { query: '?raw', import: 'default', eager: true });
-    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './GuidePanel.tsx', './HeldPanel.tsx', './LaboratoryBrowser.tsx', './api.ts', './csv.ts', './exports.ts', './held-data.ts', './main.tsx', './menu.tsx', './names.ts', './notify.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx']);
+    expect(Object.keys(files).filter((f) => !f.startsWith('./components/')).sort()).toEqual(['./App.tsx', './CheckPanel.tsx', './CopyPanel.tsx', './CorrectDateField.tsx', './GuidePanel.tsx', './HeldPanel.tsx', './LaboratoryBrowser.tsx', './api.ts', './csv.ts', './exports.ts', './held-data.ts', './main.tsx', './menu.tsx', './names.ts', './notify.ts', './options.ts', './parts.tsx', './sdk.ts', './steps.tsx', './wallClock.ts']);
     // The copied pagination bar reads its four strings from the page's bundle.
     expect(Object.keys(files)).toContain('./components/ui/table-pagination.tsx');
     const source = Object.values(files).join('\n');
