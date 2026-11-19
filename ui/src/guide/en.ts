@@ -41,6 +41,8 @@ export const en: Guide = {
         ] },
         { result: ['the sheet closes and the source is a row in the table. Its ', { ui: 'copy.col.status' }, ' goes to ', { ui: 'copy.status.running' }, ', then to ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['A large database can take hours or days to read. You can close the page, and the reading carries on. To see each set of rows it reads, open the row’s dots menu and select ', { ui: 'copy.open' }, '.'] },
+        { para: ['Under the status, a bar shows how much of the source has been read and, while it is read, the time left. The time left is a guess from the speed since the reading began or last carried on. It shows after a minute, and changes when the source gets busier.'] },
+        { para: ['Reading keeps up to 14 connections open to the lab system’s database and can use about one and a half processor cores of it. On a busy production server, read outside working hours.'] },
         { para: ['Add one source for each lab system of the site. Each is compared with the site’s one reference.'] },
       ],
     },

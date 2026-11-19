@@ -4,7 +4,7 @@ CDR source reads a laboratory's source databases to your OpenLDR server, checks 
 
 This plugin reads two kinds of laboratory source database, a lab system's and OpenLDR v1's. It decodes a lab system only for the sites it has a profile for. Today it has one profile: Tanzania. A lab-system site with no profile cannot be checked until one is added to the plugin. Check with the plugin's publisher that it fits your laboratory before you install it.
 
-The server does the work. You can leave the page while a source is read or a check runs.
+The server does the work. You can leave the page while a source is read or a check runs. Under a source's status, a bar shows how much of it has been read and, while it is read, a guess at the time left. Reading keeps up to 14 connections open to the lab system's database; on a busy production server, read outside working hours.
 
 ## What you need
 

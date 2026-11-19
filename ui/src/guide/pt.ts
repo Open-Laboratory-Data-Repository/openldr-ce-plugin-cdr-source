@@ -41,6 +41,8 @@ export const pt: Guide = {
         ] },
         { result: ['o painel fecha e a origem aparece como uma linha da tabela. O ', { ui: 'copy.col.status' }, ' passa a ', { ui: 'copy.status.running' }, ' e depois a ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['Ler uma base de dados grande pode levar horas ou dias. Pode fechar a página e a leitura continua. Para ver cada conjunto de linhas lido, abra o menu de três pontos da linha e escolha ', { ui: 'copy.open' }, '.'] },
+        { para: ['Por baixo do estado, uma barra mostra a parte da origem já lida e, durante a leitura, o tempo restante. O tempo restante é uma estimativa a partir da velocidade desde o início da leitura ou da última retoma. Aparece depois de um minuto e muda quando a origem fica mais ocupada.'] },
+        { para: ['A leitura mantém até 14 ligações abertas à base de dados do sistema do laboratório e pode usar cerca de um núcleo e meio do seu processador. Num servidor de produção ocupado, faça a leitura fora do horário de trabalho.'] },
         { para: ['Adicione uma origem para cada sistema de laboratório do local. Cada uma é comparada com a única referência do local.'] },
       ],
     },

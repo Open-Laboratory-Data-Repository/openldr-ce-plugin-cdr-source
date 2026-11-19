@@ -41,6 +41,8 @@ export const fr: Guide = {
         ] },
         { result: ['le panneau se ferme et la source apparaît comme une ligne du tableau. Son ', { ui: 'copy.col.status' }, ' passe à ', { ui: 'copy.status.running' }, ', puis à ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['Lire une grande base peut prendre des heures, voire des jours. Vous pouvez fermer la page, la lecture continue. Pour voir chaque ensemble de lignes lu, ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.open' }, '.'] },
+        { para: ['Sous l’état, une barre montre la part de la source déjà lue et, pendant la lecture, le temps restant. Le temps restant est une estimation à partir de la vitesse depuis le début de la lecture ou sa dernière reprise. Il apparaît après une minute et change quand la source est plus chargée.'] },
+        { para: ['La lecture garde jusqu’à 14 connexions ouvertes vers la base du système du laboratoire et peut en utiliser environ un cœur et demi du processeur. Sur un serveur de production chargé, lancez la lecture en dehors des heures de travail.'] },
         { para: ['Ajoutez une source pour chaque système de laboratoire du site. Chacune est comparée à l’unique référence du site.'] },
       ],
     },

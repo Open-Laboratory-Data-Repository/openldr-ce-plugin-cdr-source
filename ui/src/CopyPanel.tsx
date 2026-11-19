@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { LoadingState } from '@/components/ui/spinner';
 import { cn } from '@/lib/cn';
@@ -73,6 +74,37 @@ function setState(run: CopyRun, name: string, current: string | undefined): SetS
 
 /** A source of kind OpenLDR v1. The reference is OpenLDR v1 too, but it has no switches to turn off. */
 const isV1Source = (run: CopyRun) => !isReferenceCopy(run) && kindOf(run.options) === 'openldr-v1';
+
+/** Time left in the page language, or that it is not known yet. */
+export function timeLeftText(seconds: number | null): string {
+  if (seconds === null) return t('copy.left.unknown');
+  if (seconds < 60) return t('copy.left.minute');
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return t('copy.left.minutes', { m: formatNumber(minutes) });
+  return t('copy.left.hours', { h: formatNumber(Math.floor(minutes / 60)), m: formatNumber(minutes % 60) });
+}
+
+/** How far a copy that has not completed got, with the time left while it runs. Null for a
+ *  completed or deleting copy, and for one with no total: a CE that does not count, or a count
+ *  that failed. The share is rounded down, so a copy short of its end never shows 100. */
+export function copyProgress(run: CopyRun): { percent: number; text: string } | null {
+  const e = run.estimate;
+  if (run.status === 'completed' || run.status === 'deleting' || !e || e.total === null || e.percent === null) return null;
+  const head = t('copy.progress', { percent: formatNumber(Math.floor(e.percent)), total: formatNumber(e.total) });
+  return { percent: e.percent, text: run.status === 'running' ? `${head}, ${timeLeftText(e.secondsLeft)}` : head };
+}
+
+function CopyProgress({ run, testId }: { run: CopyRun; testId: string }) {
+  const p = copyProgress(run);
+  if (!p) return null;
+  return (
+    <span className="mt-1 block" data-testid={testId}>
+      <Progress value={p.percent} aria-label={p.text} className="max-w-[16rem]" />
+      <span className="mt-0.5 block text-xs text-muted-foreground">{p.text}</span>
+    </span>
+  );
+}
+
 const isFinal = (s: CopyStatus) => s === 'stopped' || s === 'completed' || s === 'failed';
 const statusText = (run: CopyRun) => t(run.status === 'completed' && totals(run).skipped > 0 ? 'copy.status.completedSkipped' : `copy.status.${run.status}`);
 
@@ -352,6 +384,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                         <span className="block" data-testid={`copy-status-${run.id}`}>{statusText(run)}</span>
                         {/* A cut by a restart or crash, and how it came back (demo.4 item 9). */}
                         <InterruptionBadge interruptions={cutsOf(run)} testId={`copy-cuts-${run.id}`} />
+                        <CopyProgress run={run} testId={`copy-progress-${run.id}`} />
                         {run.status === 'waiting' && run.waiting ? (
                           <span className="block text-xs text-muted-foreground" data-testid={`copy-waiting-${run.id}`}>
                             {t('copy.waiting', { n: formatNumber(run.waiting.attempt), since: formatTime(run.waiting.since) })}
@@ -481,7 +514,10 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                     {t(openRun.status === 'stopping' ? 'copy.lockedStopping' : openRun.status === 'deleting' ? 'copy.lockedDeleting' : 'copy.locked')}
                   </Note>
                 ) : null}
-                <p className="m-0 flex flex-wrap items-center gap-2 font-medium"><span data-testid="copy-status">{statusText(openRun)}</span><InterruptionBadge interruptions={cutsOf(openRun)} testId="copy-cuts" /></p>
+                <div>
+                  <p className="m-0 flex flex-wrap items-center gap-2 font-medium"><span data-testid="copy-status">{statusText(openRun)}</span><InterruptionBadge interruptions={cutsOf(openRun)} testId="copy-cuts" /></p>
+                  <CopyProgress run={openRun} testId="copy-progress" />
+                </div>
                 <div className="flex flex-col border-y border-border">
                   <Table data-testid="copy-sets" wrapperClassName="sm:max-h-[24rem]">
                     <TableHeader className={TABLE_HEAD}>
@@ -502,7 +538,10 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                           <TableRow key={name} className={TABLE_ROW} data-set={name} data-testid={`copy-set-${name}`}>
                             <TableCell className="font-mono text-xs">{name}</TableCell>
                             <TableCell className="whitespace-nowrap">{t(`copy.set.${setState(openRun, name, current)}`)}</TableCell>
-                            <TableCell className="text-right tabular-nums">{formatNumber(p.keys)}</TableCell>
+                            <TableCell className="whitespace-nowrap text-right tabular-nums" data-testid={`copy-set-keys-${name}`}>
+                              {/* Keys read of the source's count, while the set is still being read. */}
+                              {!p.done && typeof p.total === 'number' ? t('copy.keysOf', { n: formatNumber(p.keys), total: formatNumber(p.total) }) : formatNumber(p.keys)}
+                            </TableCell>
                             <TableCell className="text-right tabular-nums">{formatNumber(p.rows)}</TableCell>
                             <TableCell className="whitespace-nowrap text-right tabular-nums">{formatBytes(p.bytes)}</TableCell>
                           </TableRow>
