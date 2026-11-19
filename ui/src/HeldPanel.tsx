@@ -379,6 +379,9 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
         setDetail({ item: after });
         setCorrectResult('held');
       } else {
+        // Saved: the request is no longer held, so the sheet drops its held badge, findings and
+        // actions and keeps only the Saved note (demo.4 item 5).
+        setDetail({ item: null });
         setCorrectResult('saved');
         setCorrecting(false);
       }
@@ -541,7 +544,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
               </Button>
               </div>
             </div>
-            <SheetDescription data-testid="held-detail-why">{open ? whyOf(open) : ''}</SheetDescription>
+            <SheetDescription data-testid="held-detail-why">{open && correctResult !== 'saved' ? whyOf(open) : ''}</SheetDescription>
           </SheetHeader>
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4 text-sm">
             {open && !detail && !detailError ? (
@@ -550,7 +553,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             {open && !detail && detailError ? (
               <div data-testid="held-detail-failed" className="min-h-[8rem]"><StripedEmpty className="min-h-[8rem] p-4 text-center">{t('page.loadFailed')}</StripedEmpty></div>
             ) : null}
-            {detail && !detail.item ? (
+            {detail && !detail.item && correctResult !== 'saved' ? (
               <div data-testid="held-gone" className="min-h-[8rem]"><StripedEmpty className="min-h-[8rem] p-4 text-center">{t('held.gone')}</StripedEmpty></div>
             ) : null}
             {correctResult ? (

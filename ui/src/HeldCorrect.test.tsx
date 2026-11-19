@@ -123,6 +123,13 @@ describe('correcting a held request', () => {
     await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { dob_age: '2024-03-12' }, reason: 'Year typed wrong at the lab' }));
     await waitFor(() => expect(recheck).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001' }));
     expect((await screen.findByTestId('held-correct-result')).textContent).toMatch(/saved/i);
+    // demo.4 item 5: the open sheet kept the old held badge and findings until it was closed. Once
+    // the request is saved, nothing of the held request is left on the sheet.
+    expect(byId('held-detail-why').textContent).toBe('');
+    expect(screen.queryByTestId('held-findings')).toBeNull();
+    expect(screen.queryByTestId('held-findings-none')).toBeNull();
+    expect(screen.queryByTestId('held-correct')).toBeNull();
+    expect(screen.queryByTestId('held-detail-actions')).toBeNull();
   });
 
   it('starts from an earlier correction, says so, and can go back to the value as read (review H7)', async () => {
