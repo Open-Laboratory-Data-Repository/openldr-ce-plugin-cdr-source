@@ -47,10 +47,12 @@ mod tests {
     /// A text check of the build script, not of a built manifest: `node scripts/build.mjs` is
     /// what proves the written file.
     #[test]
-    fn the_manifest_names_the_decode_and_twin_keys_entrypoints() {
+    fn the_manifest_names_the_decode_twin_keys_and_choices_entrypoints() {
         let script = include_str!("../scripts/build.mjs");
-        let want = "connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' },";
+        let want = "connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys', choices: 'source_choices' },";
         assert_eq!(script.matches(want).count(), 1);
+        // Every entrypoint is exported too (demo.4 item 11).
+        assert_eq!(script.matches("entrypoints: ['import_copy', 'source_decode', 'source_twin_keys', 'source_choices'],").count(), 1);
     }
 }
 
