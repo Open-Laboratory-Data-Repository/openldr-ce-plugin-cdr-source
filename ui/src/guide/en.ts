@@ -42,6 +42,7 @@ export const en: Guide = {
         { result: ['the sheet closes and the copy is a row in the table. Its ', { ui: 'copy.col.status' }, ' goes to ', { ui: 'copy.status.running' }, ', then to ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['A large database can take hours or days to copy. You can close the page, and the copy carries on. To see each set of rows the copy reads, open the row’s dots menu and select ', { ui: 'copy.open' }, '.'] },
         { para: ['Under the status, a bar shows how much of the source the copy has read and, while it runs, the time left. The time left is a guess from the speed since the copy began or last carried on. It shows after a minute, and changes when the source gets busier.'] },
+        { para: ['A copy keeps up to 14 connections open to the lab system’s database and can use about one and a half processor cores of it. On a busy production server, copy outside working hours.'] },
       ],
     },
     {

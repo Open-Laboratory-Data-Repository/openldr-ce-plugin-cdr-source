@@ -42,6 +42,7 @@ export const fr: Guide = {
         { result: ['le panneau se ferme et la copie apparaît comme une ligne du tableau. Son ', { ui: 'copy.col.status' }, ' passe à ', { ui: 'copy.status.running' }, ', puis à ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['Copier une grande base peut prendre des heures, voire des jours. Vous pouvez fermer la page, la copie continue. Pour voir chaque ensemble de lignes que lit la copie, ouvrez le menu à trois points de la ligne et choisissez ', { ui: 'copy.open' }, '.'] },
         { para: ['Sous l’état, une barre montre la part de la source déjà lue et, pendant la copie, le temps restant. Le temps restant est une estimation à partir de la vitesse depuis le début de la copie ou sa dernière reprise. Il apparaît après une minute et change quand la source est plus chargée.'] },
+        { para: ['Une copie garde jusqu’à 14 connexions ouvertes vers la base du système du laboratoire et peut en utiliser environ un cœur et demi du processeur. Sur un serveur de production chargé, faites la copie en dehors des heures de travail.'] },
       ],
     },
     {

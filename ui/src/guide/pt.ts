@@ -42,6 +42,7 @@ export const pt: Guide = {
         { result: ['o painel fecha e a cópia aparece como uma linha da tabela. O ', { ui: 'copy.col.status' }, ' passa a ', { ui: 'copy.status.running' }, ' e depois a ', { ui: 'copy.status.completed' }, '.'] },
         { para: ['Copiar uma base de dados grande pode levar horas ou dias. Pode fechar a página e a cópia continua. Para ver cada conjunto de linhas que a cópia lê, abra o menu de três pontos da linha e escolha ', { ui: 'copy.open' }, '.'] },
         { para: ['Por baixo do estado, uma barra mostra a parte da origem já lida e, enquanto a cópia corre, o tempo restante. O tempo restante é uma estimativa a partir da velocidade desde o início da cópia ou da última retoma. Aparece depois de um minuto e muda quando a origem fica mais ocupada.'] },
+        { para: ['Uma cópia mantém até 14 ligações abertas à base de dados do sistema do laboratório e pode usar cerca de um núcleo e meio do seu processador. Num servidor de produção ocupado, faça a cópia fora do horário de trabalho.'] },
       ],
     },
     {

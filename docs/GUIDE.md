@@ -4,7 +4,7 @@ CDR source copies a laboratory source database to your OpenLDR server, checks ea
 
 This plugin reads one kind of laboratory source database, and it decodes only the sites it has a profile for. Today it has one profile: Tanzania. A site with no profile cannot be checked until one is added to the plugin. Check with the plugin's publisher that it fits your laboratory before you install it.
 
-The server does the work. You can leave the page while a copy or a check runs. Under a copy's status, a bar shows how much of the source it has read and, while it runs, a guess at the time left.
+The server does the work. You can leave the page while a copy or a check runs. Under a copy's status, a bar shows how much of the source it has read and, while it runs, a guess at the time left. A copy keeps up to 14 connections open to the lab system's database; on a busy production server, copy outside working hours.
 
 ## What you need
 
