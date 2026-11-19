@@ -286,6 +286,16 @@ then fixed it as its own change.
 - **Real data:** run at 6e441a5 on the 20,000 sampled twins: exit 0, every "not held" line 0. The rule allowed 11 requests with 90 fields in `check_alone` and 4 with 29 in the whole plugin's check. The 11 are exactly the 11 of the count above: 5 text requests with a yen sign (6 rows: PARAU/ERY 3, PARAU/LEUCO 2, PBF/RBCF 1), 2 with runs of spaces (C/UP/PTXT) and 4 clinical infos with a yen sign. All 8 result rows are of type byte 0x05 (Text), with v1's `LIMSResultType` `T`. So trying it in every line, not only a text line, moves no other real verdict. All 11 requests failed the check at `893e6d9` and pass now; no request that passed there fails. The first version, at 0d091c2, left 6 requests failing in the plugin and the compare tool exited 1 on one unlisted path, `.request.summary.only_v1`; the fix commit above mended both. No request of the second sample (326 requests) uses the rule.
 - **State:** fixed.
 
+### A26. A unit's micro sign shows as `æ`
+- **Wrong:** units with a micro sign show `æ` in its place, such as `cells\æL` for the CD counts and `æmol/L`. The value is right; the unit text is wrong.
+- **Signal:** `PARMDICT_STATUS` bytes 126 to 136 (the units) holding byte 0xE6. 0xE6 is the micro sign in DOS code page 437 and `æ` in Latin-1, and the decoder reads every text field as Latin-1. The same source also writes the micro sign as byte 0xB5, its Latin-1 code, in one unit.
+- **Found by:** run (the demo.4 test of 2026-11-19 showed `cells\æL` on a migrated patient), then count.
+- **Check:** for each `PARMDICT` row, units = latin1(`PARMDICT_STATUS`[126:136]) with controls as spaces, trimmed; units holds U+00E6 → fault. After the fix no unit holds U+00E6, and a unit from byte 0xB5 still reads U+00B5.
+- **Fix:** `unit_text` in `src/dict.rs` reads U+00E6 in the units field as the micro sign U+00B5, the same character byte 0xB5 gives. Nothing else changes, in that field or in any other. Test `a_unit_micro_sign_reads_the_same_from_either_byte`. The backslash in `cells\µL` is the source's own byte 0x5C, and stays: a stored value is kept as stored.
+- **Not done, on purpose:** decoding all text as code page 437. The Tanzania dictionaries mix both code pages. Read as cp437, `SNMDDICT` and `SNMDINDX` (é as 0x82, è as 0x8A, ü as 0x81), most of `COMMDICT` (± as 0xF1, µ as 0xE6), and `PARMDICT` descriptions (ß for beta as 0xE1) read right, and they read as control characters or wrong letters in Latin-1. Read as Latin-1, `ICD10DIC` (ç as 0xE7) and one `COMMDICT` row (± as 0xB1) read right, and the 0xB5 unit above; cp437 would break those. A switch of the whole decode, or of the units field, would trade one wrong text for another. Those other fields are open, not fixed here: they need a rule per field and more sites' samples.
+- **Count:** on the Tanzania source, counted 2026-11-19, value-free. 38 of the 1,547 `PARMDICT` rows hold a high byte in their units: 37 the byte 0xE6, 1 the byte 0xB5, no other. With the fix all 38 read with U+00B5: `µmol/L` 13, `µg/l` 8, `cells\µL` 7, `µmol/l` 7, and `µg/ml`, `µg/dL`, `µU/mL` once each.
+- **State:** fixed in code (demo.4 item 12); not yet released or seen on screen. The other fields above are open.
+
 ---
 
 ## B. Faults in this plugin's own port

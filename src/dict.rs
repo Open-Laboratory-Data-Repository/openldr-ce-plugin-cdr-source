@@ -84,10 +84,19 @@ pub(crate) fn parameter_from_bytes(bytes: &[u8]) -> Parameter {
         description: fix_text(&data, 12, 42),
         abbreviation: fix_text(&data, 43, 53),
         context,
-        units: fix_text(&data, 126, 136),
+        units: unit_text(&data),
         reference: fix_text(&data, 214, 260),
         raw,
     }
+}
+
+/// The units field at 126 to 136. The source writes the micro sign two ways: byte 0xE6, its code in
+/// DOS code page 437, in 37 of the 38 Tanzania units that have one, and byte 0xB5, its Latin-1 code,
+/// in the other. Read as Latin-1, 0xE6 is `æ`, which no unit uses, so it becomes the micro sign
+/// U+00B5, the same character 0xB5 gives. Nothing else in the field changes: a cp437 decode of the
+/// whole field would turn the 0xB5 unit into `╡g/ml` (fault catalogue, demo.4 item 12).
+fn unit_text(data: &[char]) -> String {
+    fix_text(data, 126, 136).replace('\u{e6}', "\u{b5}")
 }
 
 /// `WARDDICT.decodedDescription`: the column when it has text, else the length-prefixed text in
@@ -248,6 +257,21 @@ mod tests {
         // A padded stored code is found by the bare one.
         let d = dict(json!({ "parameters": [parm_row("HIVVQ   ", &parm_bytes(50))] }));
         assert!(d.parameter("HIVVQ").is_some());
+    }
+
+    // demo.4 item 12: the CD counts showed `cells\æL`. The source wrote the micro sign as byte
+    // 0xE6 (DOS code page 437) in 37 of the 38 Tanzania units that have one, and as 0xB5 (Latin-1)
+    // in the other. Both must read as the micro sign. The backslash is in the source and stays.
+    #[test]
+    fn a_unit_micro_sign_reads_the_same_from_either_byte() {
+        let unit = |b: &[u8]| {
+            let bytes = rec(300, &[(0, &[7]), (4, b"CD4    "), (126, b)]);
+            dict(json!({ "parameters": [parm_row("CD4", &bytes)] })).parameter("CD4").unwrap().units.clone()
+        };
+        assert_eq!(unit(b"cells\\\xe6L"), "cells\\\u{b5}L");
+        assert_eq!(unit(b"\xb5g/ml"), "\u{b5}g/ml");
+        assert_eq!(unit(b"\xe6mol/L"), "\u{b5}mol/L");
+        assert_eq!(unit(b"copies/mL"), "copies/mL");
     }
 
     #[test]
