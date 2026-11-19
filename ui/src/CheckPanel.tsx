@@ -13,7 +13,7 @@ import { api, canContinueCheck, canRestartCheck, canStopCheck, checkApi, copyApi
 import { decodeFieldsOf, decodeProblems, fromDecodeOptions, kindOf, POC_FORMATS, SITES, toDecodeOptions, type DecodeField, type DecodeForm } from './options';
 import { formatNumber, formatTime, t } from './i18n';
 import { checkStatusName, errorText } from './names';
-import { toastError, useErrorToast } from './notify';
+import { toastError, toastSuccess, useErrorToast } from './notify';
 import { DotsMenu, MenuItem, Dot, FieldCell, FieldLabel, FormGrid, Help, Note, Problem } from './parts';
 import { usePageActions, type PageAction } from './menu';
 import { LaboratoryBrowser } from './LaboratoryBrowser';
@@ -314,7 +314,9 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
 
   async function exportSummary(of: CheckRun) {
     try {
-      await saveCsv('check-summary', summaryHeader(), summaryRows(of, nameOfCopy));
+      const saved = await saveCsv('check-summary', summaryHeader(), summaryRows(of, nameOfCopy));
+      // The download gives no sign by itself, so say what was saved (demo.4 item 4).
+      toastSuccess(t('export.saved', { name: saved.join(', ') }));
     } catch {
       // A fixed line: the error of a save could carry part of the file.
       toastError(t('export.failed'));

@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 
+/** A one-off confirmation, such as a file that was saved: a toast that goes away by itself. */
+export function toastSuccess(message: string): void {
+  toast.success(message);
+}
+
 /** A one-off error, shown as the studio shows one: a toast that goes away by itself. */
 export function toastError(message: string): void {
   toast.error(message);

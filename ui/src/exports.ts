@@ -130,13 +130,18 @@ const PART_RELEASE_MS = 11_000;
 /** Hands a CSV file to the host to save, in parts when it is over CE's per-file limit. Throws
  *  when this CE cannot save files, and on the first part the host refuses. */
 export async function saveCsv(kind: string, header: readonly string[], rows: ReadonlyArray<readonly string[]>,
-  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<string[]> {
   const files = filesApi();
   if (!files) throw new Error('NO_FILES');
   const name = fileName(kind);
   const parts = csvParts(header, rows);
+  const saved: string[] = [];
   for (let i = 0; i < parts.length; i += 1) {
     if (i > 0) await wait(i >= 2 ? PART_RELEASE_MS : PART_GAP_MS);
-    await files.download({ filename: partName(name, i + 1, parts.length), mime: 'text/csv', text: parts[i]! });
+    const filename = partName(name, i + 1, parts.length);
+    await files.download({ filename, mime: 'text/csv', text: parts[i]! });
+    saved.push(filename);
   }
+  // The names saved, in order, so a caller can say what was saved.
+  return saved;
 }

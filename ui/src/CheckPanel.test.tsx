@@ -486,6 +486,19 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
     expect(screen.getByRole('menu').querySelectorAll('[role="separator"]')).toHaveLength(1);
   });
 
+  // demo.4 item 4: the summary downloaded with no word on the page, so a user could not tell it
+  // was saved. A toast now names the file.
+  it('says the summary was saved, with the file name', async () => {
+    const download = saver();
+    const done = checkRun({ status: 'completed' });
+    await openWith({ list: async () => [done], status: async () => done }, { download });
+    click('page-actions');
+    click('check-export');
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    const name = download.mock.calls[0]![0].filename as string;
+    expect(await findToast(`Saved ${name}.`)).toBeTruthy();
+  });
+
   it('exports the summary: each count, each label by name, the status, the times, the copies and the options', async () => {
     const download = saver();
     const done = checkRun({
