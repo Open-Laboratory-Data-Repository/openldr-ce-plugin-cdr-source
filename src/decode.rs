@@ -243,6 +243,18 @@ fn label(rules_held: bool, status: &'static str) -> &'static str {
     }
 }
 
+/// The classes of the error findings, each once, in the order found. Only an error holds a request.
+fn error_codes(findings: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in findings.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        if f.get("severity").and_then(Value::as_str) != Some("error") { continue; }
+        if let Some(c) = f.get("class").and_then(Value::as_str) {
+            if !out.iter().any(|x| x == c) { out.push(c.to_string()); }
+        }
+    }
+    out
+}
+
 /// The finding of a request registered with no tests, shaped as the audit's findings are. On the
 /// Tanzania source 155,209 requests are such (demo.4 test, 2026-11-19).
 fn no_tests_finding() -> Value {
@@ -289,7 +301,9 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
     let label = label(rules_held, verdict.status());
     if rules_held || verdict.status() == "failed" {
         // The values as read, so a person can correct them on the page.
-        return json!({ "key": key, "held": true, "findings": findings, "check": check_json, "label": label, "fields": crate::corrections::request_fields(&req) });
+        // The codes of the findings that held it, each once, for CE's filter by finding (demo.4 item 10).
+        let codes = error_codes(&findings);
+        return json!({ "key": key, "held": true, "findings": findings, "check": check_json, "label": label, "fields": crate::corrections::request_fields(&req), "codes": codes });
     }
     let payload_ctx = PayloadCtx { opts: options, cb, audit: Some(&report), now_iso: now };
     let payload = to_payload(&fixed, &payload_ctx);
@@ -773,6 +787,22 @@ mod tests {
             assert_eq!(g[i]["held"], json!(false));
             assert!(g[i]["resources"].as_array().is_some_and(|r| !r.is_empty()));
         }
+    }
+
+    // demo.4 item 10: a held group names the codes of the findings that held it, so CE can filter
+    // the Held back list by one and count them. Only errors hold, so only errors are named.
+    #[test]
+    fn a_held_group_names_the_codes_of_its_error_findings_once_each() {
+        let out = source_decode(&page(&["no-ordered-panels"])).unwrap();
+        let g = &groups(&out)[0];
+        let errors: Vec<String> = g["findings"].as_array().unwrap().iter()
+            .filter(|f| f["severity"] == "error").map(|f| f["class"].as_str().unwrap().to_string()).collect();
+        let mut want: Vec<String> = Vec::new();
+        for c in errors { if !want.contains(&c) { want.push(c); } }
+        assert!(!want.is_empty());
+        assert_eq!(g["codes"], json!(want));
+        // A warning is not named: dates_out_of_order is a warning on this fixture.
+        assert!(!g["codes"].as_array().unwrap().iter().any(|c| c == "dates_out_of_order"));
     }
 
     // demo.4 item 11: a person correcting a held specimen picks from the source's specimen list
