@@ -4,7 +4,7 @@ import { App } from './App';
 import { resetLocale } from './i18n';
 import type { HeldItem } from './api';
 import { checkRun, copyRun, heldRow, setupFake, type FakeCheck } from './testing/fake';
-import { pressMenu } from './testing/ui';
+import { chooseOption, pressMenu } from './testing/ui';
 
 // Correcting a held request and checking it again (CE design 2026-11-18-held-corrections).
 const copies = [copyRun({ id: 'cp1', connectorId: 'ms' })];
@@ -76,6 +76,73 @@ describe('correcting a held request', () => {
     pressMenu(byId('held-detail-actions'));
     fireEvent.click(byId('held-detail-recheck'));
     await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { specimen: 'FNA' }, reason: 'Specimen left off the form' }));
+  });
+
+  // Codex review D11-R1: with a picker, a person must still be able to go back to the value as read,
+  // even when it was empty (review H7).
+  it('lets the picker go back to the value as read, an empty one included', async () => {
+    const correct = vi.fn(async () => ({ corrections: [] }));
+    const earlier = [{ field: 'specimen', value: 'BM', original: null, reason: 'guessed', correctedBy: 'amina', correctedAt: '2026-11-18T09:00:00.000Z' }];
+    const choices = vi.fn(async () => ({ specimen: [{ code: 'BM', description: 'Bone marrow' }, { code: 'FNA', description: 'Fine needle aspirate' }] }));
+    await openItem({
+      heldItem: async () => correctable({ fields: { specimen: null }, correctable: ['specimen'], corrections: earlier }),
+      correct, recheck: vi.fn(async () => checkRun({ status: 'queued' })), choices,
+    });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await waitFor(() => expect(choices).toHaveBeenCalled());
+    expect((await screen.findByTestId('held-correct-specimen')).textContent).toContain('Bone marrow');
+    fireEvent.click(byId('held-correct-specimen'));
+    fireEvent.click(await screen.findByTestId('held-correct-specimen-option-'));
+    expect(byId('held-correct-specimen').textContent).toContain('Empty, as read');
+    fireEvent.change(byId('held-correct-reason'), { target: { value: 'Back to the source value' } });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-recheck'));
+    await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { specimen: null }, reason: 'Back to the source value' }));
+  });
+
+  // Codex review D11-R2: a late answer for one source must not replace another source's list.
+  it('keeps the list of the source open now when an answer for another source comes late', async () => {
+    let release!: () => void;
+    const late = new Promise<void>((r) => { release = r; });
+    const choices = vi.fn(async ({ copyId }: { copyId: string }) => {
+      if (copyId === 'cp1') { await late; return { specimen: [{ code: 'AAA', description: 'Source one specimen' }] }; }
+      return { specimen: [{ code: 'ZZZ', description: 'Source three specimen' }] };
+    });
+    const one = checkRun({ status: 'completed' });
+    const three = checkRun({ id: 'ck3', copyId: 'cp3', status: 'completed' });
+    setupFake({
+      copies: [...copies, copyRun({ id: 'cp3', connectorId: 'ms' })],
+      check: {
+        list: async () => [one, three], status: async (id) => (id === 'ck3' ? three : one),
+        held: async (q) => ({ rows: [heldRow({ key: 'REQ0001', copyId: q.copyId })], total: 1 }),
+        heldItem: async (q) => ({ ...correctable({ fields: { specimen: null }, correctable: ['specimen'] }), copyId: q.copyId }) as HeldItem,
+        correct: vi.fn(), recheck: vi.fn(), choices,
+      },
+    });
+    render(<App pollMs={5} />);
+    await screen.findByTestId('copy-panel');
+    fireEvent.click(screen.getByTestId('tab-held'));
+    await screen.findByTestId('held-panel');
+    fireEvent.click(await within(byId('held-panel')).findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await waitFor(() => expect(choices).toHaveBeenCalledWith({ copyId: 'cp1' }));
+    fireEvent.click(byId('held-detail-close'));
+    await waitFor(() => expect(screen.queryByTestId('held-findings')).toBeNull());
+    chooseOption(byId('held-copy'), 'cp3');
+    fireEvent.click(await within(byId('held-panel')).findByTestId('held-open-REQ0001'));
+    await screen.findByTestId('held-findings');
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await waitFor(() => expect(choices).toHaveBeenCalledWith({ copyId: 'cp3' }));
+    fireEvent.click(await screen.findByTestId('held-correct-specimen'));
+    await screen.findByTestId('held-correct-specimen-option-ZZZ');
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('held-correct-specimen-option-AAA')).toBeNull();
+    expect(screen.getByTestId('held-correct-specimen-option-ZZZ')).toBeTruthy();
   });
 
   it('keeps the specimen a text box on a CE that gives no list', async () => {

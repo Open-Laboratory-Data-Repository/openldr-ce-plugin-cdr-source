@@ -85,6 +85,9 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // The lists of values per field, per copy: read once, when a correction starts (demo.4 item 11).
   const [choices, setChoices] = useState<Record<string, FieldChoice[]>>({});
   const choicesOf = useRef<{ copyId: string; lists: Record<string, FieldChoice[]> } | null>(null);
+  // The latest list asked for. An answer to an earlier ask, or for a sheet since closed, is dropped
+  // (Codex review D11-R2).
+  const choicesAsk = useRef(0);
   const [reason, setReason] = useState('');
   const [rechecking, setRechecking] = useState(false);
   const [correctResult, setCorrectResult] = useState<'saved' | 'held' | 'failed' | 'notChecked' | null>(null);
@@ -355,11 +358,16 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     setReason('');
     setCorrectResult(null);
     setCorrecting(true);
+    choicesAsk.current += 1;
+    const ask = choicesAsk.current;
     if (choicesOf.current?.copyId === item.copyId) { setChoices(choicesOf.current.lists); return; }
     setChoices({});
     // A list that cannot be read leaves the text boxes: the correction still works.
     checkApi.choices(item.copyId)
-      .then((lists) => { choicesOf.current = { copyId: item.copyId, lists }; setChoices(lists); })
+      .then((lists) => {
+        choicesOf.current = { copyId: item.copyId, lists };
+        if (ask === choicesAsk.current) setChoices(lists);
+      })
       .catch(() => {});
   };
   /** The fields whose value differs from the value as read. An empty value clears the field. */
@@ -662,8 +670,15 @@ function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason,
               // A field with the source's own list is picked from it, searched by name or code.
               <Combobox
                 testId={`held-correct-${f}`}
-                options={choices[f]!.map((c) => ({ value: c.code, label: c.description || c.code, hint: c.code }))}
-                value={draft[f] || null}
+                // First the value as read, so a person can go back to it, an empty one included
+                // (review H7, Codex review D11-R1). A value as read that is in the list is picked there.
+                options={[
+                  ...(choices[f]!.some((c) => c.code === (asRead[f] ?? ''))
+                    ? []
+                    : [{ value: asRead[f] ?? '', label: asRead[f] ? t('held.correct.asReadChoice', { value: asRead[f]! }) : t('held.correct.emptyChoice') }]),
+                  ...choices[f]!.map((c) => ({ value: c.code, label: c.description || c.code, hint: c.code })),
+                ]}
+                value={draft[f] ?? ''}
                 onChange={(v) => onDraft(f, v)}
                 placeholder={t('held.correct.pick')}
                 searchPlaceholder={t('held.correct.search')}
