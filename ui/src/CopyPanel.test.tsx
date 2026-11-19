@@ -136,6 +136,52 @@ describe('the page', () => {
     expect(byId('copy-sets-pages-range').textContent).toBe('1 to 3 of 3');
   });
 
+  it('shows how far a running copy is, the time left, and each set read of its count', async () => {
+    const live = {
+      ...copy({
+        sets: {
+          parameters: { keys: 1547, rows: 1547, bytes: 100, skipped: 0, done: true },
+          requests: { keys: 1240500, rows: 6902113, bytes: Math.round(3.4 * GIB), skipped: 0, done: false },
+        },
+        setOrder: ['parameters', 'requests'],
+      }),
+      // As a CE that counts sends them. The SDK on CE main does not type them yet.
+      estimate: { done: 1242047, total: 2327622, percent: (100 * 1242047) / 2327622, secondsLeft: 3 * 3600 + 5 * 60 },
+    };
+    (live.sets.requests as unknown as Record<string, unknown>).total = 2326075;
+    setup({ list: async () => [live as PluginCopyRun], status: async () => live as PluginCopyRun });
+    await openCopy();
+    const row = await screen.findByTestId('copy-progress-cp1');
+    expect(row.textContent).toBe('53% of 2,327,622 keys, about 3 h 5 min left');
+    expect(within(row).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('53');
+    rowMenu();
+    click('copy-open');
+    expect((await screen.findByTestId('copy-progress')).textContent).toBe('53% of 2,327,622 keys, about 3 h 5 min left');
+    // A set still being read shows its keys of its count. A done set shows its keys alone.
+    expect(byId('copy-set-keys-requests').textContent).toBe('1,240,500 of 2,326,075');
+    expect(byId('copy-set-keys-parameters').textContent).toBe('1,547');
+  });
+
+  it('shows no time left for a stopped copy, and no progress for a completed one or a CE that does not count', async () => {
+    const est = { done: 50, total: 200, percent: 25, secondsLeft: null };
+    const stopped = { ...copy({ id: 'cp1', status: 'stopped' }), estimate: est };
+    const completed = { ...copy({ id: 'cp2', status: 'completed', connectorId: 'ms2' }), estimate: { ...est, percent: 100 } };
+    const old = copy({ id: 'cp3', connectorId: 'ms2' });
+    const all = [stopped, completed, old] as PluginCopyRun[];
+    setup({ list: async () => all, status: async (id: string) => all.find((c) => c.id === id)! } as Partial<Copy>, [ms, other]);
+    await openCopy();
+    expect((await screen.findByTestId('copy-progress-cp1')).textContent).toBe('25% of 200 keys');
+    expect(query('copy-progress-cp2')).toBeNull();
+    expect(query('copy-progress-cp3')).toBeNull();
+  });
+
+  it('says when the time left is not known yet', async () => {
+    const live = { ...copy(), estimate: { done: 5, total: 10, percent: 50, secondsLeft: null } };
+    setup({ list: async () => [live as PluginCopyRun], status: async () => live as PluginCopyRun });
+    await openCopy();
+    expect((await screen.findByTestId('copy-progress-cp1')).textContent).toBe('50% of 10 keys, time left not known yet');
+  });
+
   it('counts requests from the requests set, not from the dictionaries', async () => {
     const done = copy({
       status: 'completed',

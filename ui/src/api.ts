@@ -15,8 +15,14 @@ export const api = {
   diagnose: (connectorId: string) => imports().diagnose(connectorId) as Promise<DiagnoseResult>,
 };
 
-// A copy of the source's rows to CE's own disk. The SDK types these calls, so no shape is pinned.
-export type CopyRun = PluginCopyRun;
+// A copy of the source's rows to CE's own disk. The SDK types these calls. A CE that counts a
+// copy's keys also sends each set's `total` and an `estimate`. The page SDK on CE main does not type
+// them yet, so their shape is pinned here. A CE that does not count leaves them out.
+export interface CopyEstimate { done: number; total: number | null; percent: number | null; secondsLeft: number | null }
+export type CopyRun = Omit<PluginCopyRun, 'sets'> & {
+  sets: Record<string, PluginCopyRun['sets'][string] & { total?: number | null }>;
+  estimate?: CopyEstimate;
+};
 export type CopyStatus = PluginCopyStatus;
 
 const copies = () => imports().copy;
