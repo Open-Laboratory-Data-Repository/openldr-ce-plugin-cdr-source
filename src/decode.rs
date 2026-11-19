@@ -75,6 +75,27 @@ fn holds_lists(v: Option<&Value>, names: &[&str]) -> bool {
 /// A bad option, dictionary set, `now`, `keys` or `rows` fails the call with a fixed message. A
 /// missing set or detail fails it too, so a host that leaves one out learns of it. A request that
 /// fails gives its own group an `error` code. Neither holds a row value.
+/// The values a person may pick for each correctable field that has a fixed list (CE's `choices`
+/// entrypoint, demo.4 item 11). Input: `options`, `dictionaries` and `fields`, the correctable
+/// fields CE asks about. Only `specimen` has a list: the source's specimens, COMMDICT context 97.
+/// An OpenLDR v1 source has none.
+pub fn source_choices(input: &Value) -> Result<Value, String> {
+    let fields: Vec<&str> = match input.get("fields") {
+        Some(Value::Array(list)) => list.iter().map(Value::as_str).collect::<Option<_>>(),
+        _ => None,
+    }
+    .ok_or("fields must be a list of texts")?;
+    let mut choices = serde_json::Map::new();
+    let v1 = input.get("options").and_then(|o| o.get("kind")).and_then(Value::as_str) == Some("openldr-v1");
+    if fields.contains(&"specimen") && !v1 {
+        let options = parse_decode_options(input.get("options").unwrap_or(&Value::Null))?;
+        let cb = Codebook::from_rows(input.get("dictionaries").unwrap_or(&Value::Null), options.site.limits)?;
+        let list: Vec<Value> = cb.specimens_sorted().iter().map(|e| json!({ "code": e.code, "description": e.description })).collect();
+        choices.insert("specimen".into(), Value::Array(list));
+    }
+    Ok(json!({ "choices": choices }))
+}
+
 pub fn source_decode(input: &Value) -> Result<Value, String> {
     if input.get("options").and_then(|o| o.get("kind")).and_then(Value::as_str) == Some("openldr-v1") {
         return crate::v1::decode(input);
@@ -752,6 +773,28 @@ mod tests {
             assert_eq!(g[i]["held"], json!(false));
             assert!(g[i]["resources"].as_array().is_some_and(|r| !r.is_empty()));
         }
+    }
+
+    // demo.4 item 11: a person correcting a held specimen picks from the source's specimen list
+    // (COMMDICT context 97), not free text. A code such as BM is also used in other contexts, so
+    // only context 97 counts. Only the fields asked for are answered.
+    #[test]
+    fn choices_offer_the_specimen_list_of_context_97_only_sorted_by_code() {
+        let mut input = page(&["plain-numeric"]);
+        input["dictionaries"]["comments"] = json!([
+            { "CONTEXT": 97, "CODE": "FNA", "DESCRIPTION": "Fine needle aspirate" },
+            { "CONTEXT": 50, "CODE": "BM", "DESCRIPTION": "Some organism" },
+            { "CONTEXT": 97, "CODE": "BM", "DESCRIPTION": "Bone marrow" },
+            { "CONTEXT": 97, "CODE": " ", "DESCRIPTION": "blank" },
+        ]);
+        input["fields"] = json!(["specimen", "sex"]);
+        let out = crate::decode::source_choices(&input).unwrap();
+        assert_eq!(out, json!({ "choices": { "specimen": [
+            { "code": "BM", "description": "Bone marrow" },
+            { "code": "FNA", "description": "Fine needle aspirate" },
+        ] } }));
+        input["fields"] = json!(["sex"]);
+        assert_eq!(crate::decode::source_choices(&input).unwrap(), json!({ "choices": {} }));
     }
 
     // demo.4 item 14 (operator decision 2026-11-19): a request registered with no tests used to

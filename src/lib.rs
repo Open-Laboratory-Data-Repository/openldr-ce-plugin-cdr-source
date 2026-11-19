@@ -37,7 +37,7 @@ pub fn import_copy(input: &Value) -> Result<Value, String> {
 }
 
 /// Decodes a page of requests. See `decode::source_decode`.
-pub use decode::source_decode;
+pub use decode::{source_choices, source_decode};
 
 /// Names the v1 request id of each source key. See `check::source_twin_keys`.
 pub use check::source_twin_keys;
@@ -78,6 +78,11 @@ mod plugin {
     #[plugin_fn]
     pub fn source_decode(input: Vec<u8>) -> FnResult<String> {
         run(input, crate::source_decode)
+    }
+
+    #[plugin_fn]
+    pub fn source_choices(input: Vec<u8>) -> FnResult<String> {
+        run(input, crate::source_choices)
     }
 
     #[plugin_fn]

@@ -15,7 +15,8 @@ import { StripedEmpty } from '@/components/ui/striped-empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TablePagination } from '@/components/ui/table-pagination';
 import { cn } from '@/lib/cn';
-import { api, checkApi, copyApi, filesApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type HeldItem, type HeldRow } from './api';
+import { api, checkApi, copyApi, filesApi, isCheckLive, type AllowedConnector, type CheckRun, type CopyRun, type FieldChoice, type HeldItem, type HeldRow } from './api';
+import { Combobox } from '@/components/ui/combobox';
 import { formatNumber, formatTime, formatWallClock, t } from './i18n';
 import { CorrectField, DATE_FIELDS } from './CorrectDateField';
 import { cmpName, errorText, fieldName, severityName, verdictName } from './names';
@@ -77,6 +78,9 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   // values, the reason, and what the last Save and check again found.
   const [correcting, setCorrecting] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  // The lists of values per field, per copy: read once, when a correction starts (demo.4 item 11).
+  const [choices, setChoices] = useState<Record<string, FieldChoice[]>>({});
+  const choicesOf = useRef<{ copyId: string; lists: Record<string, FieldChoice[]> } | null>(null);
   const [reason, setReason] = useState('');
   const [rechecking, setRechecking] = useState(false);
   const [correctResult, setCorrectResult] = useState<'saved' | 'held' | 'failed' | 'notChecked' | null>(null);
@@ -333,6 +337,12 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     setReason('');
     setCorrectResult(null);
     setCorrecting(true);
+    if (choicesOf.current?.copyId === item.copyId) { setChoices(choicesOf.current.lists); return; }
+    setChoices({});
+    // A list that cannot be read leaves the text boxes: the correction still works.
+    checkApi.choices(item.copyId)
+      .then((lists) => { choicesOf.current = { copyId: item.copyId, lists }; setChoices(lists); })
+      .catch(() => {});
   };
   /** The fields whose value differs from the value as read. An empty value clears the field. */
   const changedValues = (item: HeldItem): Record<string, string | null> => {
@@ -570,6 +580,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                 reason={reason}
                 onReason={setReason}
                 busy={rechecking}
+                choices={choices}
               />
             ) : null}
             {detail?.item ? <Detail item={detail.item} /> : null}
@@ -606,9 +617,10 @@ const CORRECT_RESULT = {
 
 /** The correction form: one row a field, label and value as read on the left, the new value on the
  *  right, then the reason. The sheet's dots menu saves it. */
-function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason, onReason, busy }: {
+function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason, onReason, busy, choices }: {
   fields: string[]; asRead: Record<string, string | null>; inForce: Record<string, string>; earlier: Record<string, string>; draft: Record<string, string>;
   onDraft: (field: string, value: string) => void; reason: string; onReason: (v: string) => void; busy: boolean;
+  choices: Record<string, FieldChoice[]>;
 }) {
   return (
     <section data-testid="held-correct" aria-label={t('held.correct.title')}>
@@ -617,10 +629,23 @@ function CorrectForm({ fields, asRead, inForce, earlier, draft, onDraft, reason,
         {fields.map((f) => (
           <div key={f} className="contents">
             <Label htmlFor={`held-correct-${f}`}>{CORRECT_FIELD[f] ? t(CORRECT_FIELD[f]) : f}</Label>
-            <CorrectField
-              id={`held-correct-${f}`} value={draft[f] ?? ''} asRead={asRead[f] ?? ''} date={DATE_FIELDS.has(f)} disabled={busy}
-              changed={(draft[f] ?? '') !== (inForce[f] ?? '')} onChange={(v) => onDraft(f, v)}
-            />
+            {choices[f] && choices[f]!.length > 0 ? (
+              // A field with the source's own list is picked from it, searched by name or code.
+              <Combobox
+                testId={`held-correct-${f}`}
+                options={choices[f]!.map((c) => ({ value: c.code, label: c.description || c.code, hint: c.code }))}
+                value={draft[f] || null}
+                onChange={(v) => onDraft(f, v)}
+                placeholder={t('held.correct.pick')}
+                searchPlaceholder={t('held.correct.search')}
+                disabled={busy}
+              />
+            ) : (
+              <CorrectField
+                id={`held-correct-${f}`} value={draft[f] ?? ''} asRead={asRead[f] ?? ''} date={DATE_FIELDS.has(f)} disabled={busy}
+                changed={(draft[f] ?? '') !== (inForce[f] ?? '')} onChange={(v) => onDraft(f, v)}
+              />
+            )}
             {/* Across both columns, so a date shown in full does not squeeze the control. */}
             <p data-testid={`held-correct-${f}-asread`} className="col-span-2 -mt-2 text-xs text-muted-foreground">
               {t('held.correct.asRead', { value: asRead[f] ? formatWallClock(asRead[f]!) : t('held.correct.empty') })}

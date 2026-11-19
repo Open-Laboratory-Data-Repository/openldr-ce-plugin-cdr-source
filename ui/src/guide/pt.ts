@@ -144,7 +144,7 @@ export const pt: Guide = {
         ] },
         { result: ['o painel mostra porque é que o pedido ficou retido e onde difere da referência. Feche o painel para voltar à mesma linha.'] },
         { para: ['Em ', { ui: 'held.results' }, ', cada resultado de análise é comparado da mesma forma, com as diferenças primeiro. Enquanto uma verificação decorre, a lista é lida de novo automaticamente. Para a ler já, abra o menu de três pontos da linha dos separadores e escolha ', { ui: 'held.refresh' }, '.'] },
-        { para: ['Para corrigir um campo, abra o menu de pontos da folha e escolha ', { ui: 'held.correct.open' }, '. Cada campo mostra o seu valor como lido. Mude os valores, dê um motivo e escolha ', { ui: 'held.correct.save' }, ' no mesmo menu. As linhas da fonte não mudam. O pedido só é gravado se passar as regras. Uma pessoa com a permissão Corrigir pedidos retidos vê apenas este separador.'] },
+        { para: ['Para corrigir um campo, abra o menu de pontos da folha e escolha ', { ui: 'held.correct.open' }, '. Cada campo mostra o seu valor como lido. A amostra escolhe-se na lista da própria fonte, por nome ou código. Mude os valores, dê um motivo e escolha ', { ui: 'held.correct.save' }, ' no mesmo menu. As linhas da fonte não mudam. O pedido só é gravado se passar as regras. Uma pessoa com a permissão Corrigir pedidos retidos vê apenas este separador.'] },
       ],
     },
     {

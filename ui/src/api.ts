@@ -93,7 +93,12 @@ interface CheckOps {
   correct?(input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }): Promise<{ corrections: HeldCorrection[] }>;
   recheck?(input: { copyId: string; key: string }): Promise<CheckRun>;
   access?(): Promise<{ full: boolean; correct: boolean }>;
+  /** The values a person may pick per correctable field (demo.4 item 11). Present on a CE that has it. */
+  choices?(input: { copyId: string }): Promise<Record<string, FieldChoice[]>>;
 }
+
+/** One value a person may pick for a field: the code saved, and the name shown. */
+export interface FieldChoice { code: string; description: string }
 
 /** The check operations. A CE without them gives a plain error, which the tab shows. */
 const checks = (): CheckOps => {
@@ -125,6 +130,11 @@ export const checkApi = {
   },
   correct: (input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }) => checks().correct!(input),
   recheck: (input: { copyId: string; key: string }) => checks().recheck!(input),
+  /** The lists of values per field. A CE without the call gives none, and the form keeps text boxes. */
+  choices: async (copyId: string): Promise<Record<string, FieldChoice[]>> => {
+    const ops = checks();
+    return typeof ops.choices === 'function' ? ops.choices({ copyId }) : {};
+  },
   /** What this person may do. A CE without the call: everything, as before. */
   access: async (): Promise<{ full: boolean; correct: boolean }> => {
     try {

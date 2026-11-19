@@ -114,7 +114,7 @@ const manifest = {
     kind: 'plugin',
     pluginKind: 'sink',
     wasmSha256: sha,
-    entrypoints: ['import_copy', 'source_decode', 'source_twin_keys'],
+    entrypoints: ['import_copy', 'source_decode', 'source_twin_keys', 'source_choices'],
     // wasm32-wasip1's std imports wasi_snapshot_preview1, so the sandbox must enable WASI.
     wasi: true,
     limits: { memoryMb: 512, timeoutMs: 30000 },
@@ -122,7 +122,8 @@ const manifest = {
     // 2026-11-18-held-corrections). The same list as `corrections::declared_fields` in src/corrections.rs;
     // a Rust test compares them.
     importSource: {
-      connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys' },
+      // `choices`: the specimen list a person picks a corrected specimen from (demo.4 item 11).
+      connectorTypes: ['microsoft-sql'], entrypoints: { copy: 'import_copy', decode: 'source_decode', twinKeys: 'source_twin_keys', choices: 'source_choices' },
       corrections: { fields: ['dob_age', 'sex', 'specimen', 'taken', 'collected', 'received_in_lab', 'registered', 'analysed', 'authorised'] },
     },
     // A holder of imports.correct_held opens the page too, and sees only the Feedback tab.

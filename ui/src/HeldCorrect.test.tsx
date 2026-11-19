@@ -54,6 +54,38 @@ describe('correcting a held request', () => {
     expect(within(form).queryByTestId('held-correct-analysed')).toBeNull();
   });
 
+  // demo.4 item 11: the specimen was free text, so a person had to know the source's codes. With the
+  // source's list from the plugin, it is a picker searched by name or code, and the code is saved.
+  it('offers the specimen as a pick from the source list, and saves the code picked', async () => {
+    const correct = vi.fn(async () => ({ corrections: [] }));
+    const choices = vi.fn(async () => ({ specimen: [{ code: 'BM', description: 'Bone marrow' }, { code: 'FNA', description: 'Fine needle aspirate' }] }));
+    await openItem({
+      heldItem: async () => correctable({ fields: { specimen: null }, correctable: ['specimen'] }),
+      correct, recheck: vi.fn(async () => checkRun({ status: 'queued' })), choices,
+    });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    await waitFor(() => expect(choices).toHaveBeenCalledWith({ copyId: 'cp1' }));
+    fireEvent.click(await screen.findByTestId('held-correct-specimen'));
+    fireEvent.change(screen.getByPlaceholderText('Search by name or code'), { target: { value: 'needle' } });
+    expect(screen.queryByTestId('held-correct-specimen-option-BM')).toBeNull();
+    fireEvent.click(byId('held-correct-specimen-option-FNA'));
+    expect(byId('held-correct-specimen').textContent).toContain('Fine needle aspirate');
+    fireEvent.change(byId('held-correct-reason'), { target: { value: 'Specimen left off the form' } });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-recheck'));
+    await waitFor(() => expect(correct).toHaveBeenCalledWith({ copyId: 'cp1', key: 'REQ0001', values: { specimen: 'FNA' }, reason: 'Specimen left off the form' }));
+  });
+
+  it('keeps the specimen a text box on a CE that gives no list', async () => {
+    await openItem({ heldItem: async () => correctable({ fields: { specimen: 'XX' }, correctable: ['specimen'] }), correct: vi.fn(), recheck: vi.fn() });
+    pressMenu(byId('held-detail-actions'));
+    fireEvent.click(byId('held-detail-correct'));
+    await screen.findByTestId('held-correct');
+    expect((byId('held-correct-specimen') as HTMLInputElement).value).toBe('XX');
+  });
+
   it('keeps the control wide enough on a phone: the value as read has its own line across the form', async () => {
     await openItem({ heldItem: async () => correctable(), correct: vi.fn(), recheck: vi.fn() });
     pressMenu(byId('held-detail-actions'));

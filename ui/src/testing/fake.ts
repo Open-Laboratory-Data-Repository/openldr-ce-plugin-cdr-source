@@ -50,6 +50,8 @@ export interface FakeCheck {
   correct?: (input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }) => Promise<{ corrections: unknown[] }>;
   recheck?: (input: { copyId: string; key: string }) => Promise<CheckRun>;
   access?: () => Promise<{ full: boolean; correct: boolean }>;
+  /** The values a person may pick per field (demo.4 item 11). Left out: a CE without it. */
+  choices?: (input: { copyId: string }) => Promise<Record<string, Array<{ code: string; description: string }>>>;
 }
 
 type Copy = ReturnType<typeof createMockOpenldr>['imports']['copy'];

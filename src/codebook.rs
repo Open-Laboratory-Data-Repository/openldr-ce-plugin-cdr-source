@@ -312,6 +312,14 @@ impl Codebook {
         self.panels.get(panel_code)
     }
 
+    /// Every specimen of the source's list (COMMDICT context 97), sorted by code. The list a person
+    /// picks a corrected specimen from (demo.4 item 11).
+    pub fn specimens_sorted(&self) -> Vec<&CommEntry> {
+        let mut out: Vec<&CommEntry> = self.specimens.values().collect();
+        out.sort_by(|a, b| a.code.cmp(&b.code));
+        out
+    }
+
     pub fn specimen_entry(&self, specimen_code: &str) -> Option<&CommEntry> {
         self.specimens.get(specimen_code)
     }
