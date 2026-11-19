@@ -113,7 +113,7 @@ export const en: Guide = {
         { terms: [
           { term: [{ ui: 'check.count.read' }], text: ['The check has read this many requests from the source so far.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['These requests passed and are saved in OpenLDR.'] },
-          { term: [{ ui: 'check.count.held' }], text: ['These requests are not saved. Each is kept, with why, on the ', { ui: 'tab.held' }, ' tab.'] },
+          { term: [{ ui: 'check.count.held' }], text: ['These requests are not saved. Each is kept, with why, on the ', { ui: 'tab.held' }, ' tab. A request registered with no tests is held back too: the source holds nothing to save for it.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['The plugin could not decode these requests, or OpenLDR could not save them. A request the plugin could not decode is listed on the ', { ui: 'tab.held' }, ' tab with an error code.'] },
         ] },
         { para: ['The ', { ui: 'check.labelsHeading' }, ' sorts the requests by what the check found:'] },

@@ -113,7 +113,7 @@ export const fr: Guide = {
         { terms: [
           { term: [{ ui: 'check.count.read' }], text: ['Le nombre de demandes que la vérification a lues dans la source jusqu’ici.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Ces demandes sont passées et sont enregistrées dans OpenLDR.'] },
-          { term: [{ ui: 'check.count.held' }], text: ['Ces demandes ne sont pas enregistrées. Chacune est gardée, avec son motif, dans l’onglet ', { ui: 'tab.held' }, '.'] },
+          { term: [{ ui: 'check.count.held' }], text: ['Ces demandes ne sont pas enregistrées. Chacune est gardée, avec son motif, dans l’onglet ', { ui: 'tab.held' }, '. Une demande enregistrée sans aucun test est aussi retenue : la source ne contient rien à enregistrer pour elle.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['Le plugin n’a pas pu décoder ces demandes, ou OpenLDR n’a pas pu les enregistrer. Une demande que le plugin n’a pas pu décoder figure dans l’onglet ', { ui: 'tab.held' }, ' avec un code d’erreur.'] },
         ] },
         { para: ['La ', { ui: 'check.labelsHeading' }, ' classe les demandes selon ce que la vérification a trouvé :'] },

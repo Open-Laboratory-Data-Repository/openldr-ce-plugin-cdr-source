@@ -113,7 +113,7 @@ export const pt: Guide = {
         { terms: [
           { term: [{ ui: 'check.count.read' }], text: ['O número de pedidos que a verificação já leu da origem.'] },
           { term: [{ ui: 'check.count.saved' }], text: ['Estes pedidos passaram e estão guardados no OpenLDR.'] },
-          { term: [{ ui: 'check.count.held' }], text: ['Estes pedidos não são guardados. Cada um fica, com o motivo, no separador ', { ui: 'tab.held' }, '.'] },
+          { term: [{ ui: 'check.count.held' }], text: ['Estes pedidos não são guardados. Cada um fica, com o motivo, no separador ', { ui: 'tab.held' }, '. Um pedido registado sem nenhum teste também fica retido: a origem não tem nada a guardar para ele.'] },
           { term: [{ ui: 'check.count.failed' }], text: ['O plugin não conseguiu descodificar estes pedidos, ou o OpenLDR não conseguiu guardá-los. Um pedido que o plugin não conseguiu descodificar aparece no separador ', { ui: 'tab.held' }, ' com um código de erro.'] },
         ] },
         { para: ['A ', { ui: 'check.labelsHeading' }, ' separa os pedidos pelo que a verificação encontrou:'] },

@@ -463,6 +463,7 @@ tests that were meant to catch the faults above.
 | E10 | One backup file fails to restore at 10% | run | worked around |
 | E11 | The generated v1 sample has its registered and received dates swapped on 557,117 of 557,151 requests; real data has the opposite. 99.96% of a check is held for date order | count | not a plugin fault; a copy with the two dates swapped saves 130,971 of 320,000 |
 | E12 | A check cut off by a server restart or crash carries on by itself, but the page never says it was interrupted | run | fixed in CE (interrupted-jobs design, 2026-11-18) |
+| E13 | 155,209 Tanzania requests are registered with no test (one `REGDAT4` row, no `TESTDATA` row). They counted as Failed, `NO_LAB_REQUESTS`, which a lab user cannot act on | run, then count (demo.4 test, 2026-11-19) | decided 2026-11-19: held back with the finding `no_tests_registered`, error, "Registered with no tests"; added in `decode_one` (`src/decode.rs`), the audit unchanged; test `a_request_registered_with_no_tests_is_held_back_with_a_reason`; not yet released |
 
 What holds requests back, from the old tool's own rules on the sample: 1,438 of 20,000. 1,055
 have no result at all, 329 have no specimen recorded, 31 have a specimen that does not fit the

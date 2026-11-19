@@ -222,6 +222,17 @@ fn label(rules_held: bool, status: &'static str) -> &'static str {
     }
 }
 
+/// The finding of a request registered with no tests, shaped as the audit's findings are. On the
+/// Tanzania source 155,209 requests are such (demo.4 test, 2026-11-19).
+fn no_tests_finding() -> Value {
+    json!({
+        "class": "no_tests_registered",
+        "severity": "error",
+        "message": "Registered with no tests. The source holds this request but no test for it, so there is nothing to save.",
+        "details": {},
+    })
+}
+
 fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
     let PageCtx { dict, cb, twins, options, now, now_ms, input } = ctx;
     let req = match decode_request(key, page, dict) {
@@ -243,9 +254,19 @@ fn decode_one(key: &str, page: &PageRows, ctx: &PageCtx) -> Value {
         return json!({ "key": key, "held": false, "findings": [], "error": code });
     }
     let report = audit(&fixed, &options.prefix, cb, options.site, *now_ms);
-    let findings = report.to_json()["anomalies"].take();
-    let label = label(report.held(), verdict.status());
-    if report.held() || verdict.status() == "failed" {
+    let mut findings = report.to_json()["anomalies"].take();
+    // A request with no test code has nothing to save: the FHIR step would fail with
+    // NO_LAB_REQUESTS, which a lab user cannot act on. It is held back by the rules with a reason
+    // instead (demo.4 item 14, operator decision 2026-11-19). The audit itself is unchanged.
+    let no_tests = crate::payload::obr_sets(&fixed.test_orders).is_empty();
+    if no_tests {
+        if let Some(list) = findings.as_array_mut() {
+            list.insert(0, no_tests_finding());
+        }
+    }
+    let rules_held = report.held() || no_tests;
+    let label = label(rules_held, verdict.status());
+    if rules_held || verdict.status() == "failed" {
         // The values as read, so a person can correct them on the page.
         return json!({ "key": key, "held": true, "findings": findings, "check": check_json, "label": label, "fields": crate::corrections::request_fields(&req) });
     }
@@ -733,17 +754,28 @@ mod tests {
         }
     }
 
+    // demo.4 item 14 (operator decision 2026-11-19): a request registered with no tests used to
+    // fail with NO_LAB_REQUESTS, which a lab user cannot act on. It is held back by the rules now,
+    // with a finding that says why, and it never reaches the FHIR step.
     #[test]
-    fn a_request_with_no_ordered_panels_is_an_error_not_a_panic() {
+    fn a_request_registered_with_no_tests_is_held_back_with_a_reason() {
         let f = fixture("no-ordered-panels");
         assert_eq!(f["expected"]["fhir"]["error"], json!(true));
         let out = source_decode(&page(&["no-ordered-panels"])).unwrap();
         let g = &groups(&out)[0];
-        assert_eq!(g["held"], json!(false));
-        assert_eq!(g["error"], json!("NO_LAB_REQUESTS"));
+        assert_eq!(g["held"], json!(true));
+        assert_eq!(g["label"], json!("held_rules"));
+        assert!(g.as_object().unwrap().get("error").is_none());
         assert!(g.as_object().unwrap().get("resources").is_none());
-        assert_eq!(g["findings"], crate::fixture_overrides::expected("no-ordered-panels", "audit", &f)["anomalies"]);
-        // The check ran before the FHIR step, so the group carries it.
+        let findings = g["findings"].as_array().unwrap();
+        let no_tests: Vec<_> = findings.iter().filter(|a| a["class"] == "no_tests_registered").collect();
+        assert_eq!(no_tests.len(), 1);
+        assert_eq!(no_tests[0]["severity"], json!("error"));
+        assert_eq!(no_tests[0]["message"], json!("Registered with no tests. The source holds this request but no test for it, so there is nothing to save."));
+        // The audit's own findings follow, as the fixture expects them.
+        let audit = crate::fixture_overrides::expected("no-ordered-panels", "audit", &f)["anomalies"].clone();
+        assert_eq!(json!(findings[1..]), audit);
+        assert_eq!(findings[0]["class"], json!("no_tests_registered"));
         assert_eq!(g["check"], json!({ "status": "unchecked" }));
     }
 
@@ -959,9 +991,12 @@ mod tests {
             assert_eq!(group["key"], f["input"]["key"], "{name}");
             let audit = crate::fixture_overrides::expected(name, "audit", f);
             let fhir = crate::fixture_overrides::expected(name, "fhir", f);
-            let is_held = audit["max_severity"] == "error";
+            // A request with no tests adds its own finding before the audit's (demo.4 item 14).
+            let no_tests = fhir["error"] == json!(true) && group["findings"][0]["class"] == "no_tests_registered";
+            let is_held = audit["max_severity"] == "error" || no_tests;
             assert_eq!(group["held"], json!(is_held), "{name}");
-            assert_eq!(group["findings"], audit["anomalies"], "{name}");
+            let findings = group["findings"].as_array().unwrap();
+            assert_eq!(json!(findings[usize::from(no_tests)..]), audit["anomalies"], "{name}");
             let obj = group.as_object().unwrap();
             if is_held {
                 held += 1;
@@ -976,7 +1011,9 @@ mod tests {
                 assert!(!obj.contains_key("error"), "{name}");
             }
         }
-        assert_eq!((held, clean, errors), (44, 6, 1));
+        // The one fixture that failed in the FHIR step, no-ordered-panels, is held back now (demo.4
+        // item 14).
+        assert_eq!((held, clean, errors), (45, 6, 0));
     }
 
     #[test]
@@ -1116,9 +1153,10 @@ mod tests {
         let mut input = page(&["no-ordered-panels"]);
         input["keys"].as_array_mut().unwrap().push(json!("ZZNOSUCHKEY"));
         let out = source_decode(&input).unwrap();
-        for g in groups(&out) {
-            assert!(g.get("error").is_some() && g.get("label").is_none(), "{}", g["key"]);
-        }
+        let gs = groups(&out);
+        // A request with no tests is held back now (demo.4 item 14), so it has a label.
+        assert_eq!(label_of(&gs[0]), Some("held_rules"));
+        assert!(gs[1].get("error").is_some() && gs[1].get("label").is_none(), "{}", gs[1]["key"]);
     }
 
     /// The count of groups per label, `none` for a group with no label.
@@ -1135,7 +1173,7 @@ mod tests {
         let all = fixtures();
         let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
         let out = source_decode(&page(&names)).unwrap();
-        let want: std::collections::BTreeMap<String, usize> = [("held_rules", 44), ("none", 1), ("unchecked", 6)].map(|(k, n)| (k.to_string(), n)).into();
+        let want: std::collections::BTreeMap<String, usize> = [("held_rules", 45), ("unchecked", 6)].map(|(k, n)| (k.to_string(), n)).into();
         assert_eq!(label_counts(groups(&out)), want);
         let checked: Vec<Value> = check_fixtures().iter().map(|(_, f)| groups(&source_decode(&check_input(f)).unwrap())[0].clone()).collect();
         for g in &checked {
@@ -1150,7 +1188,8 @@ mod tests {
             };
             assert_eq!(label_of(g).unwrap_or("none"), want, "{}", g["key"]);
         }
-        let want: std::collections::BTreeMap<String, usize> = [("held_both", 50), ("held_check", 1), ("held_rules", 68)].map(|(k, n)| (k.to_string(), n)).into();
+        // ZZFIX00035, the no-tests request, also fails the check: held by both now (demo.4 item 14).
+        let want: std::collections::BTreeMap<String, usize> = [("held_both", 51), ("held_rules", 68)].map(|(k, n)| (k.to_string(), n)).into();
         assert_eq!(label_counts(&checked), want);
     }
 
