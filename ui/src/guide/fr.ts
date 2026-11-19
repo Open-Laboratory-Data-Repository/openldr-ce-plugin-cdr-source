@@ -136,7 +136,7 @@ export const fr: Guide = {
         { steps: [
           ['Ouvrez l’onglet ', { ui: 'tab.held' }, '.'],
           ['Dans la première liste au-dessus du tableau, choisissez la source.'],
-          ['Pour ne voir qu’un motif, choisissez-le dans la seconde liste, par exemple ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '. Quand OpenLDR compte par laboratoire, une troisième liste, ', { ui: 'check.lab.label' }, ', montre les demandes d’un seul laboratoire. ', { ui: 'held.finding.label' }, ' ne montre que les demandes retenues pour un constat, comme un prélèvement manquant ; chaque constat indique combien de demandes il retient.'],
+          ['Pour ne voir qu’un motif, choisissez-le dans la seconde liste, par exemple ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '. Quand OpenLDR compte par laboratoire, une troisième liste, ', { ui: 'check.lab.label' }, ', montre les demandes d’un seul laboratoire. ', { ui: 'held.finding.label' }, ' ne montre que les demandes retenues pour un constat, comme un prélèvement manquant ; chaque constat indique combien de demandes il retient. Les demandes retenues avant cette version n’ont pas encore de constat : relancez la vérification depuis la première demande pour les classer sous leur constat.'],
           ['Choisissez un identifiant dans la colonne ', { ui: 'held.col.request' }, '.'],
           ['Lisez les ', { ui: 'held.findings' }, '. Chacun a une gravité, un message et les valeurs relevées.'],
           ['Lisez ', { ui: 'held.check' }, '. Les champs qui diffèrent viennent en premier.'],

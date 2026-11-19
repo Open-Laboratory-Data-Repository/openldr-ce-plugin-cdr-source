@@ -136,7 +136,7 @@ export const pt: Guide = {
         { steps: [
           ['Abra o separador ', { ui: 'tab.held' }, '.'],
           ['Na primeira lista por cima da tabela, escolha a origem.'],
-          ['Para ver só um motivo, escolha-o na segunda lista, por exemplo ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '. Quando o OpenLDR conta por laboratório, uma terceira lista, ', { ui: 'check.lab.label' }, ', mostra os pedidos de um só laboratório. ', { ui: 'held.finding.label' }, ' mostra só os pedidos retidos por uma constatação, como uma amostra em falta; cada constatação indica quantos pedidos retém.'],
+          ['Para ver só um motivo, escolha-o na segunda lista, por exemplo ', { ui: 'label.held_check' }, ' ou ', { ui: 'held.filter.error' }, '. Quando o OpenLDR conta por laboratório, uma terceira lista, ', { ui: 'check.lab.label' }, ', mostra os pedidos de um só laboratório. ', { ui: 'held.finding.label' }, ' mostra só os pedidos retidos por uma constatação, como uma amostra em falta; cada constatação indica quantos pedidos retém. Os pedidos retidos antes desta versão ainda não têm constatação: comece a verificação de novo a partir do primeiro pedido para os listar sob a sua constatação.'],
           ['Escolha um identificador na coluna ', { ui: 'held.col.request' }, '.'],
           ['Leia as ', { ui: 'held.findings' }, '. Cada uma tem uma gravidade, uma mensagem e os valores encontrados.'],
           ['Leia ', { ui: 'held.check' }, '. Os campos diferentes aparecem primeiro.'],
