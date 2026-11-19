@@ -169,6 +169,19 @@ describe('the page', () => {
     expect(byId('copy-requests-cp1').textContent).toBe('');
   });
 
+  // demo.4 item 9: a copy cut by a crash carried on by itself, and only Audit showed the cut. CE
+  // hands each run its interruptions; the row and the run's sheet now say so.
+  it('says a copy was interrupted, on its row and in its sheet, and nothing for one never cut', async () => {
+    const cut = copy({ interruptions: [{ id: 'i1', at: '2026-11-11T10:02:00.000Z', cause: 'server-restart', phase: null, resumedAt: '2026-11-11T10:04:00.000Z', resumedBy: 'self', continuedAs: null }] } as never);
+    setup({ list: async () => [cut, copy({ id: 'cp2' })], status: async () => cut });
+    await openCopy();
+    expect(byId('copy-cuts-cp1').textContent).toBe('Interrupted once');
+    expect(screen.queryByTestId('copy-cuts-cp2')).toBeNull();
+    rowMenu();
+    click('copy-open');
+    expect((await screen.findByTestId('copy-cuts')).textContent).toBe('Interrupted once');
+  });
+
   it('shows the waiting line with the try count and the last error', async () => {
     const waiting = copy({
       status: 'waiting',

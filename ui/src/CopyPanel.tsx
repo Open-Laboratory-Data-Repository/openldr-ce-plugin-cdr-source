@@ -20,6 +20,7 @@ import { ConnectorRow, DiagnoseView, NoConnector, OptionsStep, useDiagnose } fro
 import { DotsMenu, FieldCell, FieldLabel, MenuItem, Note, STICKY_END, TABLE_BODY, TABLE_HEAD, TABLE_ROW, usePaged } from './parts';
 import { usePageActions, type PageAction } from './menu';
 import { toastError, useErrorToast } from './notify';
+import { InterruptionBadge, cutsOf } from '@/components/ui/interruption-badge';
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -349,6 +350,8 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                       <TableCell className="whitespace-nowrap" data-testid={`copy-kind-${run.id}`}>{t(KIND_NAMES[kindOf(run.options)])}</TableCell>
                       <TableCell className="min-w-[12rem]">
                         <span className="block" data-testid={`copy-status-${run.id}`}>{statusText(run)}</span>
+                        {/* A cut by a restart or crash, and how it came back (demo.4 item 9). */}
+                        <InterruptionBadge interruptions={cutsOf(run)} testId={`copy-cuts-${run.id}`} />
                         {run.status === 'waiting' && run.waiting ? (
                           <span className="block text-xs text-muted-foreground" data-testid={`copy-waiting-${run.id}`}>
                             {t('copy.waiting', { n: formatNumber(run.waiting.attempt), since: formatTime(run.waiting.since) })}
@@ -478,7 +481,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                     {t(openRun.status === 'stopping' ? 'copy.lockedStopping' : openRun.status === 'deleting' ? 'copy.lockedDeleting' : 'copy.locked')}
                   </Note>
                 ) : null}
-                <p className="m-0 font-medium" data-testid="copy-status">{statusText(openRun)}</p>
+                <p className="m-0 flex flex-wrap items-center gap-2 font-medium"><span data-testid="copy-status">{statusText(openRun)}</span><InterruptionBadge interruptions={cutsOf(openRun)} testId="copy-cuts" /></p>
                 <div className="flex flex-col border-y border-border">
                   <Table data-testid="copy-sets" wrapperClassName="sm:max-h-[24rem]">
                     <TableHeader className={TABLE_HEAD}>

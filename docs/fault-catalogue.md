@@ -462,7 +462,7 @@ tests that were meant to catch the faults above.
 | E9 | The wasm build read long numbers one step off, because a parsing option was on for tests only | review | fixed (d397d50) |
 | E10 | One backup file fails to restore at 10% | run | worked around |
 | E11 | The generated v1 sample has its registered and received dates swapped on 557,117 of 557,151 requests; real data has the opposite. 99.96% of a check is held for date order | count | not a plugin fault; a copy with the two dates swapped saves 130,971 of 320,000 |
-| E12 | A check cut off by a server restart or crash carries on by itself, but the page never says it was interrupted | run | fixed in CE (interrupted-jobs design, 2026-11-18) |
+| E12 | A check cut off by a server restart or crash carries on by itself, but the page never says it was interrupted | run | CE half merged (46cf66f9); this page shows it since demo.4 item 9 (see G4) |
 | E13 | 155,209 Tanzania requests are registered with no test (one `REGDAT4` row, no `TESTDATA` row). They counted as Failed, `NO_LAB_REQUESTS`, which a lab user cannot act on | run, then count (demo.4 test, 2026-11-19) | decided 2026-11-19: held back with the finding `no_tests_registered`, error, "Registered with no tests"; added in `decode_one` (`src/decode.rs`), the audit unchanged; test `a_request_registered_with_no_tests_is_held_back_with_a_reason`; not yet released |
 
 What holds requests back, from the old tool's own rules on the sample: 1,438 of 20,000. 1,055
@@ -589,7 +589,7 @@ sample (320,000 requests).
 - **Check:** start a check, stop the API mid-run, start it again. The run carries on, and the run's page shows an "Interrupted once" badge whose tooltip says it carried on by itself. After three cuts at the same point the run waits for Continue instead of looping.
 - **Fix:** in CE, not this plugin: each run's cuts are kept in `job_interruptions`, and the run page shows them (CE branch `design/interrupted-jobs`, design 2026-11-18-interrupted-jobs).
 - **Count:** every long run on a server that restarts.
-- **State:** fix written and under review; not merged to CE main, not in any release, not yet seen on screen.
+- **State:** CE's part merged to CE main (46cf66f9) and in demo.4: the broker hands each copy and check run its `interruptions`. The demo.4 test of 2026-11-19 found this page still said nothing. The page now shows CE's "Interrupted once" badge, with each cut in its tooltip, on the copy row, in the copy's sheet and beside the check status (demo.4 item 9). Not yet released or seen on screen.
 
 ### G5. A saved request's warning and info findings never reach CE
 - **Wrong:** the old tool sent every finding of a saved request in its `data_quality` block. Here a warning or an info finding was dropped: only an error, which holds the request, was kept.

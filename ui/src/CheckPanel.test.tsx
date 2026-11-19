@@ -478,6 +478,16 @@ describe('the Check tab: the menu on the tab line and the summary export (fix ro
     }
   });
 
+  // demo.4 item 9: a check cut by a restart says so beside its status.
+  it('says a check run was interrupted beside its status, with how many times', async () => {
+    const cut = checkRun({ status: 'completed', interruptions: [
+      { id: 'i1', at: '2026-11-16T08:10:00.000Z', cause: 'server-restart', phase: null, resumedAt: '2026-11-16T08:12:00.000Z', resumedBy: 'self', continuedAs: null },
+      { id: 'i2', at: '2026-11-16T08:20:00.000Z', cause: 'lease-expired', phase: null, resumedAt: '2026-11-16T08:22:00.000Z', resumedBy: 'person', continuedAs: null },
+    ] } as never);
+    await openWith({ list: async () => [cut], status: async () => cut });
+    expect((await screen.findByTestId('check-cuts')).textContent).toBe('Interrupted 2 times');
+  });
+
   it('adds Export summary under a separator when the host can save files', async () => {
     const done = checkRun({ status: 'completed' });
     await openWith({ list: async () => [done], status: async () => done }, { download: saver() });

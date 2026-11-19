@@ -18,6 +18,7 @@ import { DotsMenu, MenuItem, Dot, FieldCell, FieldLabel, FormGrid, Help, Note, P
 import { usePageActions, type PageAction } from './menu';
 import { LaboratoryBrowser } from './LaboratoryBrowser';
 import { saveCsv, summaryHeader, summaryRows } from './exports';
+import { InterruptionBadge, cutsOf } from '@/components/ui/interruption-badge';
 
 /** What is true of a reference that is not completed. The waiting line is for one that is reading;
  *  a reference that stopped, failed or is being removed will not finish by itself. */
@@ -443,7 +444,10 @@ export function CheckPanel({ pollMs, shown = true }: { pollMs: number; shown?: b
             <div className="flex items-start gap-2">
               <Dot tone={dot} />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-sm font-medium outline-none" data-testid="check-status" ref={statusLine} tabIndex={-1}>{checkStatusName(run.status)}</span>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium outline-none" data-testid="check-status" ref={statusLine} tabIndex={-1}>{checkStatusName(run.status)}</span>
+                  <InterruptionBadge interruptions={cutsOf(run)} testId="check-cuts" />
+                </span>
                 <span className="text-sm text-muted-foreground" id="check-progress-text" data-testid="check-progress">
                   {t('check.sourceProgress')}{' · '}
                   {percent !== null && total
