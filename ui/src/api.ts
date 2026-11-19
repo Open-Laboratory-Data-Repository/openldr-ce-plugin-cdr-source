@@ -57,7 +57,8 @@ export interface HeldRow {
   laboratory?: string | null;
 }
 /** What CE's held list filters by. `laboratory` is a code from the run's `laboratories`. */
-export interface HeldQuery { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string; offset: number; limit: number }
+/** `finding`: only requests with this finding code (demo.4 item 10). */
+export interface HeldQuery { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string; finding?: string; offset: number; limit: number }
 /** `findings` and `check` are the plugin's own output, kept as it gave them. The page reads them with care. */
 export interface HeldItem extends HeldRow {
   findings: unknown;
@@ -93,6 +94,8 @@ interface CheckOps {
   correct?(input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }): Promise<{ corrections: HeldCorrection[] }>;
   recheck?(input: { copyId: string; key: string }): Promise<CheckRun>;
   access?(): Promise<{ full: boolean; correct: boolean }>;
+  /** The finding codes of the held list with counts (demo.4 item 10). Present on a CE that has it. */
+  heldCodes?(input: { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string }): Promise<Array<{ code: string; count: number }>>;
   /** The values a person may pick per correctable field (demo.4 item 11). Present on a CE that has it. */
   choices?(input: { copyId: string }): Promise<Record<string, FieldChoice[]>>;
 }
@@ -130,6 +133,11 @@ export const checkApi = {
   },
   correct: (input: { copyId: string; key: string; values: Record<string, string | null>; reason: string }) => checks().correct!(input),
   recheck: (input: { copyId: string; key: string }) => checks().recheck!(input),
+  /** The finding codes with counts, or null on a CE without the call: then no Finding filter is drawn. */
+  heldCodes: async (input: { copyId: string; reason?: 'held' | 'error'; label?: string; laboratory?: string }): Promise<Array<{ code: string; count: number }> | null> => {
+    const ops = checks();
+    return typeof ops.heldCodes === 'function' ? ops.heldCodes(input) : null;
+  },
   /** The lists of values per field. A CE without the call gives none, and the form keeps text boxes. */
   choices: async (copyId: string): Promise<Record<string, FieldChoice[]>> => {
     const ops = checks();

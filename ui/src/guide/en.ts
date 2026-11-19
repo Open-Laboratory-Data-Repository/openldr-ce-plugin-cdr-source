@@ -136,7 +136,7 @@ export const en: Guide = {
         { steps: [
           ['Open the ', { ui: 'tab.held' }, ' tab.'],
           ['In the first list above the table, choose the source.'],
-          ['To see one reason only, choose it in the second list, such as ', { ui: 'label.held_check' }, ' or ', { ui: 'held.filter.error' }, '. When OpenLDR counts by laboratory, a third list, ', { ui: 'check.lab.label' }, ', shows one laboratory’s requests.'],
+          ['To see one reason only, choose it in the second list, such as ', { ui: 'label.held_check' }, ' or ', { ui: 'held.filter.error' }, '. When OpenLDR counts by laboratory, a third list, ', { ui: 'check.lab.label' }, ', shows one laboratory’s requests. ', { ui: 'held.finding.label' }, ' shows only the requests held for one finding, such as a missing specimen; each finding shows how many requests it holds.'],
           ['Select a request id in the ', { ui: 'held.col.request' }, ' column.'],
           ['Read the ', { ui: 'held.findings' }, '. Each has a severity, a message and the values it saw.'],
           ['Read ', { ui: 'held.check' }, '. The fields that differ come first.'],

@@ -58,6 +58,10 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const [filter, setFilter] = useState<Filter>('all');
   // A laboratory code from the source's last check, or ALL_LABS.
   const [labPick, setLab] = useState<string>(ALL_LABS);
+  // A finding code, or ALL_LABS for every one (demo.4 item 10). The codes found, with counts; null
+  // when CE gives none, so no Finding filter is drawn.
+  const [findingPick, setFinding] = useState<string>(ALL_LABS);
+  const [codes, setCodes] = useState<Array<{ code: string; count: number }> | null>(null);
   const [offset, setOffset] = useState(0);
   const [pageSize, setPageSize] = useState(PAGE);
   const [page, setPage] = useState<{ rows: HeldRow[]; total: number } | null>(null);
@@ -99,6 +103,9 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const shownLabs = withSource(runs, copies).find((r) => r.copyId === copyId)?.laboratories;
   const lab = labPick === ALL_LABS || (shownLabs?.some((l) => l.code === labPick) ?? false) ? labPick : ALL_LABS;
   useEffect(() => { if (lab !== labPick) { setLab(ALL_LABS); setOffset(0); } }, [lab, labPick]);
+  // The code in force: the one picked, while the codes found still hold it.
+  const finding = findingPick === ALL_LABS || (codes?.some((c) => c.code === findingPick) ?? false) ? findingPick : ALL_LABS;
+  useEffect(() => { if (finding !== findingPick && codes !== null) { setFinding(ALL_LABS); setOffset(0); } }, [finding, findingPick, codes]);
   const copyRef = useRef(copyId);
   copyRef.current = copyId;
 
@@ -157,7 +164,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
     if (!copyId || !visible) return;
     let cancelled = false;
     const query = FILTERS.find((f) => f.value === filter)!.query;
-    checkApi.held({ copyId, ...query, ...(lab === ALL_LABS ? {} : { laboratory: lab }), offset, limit: pageSize })
+    checkApi.held({ copyId, ...query, ...(lab === ALL_LABS ? {} : { laboratory: lab }), ...(finding === ALL_LABS ? {} : { finding }), offset, limit: pageSize })
       .then((next) => {
         if (cancelled) return;
         setListError(null);
@@ -179,7 +186,18 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
         void load(() => cancelled);
       });
     return () => { cancelled = true; };
-  }, [copyId, filter, lab, offset, pageSize, visible, reads]);
+  }, [copyId, filter, lab, finding, offset, pageSize, visible, reads]);
+
+  // The finding codes under the other filters, with counts (demo.4 item 10). Read again with the list.
+  useEffect(() => {
+    if (!copyId || !visible) return;
+    let cancelled = false;
+    const query = FILTERS.find((f) => f.value === filter)!.query;
+    checkApi.heldCodes({ copyId, ...query, ...(lab === ALL_LABS ? {} : { laboratory: lab }) })
+      .then((next) => { if (!cancelled) setCodes(next); })
+      .catch(() => { if (!cancelled) setCodes(null); });
+    return () => { cancelled = true; };
+  }, [copyId, filter, lab, visible, reads]);
 
   // While the check of this copy is live, read its run and the page again, so new rows show.
   const run = withSource(runs, copies).find((r) => r.copyId === copyId) ?? null;
@@ -222,7 +240,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
   const total = page?.total ?? 0;
   const labChosen = lab === ALL_LABS ? null : lab;
   // The exports follow the filters on screen, the laboratory included.
-  const query = { ...FILTERS.find((f) => f.value === filter)!.query, ...(labChosen === null ? {} : { laboratory: labChosen }) };
+  const query = { ...FILTERS.find((f) => f.value === filter)!.query, ...(labChosen === null ? {} : { laboratory: labChosen }), ...(finding === ALL_LABS ? {} : { finding }) };
   const files = filesApi();
   // The laboratory codes of this source's last check. Null on a CE that does not count by
   // laboratory: then neither the filter nor the column is drawn. A null code cannot be sent as a
@@ -420,7 +438,7 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
             {/* A compact toolbar above the table, as the studio's Users page: the two filters at a
                 fixed width, and the count of held requests at the right. */}
             <div className="flex flex-wrap items-center gap-2" data-testid="held-toolbar">
-              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setLab(ALL_LABS); setOffset(0); setPage(null); setListError(null); setExportRefused(false); }}>
+              <Select value={copyId} onValueChange={(v) => { setCopyId(v); setLab(ALL_LABS); setFinding(ALL_LABS); setOffset(0); setPage(null); setListError(null); setExportRefused(false); }}>
                 <SelectTrigger id="held-copy" aria-label={t('held.copy')} data-testid="held-copy" data-value={copyId} className="h-8 w-56 max-w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -444,6 +462,17 @@ export function HeldPanel({ shown: visible = true, pollMs = 2000 }: { shown?: bo
                   <SelectContent>
                     <SelectItem value={ALL_LABS} data-value={ALL_LABS}>{t('check.lab.all')}</SelectItem>
                     {labCodes!.map((code) => <SelectItem key={code} value={code} data-value={code}>{code}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              ) : null}
+              {codes !== null && codes.length > 0 ? (
+                <Select value={finding} onValueChange={(v) => { setFinding(v); setOffset(0); }}>
+                  <SelectTrigger id="held-finding" aria-label={t('held.finding.label')} data-testid="held-finding" data-value={finding} className="h-8 w-56 max-w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_LABS} data-value={ALL_LABS}>{t('held.finding.all')}</SelectItem>
+                    {codes.map((c) => <SelectItem key={c.code} value={c.code} data-value={c.code}>{`${c.code} (${formatNumber(c.count)})`}</SelectItem>)}
                   </SelectContent>
                 </Select>
               ) : null}

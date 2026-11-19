@@ -717,6 +717,30 @@ describe('the Held back tab: laboratories (P6)', () => {
     expect(['A1', 'B1', 'C1'].map((k) => byId(`held-lab-${k}`).textContent)).toEqual(['TDS', 'MBY', '']);
   });
 
+  // demo.4 item 10: the Held back list could not show one kind of problem. A Finding filter lists the
+  // codes this check found, each with its count, and sends the one picked.
+  it('filters by a finding code picked from the codes found, with their counts', async () => {
+    const rows = [heldRow({ key: 'A1' }), heldRow({ key: 'B1' })];
+    const held = vi.fn(async (input: Parameters<FakeCheck['held']>[0]) => {
+      const kept = input.finding === 'specimen_missing' ? rows.slice(0, 1) : rows;
+      return { rows: kept, total: kept.length };
+    });
+    const heldCodes = vi.fn(async () => [{ code: 'specimen_missing', count: 2385 }, { code: 'record_has_no_observations', count: 3322 }]);
+    await openHeld({ held, heldCodes });
+    await waitFor(() => expect(keysShown()).toHaveLength(2));
+    expect(heldCodes).toHaveBeenCalledWith({ copyId: 'cp1' });
+    expect(readOptions(byId('held-finding'))).toEqual([['*', 'All findings'], ['specimen_missing', 'specimen_missing (2,385)'], ['record_has_no_observations', 'record_has_no_observations (3,322)']]);
+    choose('held-finding', 'specimen_missing');
+    await waitFor(() => expect(keysShown()).toEqual(['A1']));
+    expect(held).toHaveBeenLastCalledWith({ copyId: 'cp1', finding: 'specimen_missing', offset: 0, limit: 25 });
+  });
+
+  it('draws no Finding filter on a CE that gives no codes', async () => {
+    await openHeld({ held: async () => ({ rows: [heldRow({ key: 'A1' })], total: 1 }) });
+    await waitFor(() => expect(keysShown()).toHaveLength(1));
+    expect(screen.queryByTestId('held-finding')).toBeNull();
+  });
+
   it('sends the laboratory chosen to held, and goes back to the first page', async () => {
     const run = withLabs(['TDS', 'MBY']);
     const held = heldByLab(labRows);
