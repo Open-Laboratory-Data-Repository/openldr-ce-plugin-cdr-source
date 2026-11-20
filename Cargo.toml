@@ -1,6 +1,6 @@
 [package]
 name = "cdr-source"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 # `Option::is_none_or` needs 1.82 and `is_multiple_of` needs 1.87.
 rust-version = "1.87"
