@@ -63,10 +63,10 @@ Without that role the two options below are not read.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `v1Db` | `OpenLDRData` | The v1 database. A name as above. |
-| `requestIdPrefix` | required | 1 to 32 letters or digits. Anything else is refused, so the prefix needs no escape in SQL. |
+| `requestIdPrefix` | empty | Up to 32 letters or digits. Anything else is refused, so the prefix needs no escape in SQL. Empty, for a v1 that stored the bare lab numbers, reads every v1 request. |
 
 It gives one set, `twins`. Its keys are the distinct `RequestID` of v1 `Requests` that start with
-the prefix, in key order. Its two details are `requests` (`Requests`) and `results` (`LabResults`).
+the prefix (all of them when it is empty), in key order. Its two details are `requests` (`Requests`) and `results` (`LabResults`).
 Each selects `RequestID` as `__key`, then only the columns the check reads:
 
 - `requests`: `RequestID`, `OBRSetID`, `LIMSPanelCode`, `LIMSPointOfCareDesc`,

@@ -66,9 +66,11 @@ fn v1_detail(name: &str, tbl: &str, columns: &[&str], order: &str) -> Value {
 /// needs no escape in the literal or in the `LIKE` pattern.
 fn twins(r: &ReferenceOptions) -> Value {
     let requests = table(&r.v1_db, "Requests");
-    let prefix = &r.prefix;
+    // With no prefix every v1 request is read: `LIKE '%'` would also read them all, but would ask
+    // SQL Server to test a pattern on each one.
+    let filter = if r.prefix.is_empty() { String::new() } else { format!("[RequestID] LIKE '{}%' AND ", r.prefix) };
     let key = format!(
-        "SELECT DISTINCT TOP ({{{{limit}}}}) [RequestID] FROM {requests} WHERE [RequestID] LIKE '{prefix}%' AND [RequestID] > {{{{after}}}} ORDER BY [RequestID]"
+        "SELECT DISTINCT TOP ({{{{limit}}}}) [RequestID] FROM {requests} WHERE {filter}[RequestID] > {{{{after}}}} ORDER BY [RequestID]"
     );
     json!({
         "name": "twins",
@@ -346,18 +348,33 @@ mod tests {
 
     #[test]
     fn the_prefix_is_a_literal_of_letters_and_digits() {
-        let msg = "requestIdPrefix must be 1 to 32 letters or digits";
+        let msg = "requestIdPrefix must be at most 32 letters or digits";
         let key = |p: &str| reference_copy(json!({ "requestIdPrefix": p })).unwrap()["sets"][0]["keyQuery"]["sql"].as_str().unwrap().to_string();
         assert!(key("Ab9").contains(" LIKE 'Ab9%' AND "));
         assert!(key(&"x".repeat(32)).contains(&format!("'{}%'", "x".repeat(32))));
-        for bad in ["T'Z", "'", "TZ%", "T_Z", "T[Z", "T Z", "", "caf\u{e9}", &"x".repeat(33)] {
+        for bad in ["T'Z", "'", "TZ%", "T_Z", "T[Z", "T Z", "caf\u{e9}", &"x".repeat(33)] {
             assert_eq!(reference_copy(json!({ "requestIdPrefix": bad })).unwrap_err(), msg, "{bad}");
         }
-        for bad in [json!(null), json!(5), json!(["TZ"])] {
+        for bad in [json!(5), json!(["TZ"])] {
             assert_eq!(reference_copy(json!({ "requestIdPrefix": bad })).unwrap_err(), msg, "{bad}");
         }
-        let e = crate::import_copy(&json!({ "options": { "role": "reference" } })).unwrap_err();
-        assert_eq!(e, msg);
+    }
+
+    // A site whose v1 stored bare lab numbers (Zambia) has no prefix. Its reference reads every v1
+    // request, and the check looks each one up by the bare lab number (`twin::twin_key`).
+    #[test]
+    fn a_reference_with_no_prefix_reads_every_v1_request() {
+        let with_prefix = reference_copy(json!({ "requestIdPrefix": "TZ" })).unwrap();
+        for o in [json!({}), json!({ "requestIdPrefix": "" }), json!({ "requestIdPrefix": null })] {
+            let mut opts = o.clone();
+            opts["role"] = json!("reference");
+            let c = crate::import_copy(&json!({ "options": opts })).unwrap();
+            let key = c["sets"][0]["keyQuery"]["sql"].as_str().unwrap();
+            assert!(!key.contains("LIKE"), "{o}: {key}");
+            assert!(key.contains("WHERE [RequestID] > {{after}} ORDER BY [RequestID]"), "{o}: {key}");
+            // Only the key query changes: the two details read the same columns either way.
+            assert_eq!(c["sets"][0]["detailQueries"], with_prefix["sets"][0]["detailQueries"], "{o}");
+        }
     }
 
     #[test]

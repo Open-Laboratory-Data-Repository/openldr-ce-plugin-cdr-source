@@ -75,7 +75,7 @@ export const fr: Guide = {
           ['Sous ', { ui: 'source.label' }, ', choisissez le connecteur de l’ancien entrepôt.'],
           ['Sous ', { ui: 'options.role' }, ', choisissez ', { ui: 'options.role.reference' }, '. Sous ', { ui: 'options.kind' }, ', ', { ui: 'options.kind.openldrV1' }, ' est le seul choix.'],
           ['Laissez ', { ui: 'options.v1Db' }, ' vide pour garder le nom par défaut du plugin, ou saisissez le nom.'],
-          ['Dans ', { ui: 'options.requestIdPrefix' }, ', saisissez le début des identifiants de demande à lire, par exemple ', { code: 'ABC' }, '.'],
+          ['Dans ', { ui: 'options.requestIdPrefix' }, ', saisissez le début des identifiants de demande à lire, par exemple ', { code: 'ABC' }, '. Laissez vide quand OpenLDR v1 a gardé les numéros de laboratoire nus.'],
           ['Ouvrez le menu à trois points en haut du panneau et choisissez ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['une nouvelle ligne affiche ', { ui: 'check.reference' }, ' dans la colonne ', { ui: 'copy.col.role' }, '.'] },

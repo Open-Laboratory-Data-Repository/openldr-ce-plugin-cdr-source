@@ -75,7 +75,7 @@ export const en: Guide = {
           ['Under ', { ui: 'source.label' }, ', choose the connector for the old repository.'],
           ['Under ', { ui: 'options.role' }, ', choose ', { ui: 'options.role.reference' }, '. Under ', { ui: 'options.kind' }, ', ', { ui: 'options.kind.openldrV1' }, ' is the only choice.'],
           ['Leave ', { ui: 'options.v1Db' }, ' empty to use the plugin’s default name, or type the name.'],
-          ['In ', { ui: 'options.requestIdPrefix' }, ', type the start of the request ids to read, such as ', { code: 'ABC' }, '.'],
+          ['In ', { ui: 'options.requestIdPrefix' }, ', type the start of the request ids to read, such as ', { code: 'ABC' }, '. Leave it empty when OpenLDR v1 stored the bare lab numbers.'],
           ['Open the dots menu at the top of the sheet and select ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['a new row shows ', { ui: 'check.reference' }, ' under ', { ui: 'copy.col.role' }, '.'] },
