@@ -106,6 +106,13 @@ function CopyProgress({ run, testId }: { run: CopyRun; testId: string }) {
 }
 
 const isFinal = (s: CopyStatus) => s === 'stopped' || s === 'completed' || s === 'failed';
+
+/** When a live copy started. A read can take days over a slow link; the start says why the bar is
+ *  where it is. A finished copy shows none: its last update says enough. */
+function CopyStarted({ run, testId }: { run: CopyRun; testId: string }) {
+  if (isFinal(run.status) || run.status === 'deleting' || !run.startedAt) return null;
+  return <span className="block text-xs text-muted-foreground" data-testid={testId}>{t('copy.started', { time: formatTime(run.startedAt) })}</span>;
+}
 const statusText = (run: CopyRun) => t(run.status === 'completed' && totals(run).skipped > 0 ? 'copy.status.completedSkipped' : `copy.status.${run.status}`);
 
 /** The request a start call sent, kept with the sets it named, so a yes resends exactly that (R35). */
@@ -385,6 +392,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                         {/* A cut by a restart or crash, and how it came back (demo.4 item 9). */}
                         <InterruptionBadge interruptions={cutsOf(run)} testId={`copy-cuts-${run.id}`} />
                         <CopyProgress run={run} testId={`copy-progress-${run.id}`} />
+                        <CopyStarted run={run} testId={`copy-started-${run.id}`} />
                         {run.status === 'waiting' && run.waiting ? (
                           <span className="block text-xs text-muted-foreground" data-testid={`copy-waiting-${run.id}`}>
                             {t('copy.waiting', { n: formatNumber(run.waiting.attempt), since: formatTime(run.waiting.since) })}
@@ -517,6 +525,7 @@ export function CopyPanel({ pollMs, shown = true }: { pollMs: number; shown?: bo
                 <div>
                   <p className="m-0 flex flex-wrap items-center gap-2 font-medium"><span data-testid="copy-status">{statusText(openRun)}</span><InterruptionBadge interruptions={cutsOf(openRun)} testId="copy-cuts" /></p>
                   <CopyProgress run={openRun} testId="copy-progress" />
+                  <CopyStarted run={openRun} testId="copy-started" />
                 </div>
                 <div className="flex flex-col border-y border-border">
                   <Table data-testid="copy-sets" wrapperClassName="sm:max-h-[24rem]">
