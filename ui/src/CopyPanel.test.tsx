@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMockOpenldr, type PluginCopyRun } from '@openldr/plugin-ui-sdk';
 import { App } from './App';
-import { resetLocale } from './i18n';
+import { formatTime, resetLocale } from './i18n';
 import { blurToBody, chooseOption, findToast, focusOn, pressMenu, pressOutside, readOptions, toastTexts, valueOf } from './testing/ui';
 
 // Layer proven here: the Copy tab's own logic against the SDK mock, in jsdom. Not proven: the
@@ -138,6 +138,19 @@ describe('the page', () => {
     const wrap = byId('copy-sets').parentElement!.className.split(/\s+/);
     expect(wrap).toContain('sm:max-h-[24rem]');
     expect(wrap).not.toContain('max-h-[24rem]');
+  });
+
+  it('shows when a live copy started, so a read of two days explains itself', async () => {
+    const live = copy({ status: 'running', startedAt: '2026-11-18T07:22:00.000Z', sets: { requests: { keys: 10, rows: 40, bytes: 1, skipped: 0, done: false } } });
+    const done = copy({ id: 'cp2', connectorId: 'ref', status: 'completed', startedAt: '2026-11-18T05:00:00.000Z' });
+    setup({ list: async () => [live, done], status: async () => live });
+    await openCopy();
+    expect((await screen.findByTestId('copy-started-cp1')).textContent).toBe(`Started ${formatTime('2026-11-18T07:22:00.000Z')}`);
+    // A finished copy has its last update; its start adds nothing to why it took long.
+    expect(screen.queryByTestId('copy-started-cp2')).toBeNull();
+    rowMenu();
+    click('copy-open');
+    expect((await screen.findByTestId('copy-started')).textContent).toBe(`Started ${formatTime('2026-11-18T07:22:00.000Z')}`);
   });
 
   it('shows how far a running copy is, the time left, and each set read of its count', async () => {
