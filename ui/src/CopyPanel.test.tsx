@@ -977,8 +977,11 @@ describe('the role of a source or reference', () => {
     type('opt-dataDb', 'Typed_before');
     chooseOption(byId('opt-role'), 'reference');
     for (const id of ['opt-dataDb', 'opt-globalDb', 'opt-dictDb']) expect(query(id)).toBeNull();
-    // The prefix is required: Start is not offered until it is filled in.
-    expect(byId('problem-requestIdPrefix').textContent).toMatch(/1 to 32 letters or digits/);
+    // No prefix is fine (a v1 of bare lab numbers). A prefix that is not letters or digits is
+    // refused, and Start is not offered until it is fixed.
+    expect(query('problem-requestIdPrefix')).toBeNull();
+    type('opt-requestIdPrefix', 'TZ-1');
+    expect(byId('problem-requestIdPrefix').textContent).toMatch(/Up to 32 letters or digits/);
     pressMenu(byId('copy-sheet-actions'));
     expect(menuItems()).toEqual(['diag-run']);
     key('Escape');

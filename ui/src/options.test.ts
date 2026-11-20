@@ -41,8 +41,10 @@ describe('the role of a source or reference', () => {
     expect(toOptions(ref({ requestIdPrefix: 'TZDISA' }))).toEqual({ role: 'reference', kind: 'openldr-v1', requestIdPrefix: 'TZDISA' });
   });
 
-  it('a reference needs a prefix of 1 to 32 letters or digits, as the plugin does', () => {
-    expect(problems(ref())).toEqual({ requestIdPrefix: 'problem.refPrefix' });
+  it('a reference prefix is empty or up to 32 letters or digits, as the plugin takes it', () => {
+    // Empty: a site whose v1 stored bare lab numbers. Every v1 request is read.
+    expect(problems(ref())).toEqual({});
+    expect(toOptions(ref())).toEqual({ role: 'reference', kind: 'openldr-v1' });
     expect(problems(ref({ requestIdPrefix: 'TZ-1' }))).toEqual({ requestIdPrefix: 'problem.refPrefix' });
     expect(problems(ref({ requestIdPrefix: 'a'.repeat(33) }))).toEqual({ requestIdPrefix: 'problem.refPrefix' });
     expect(problems(ref({ requestIdPrefix: 'a'.repeat(32) }))).toEqual({});

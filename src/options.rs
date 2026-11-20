@@ -55,14 +55,16 @@ fn default_names() -> (&'static str, &'static str, &'static str) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceOptions {
     pub v1_db: String,
-    /// Letters and digits only, so it sits in a SQL literal and a `LIKE` pattern as typed.
+    /// Letters and digits only, so it sits in a SQL literal and a `LIKE` pattern as typed. Empty
+    /// for a site whose v1 stored bare lab numbers: then every v1 request is read.
     pub prefix: String,
 }
 
 fn reference_options(v: &Value) -> Result<ReferenceOptions, String> {
     let prefix = match v.get("requestIdPrefix") {
-        Some(Value::String(s)) if (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()) => s.clone(),
-        _ => return Err("requestIdPrefix must be 1 to 32 letters or digits".to_string()),
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric()) => s.clone(),
+        _ => return Err("requestIdPrefix must be at most 32 letters or digits".to_string()),
     };
     Ok(ReferenceOptions { v1_db: db_name(v, "v1Db", "OpenLDRData")?, prefix })
 }

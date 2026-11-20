@@ -75,7 +75,7 @@ export const pt: Guide = {
           ['Em ', { ui: 'source.label' }, ', escolha o conector do repositório antigo.'],
           ['Em ', { ui: 'options.role' }, ', escolha ', { ui: 'options.role.reference' }, '. Em ', { ui: 'options.kind' }, ', ', { ui: 'options.kind.openldrV1' }, ' é a única escolha.'],
           ['Deixe ', { ui: 'options.v1Db' }, ' vazio para usar o nome predefinido do plugin, ou escreva o nome.'],
-          ['Em ', { ui: 'options.requestIdPrefix' }, ', escreva o início dos identificadores dos pedidos a ler, por exemplo ', { code: 'ABC' }, '.'],
+          ['Em ', { ui: 'options.requestIdPrefix' }, ', escreva o início dos identificadores dos pedidos a ler, por exemplo ', { code: 'ABC' }, '. Deixe vazio quando o OpenLDR v1 guardou os números de laboratório sem prefixo.'],
           ['Abra o menu de três pontos no topo do painel e escolha ', { ui: 'copy.start' }, '.'],
         ] },
         { result: ['uma nova linha mostra ', { ui: 'check.reference' }, ' na coluna ', { ui: 'copy.col.role' }, '.'] },

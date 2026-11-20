@@ -71,7 +71,8 @@ export function ruleFailure(existing: Held, options: Readonly<Record<string, unk
 
 const DB_NAME = /^[A-Za-z0-9_]{1,64}$/;
 /** `reference_options`: letters and digits only, so the plugin can put it in its SQL as typed. */
-const REF_PREFIX = /^[A-Za-z0-9]{1,32}$/;
+// Empty is allowed: a site whose v1 stored bare lab numbers reads every v1 request.
+const REF_PREFIX = /^[A-Za-z0-9]{0,32}$/;
 
 /** A bad field, with the message key to show under it. An empty name is fine: the plugin has a default. */
 export function problems(form: OptionsForm): Partial<Record<OptionsField, string>> {
