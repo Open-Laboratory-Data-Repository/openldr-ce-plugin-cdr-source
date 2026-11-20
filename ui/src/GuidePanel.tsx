@@ -1,5 +1,6 @@
-import { Fragment } from 'react';
+import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/cn';
 import { guides, quote } from './guide';
 import type { Block, Line, Part } from './guide/types';
 import { resolveLocale } from './i18n';
@@ -17,6 +18,56 @@ function jump(id: string) {
   if (!heading) return;
   heading.scrollIntoView?.({ block: 'start' });
   heading.focus({ preventScroll: true });
+}
+
+/** The nearest ancestor that scrolls the guide: the tab's pane in the page, else the document. */
+function scrollPane(el: HTMLElement): HTMLElement {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const y = getComputedStyle(p).overflowY;
+    if (y === 'auto' || y === 'scroll') return p;
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+}
+
+/** The task the reader is in: the last one whose heading has scrolled past the pane's top, or the
+ *  last task once the pane is scrolled to its end (a short last task never reaches the top). A task
+ *  chosen from the list stays current until the reader scrolls by wheel, touch or key. The studio's
+ *  docs page marks its "On this page" list the same way. */
+function useCurrentTask(root: RefObject<HTMLDivElement | null>, ids: string[]) {
+  const [current, setCurrent] = useState<string | null>(ids[0] ?? null);
+  const held = useRef(false);
+  useEffect(() => {
+    const el = root.current;
+    if (!el || ids.length === 0) return;
+    const pane = scrollPane(el);
+    const target: HTMLElement | Window = pane === document.scrollingElement || pane === document.documentElement ? window : pane;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      if (held.current) return;
+      const top = (target === window ? 0 : pane.getBoundingClientRect().top) + 24;
+      let id = ids[0]!;
+      for (const x of ids) {
+        const h = document.getElementById(titleId(x));
+        if (h && h.getBoundingClientRect().top <= top) id = x;
+      }
+      if (pane.clientHeight > 0 && pane.scrollHeight > pane.clientHeight
+        && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2) id = ids[ids.length - 1]!;
+      setCurrent(id);
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const release = () => { held.current = false; };
+    update();
+    target.addEventListener('scroll', onScroll, { passive: true });
+    for (const type of ['wheel', 'touchstart', 'keydown'] as const) target.addEventListener(type, release, { passive: true });
+    return () => {
+      target.removeEventListener('scroll', onScroll);
+      for (const type of ['wheel', 'touchstart', 'keydown'] as const) target.removeEventListener(type, release);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [root, ids]);
+  const choose = (id: string) => { held.current = true; setCurrent(id); };
+  return [current, choose] as const;
 }
 
 function PartView({ part }: { part: Part }) {
@@ -68,14 +119,23 @@ function BlockView({ block, resultLabel }: { block: Block; resultLabel: string }
  *  on a phone one column, the task list first. */
 export function GuidePanel() {
   const g = guides[resolveLocale()];
+  const root = useRef<HTMLDivElement>(null);
+  const [ids] = useState(() => g.sections.map((s) => s.id));
+  const [current, choose] = useCurrentTask(root, ids);
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-10" data-testid="guide-panel">
+    <div ref={root} className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-10" data-testid="guide-panel">
       <nav aria-label={g.tasksLabel} className="flex flex-col gap-1 lg:sticky lg:top-0 lg:w-60 lg:shrink-0" data-testid="guide-tasks">
         <h2 className="m-0 px-2 text-xs font-semibold text-muted-foreground" id="guide-tasks-title">{g.tasksLabel}</h2>
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0" aria-labelledby="guide-tasks-title">
           {g.sections.map((s) => (
             <li key={s.id}>
-              <Button variant="ghost" size="sm" className="h-auto w-full justify-start whitespace-normal px-2 py-1 text-left font-normal" onClick={() => jump(s.id)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-current={s.id === current ? 'location' : undefined}
+                className={cn('h-auto w-full justify-start whitespace-normal px-2 py-1 text-left font-normal', s.id === current && 'bg-accent text-primary')}
+                onClick={() => { choose(s.id); jump(s.id); }}
+              >
                 {s.title}
               </Button>
             </li>

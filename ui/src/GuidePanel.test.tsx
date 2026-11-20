@@ -67,6 +67,57 @@ describe('GuidePanel', () => {
     expect(document.activeElement).toBe(within(screen.getByTestId('guide-after-fix')).getByRole('heading', { level: 2 }));
   });
 
+  describe('the current task', () => {
+    // jsdom lays nothing out, so each heading's top is set by hand: `tops[id]` is where the task's
+    // heading sits relative to the top of the scrolling pane, as a reader scrolls.
+    const tops: Record<string, number> = {};
+    const nextFrame = () => act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+    function renderInPane() {
+      Element.prototype.scrollIntoView = function scrollIntoView() {};
+      const ids = guides.en.sections.map((s) => s.id);
+      ids.forEach((id, i) => { tops[id] = 100 + i * 400; });
+      const view = render(<div data-testid="pane" style={{ overflowY: 'auto' }}><GuidePanel /></div>);
+      const pane = screen.getByTestId('pane');
+      pane.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) });
+      for (const id of ids) {
+        const h = document.getElementById(`guide-${id}-title`)!;
+        h.getBoundingClientRect = () => ({ top: tops[id]!, bottom: tops[id]! + 20, left: 0, right: 800, width: 800, height: 20, x: 0, y: tops[id]!, toJSON: () => ({}) });
+      }
+      return { view, pane, ids };
+    }
+    const current = () => within(screen.getByTestId('guide-tasks')).getAllByRole('button').filter((b) => b.getAttribute('aria-current') === 'location').map((b) => b.textContent);
+    const titleOf = (id: string) => guides.en.sections.find((s) => s.id === id)!.title;
+
+    it('marks the first task before the reader scrolls', async () => {
+      setupFake();
+      const { pane, ids } = renderInPane();
+      fireEvent.scroll(pane);
+      await nextFrame();
+      expect(current()).toEqual([titleOf(ids[0]!)]);
+    });
+
+    it('marks the task whose heading has scrolled past the top of the pane, and keeps it marked', async () => {
+      setupFake();
+      const { pane, ids } = renderInPane();
+      // The reader scrolls the third task's heading to the top.
+      ids.forEach((id, i) => { tops[id] = 100 + (i - 2) * 400 - 90; });
+      fireEvent.scroll(pane);
+      await nextFrame();
+      expect(current()).toEqual([titleOf(ids[2]!)]);
+      // The mark is not a hover style: the mouse leaving the list does not clear it.
+      fireEvent.mouseLeave(screen.getByTestId('guide-tasks'));
+      expect(current()).toEqual([titleOf(ids[2]!)]);
+    });
+
+    it('marks a task as soon as it is chosen from the list', () => {
+      setupFake();
+      renderInPane();
+      const nav = screen.getByTestId('guide-tasks');
+      act(() => { fireEvent.click(within(nav).getByRole('button', { name: titleOf('stops') })); });
+      expect(current()).toEqual([titleOf('stops')]);
+    });
+  });
+
   it('draws the guide in French and Portuguese', () => {
     for (const locale of ['fr', 'pt'] as const) {
       resetLocale();
